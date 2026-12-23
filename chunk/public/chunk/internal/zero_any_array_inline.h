@@ -744,9 +744,10 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
         // reuse list of this array's geometry. Inside a region, or for a few chunks,
         // the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
+        const bool         alone = !parallel_storage_init::use_own_team(static_cast<long>(last) - first);
         parallel_storage_init::for_each_chunk_in(
-            first, last, [my_sz]() -> auto& { return Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
-            [this](int j, auto& lbf)
+            first, last, [my_sz, alone]() { return internal::BufferParker<ChunkType, T>(alone, my_sz); },
+            [this, first, last](int j, auto& parker)
             {
                 if (chunk_list_[j].written_test())
                 {
@@ -758,7 +759,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                     }
                     T* const values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
-                    lbf.push_back(values_loc);
+                    parker.park(values_loc, j - first, last - first);
                     // Neutralise: the buffer belongs to the reuse list now.
                     chunk_list_[j].values_store(ChunkBase<T, ChunkType>::first_value_ptr());
                 }

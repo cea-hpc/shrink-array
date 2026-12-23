@@ -362,6 +362,11 @@ the tag's checksum to the recipe.
   that has `operator*` / `operator/` but no conversion from an integer: the test "is g 1?" built a `T`
   from `1`. That test is now made only where it compiles (`ProxyBase::is_compound_identity()`);
   `open_types_validation` checks it with such a type.
+- A loop that builds and destroys arrays no longer grows without bound (threaded builds). The
+  buffers of an array of at most 500 chunks, or of any array destroyed by one thread of a region,
+  all went to the reuse list of the thread that destroyed it, where the other threads never look:
+  they allocated anew at every round. They now go to the thread that will ask for them, at once
+  outside a region (OpenMP builds), at the next phase end otherwise. The same for `resize()`.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.

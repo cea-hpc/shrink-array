@@ -102,6 +102,10 @@ class TypeStateRegistryParallelInterface<Derived, true>
     /// Redistributes the free blocks of every type across threads.
     void load_balance_reuse_list() const;
 
+    /// @brief Every type's rehome_parked_buffers(), if a park asked for it
+    ///        (internal::g_rehome_pending); one atomic load otherwise. Sequential point only.
+    void rehome_parked_buffers() const noexcept;
+
     /// @return True as soon as one type's free lists are unbalanced enough to be worth a pass.
     [[nodiscard]] bool need_load_balance_reuse_list() const;
 
@@ -138,6 +142,8 @@ class TypeStateRegistryParallelInterface<Derived, false>
     {
         return false;
     }
+    /// Serial build: one list, no buffer parked away from its owner's.
+    static void rehome_parked_buffers() noexcept {}
 
   protected:
     /**

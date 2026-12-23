@@ -31,20 +31,22 @@
 #include <utility>     // std::pair
 #include <vector>      // std::vector
 #include <memory>      // std::make_unique
+#include <new>         // std::bad_alloc
 
-#include "chunk/internal/reuse_pools.h"         // the declarations these bodies belong to
-#include "chunk/config.h"                       // build_config, chunk_config
-#include "chunk/log.h"                          // CHUNK_LOG_ALWAYS
-#include "fast_allocators/internal/svalloc.h"   // svfree
-#include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::
-#include "chunk/internal/chunk_size_policy.h"   // alloc_chunk_count, thread_chunk_size
-#include "chunk/internal/pool_ledger.h"         // CHUNK_LEDGER_*
-#include "chunk/internal/drain_probe.h"         // g_drain_probe (rechunk=debug, the team drain's split)
-#include "chunk/internal/freepath_counters.h"   // CHUNK_FREEPATH_*
-#include "chunk/internal/zero_chunk.h"          // Chunk<T>: the ChunkT<T>:: calls
-#include "chunk/internal/zero_or_value_chunk.h" // zero_or_value::Chunk<T>: the ChunkT<T>:: calls
-#include "chunk/internal/zero_any_chunk.h"      // zero_any::Chunk<T>: the ChunkT<T>:: calls
-#include "chunk/internal/type_name.h"           // type_name<T>
+#include "chunk/internal/reuse_pools.h"          // the declarations these bodies belong to
+#include "chunk/config.h"                        // build_config, chunk_config
+#include "chunk/log.h"                           // CHUNK_LOG_ALWAYS
+#include "fast_allocators/internal/svalloc.h"    // svfree
+#include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_*, pmp::
+#include "chunk/internal/chunk_size_policy.h"    // alloc_chunk_count, thread_chunk_size
+#include "chunk/internal/pool_ledger.h"          // CHUNK_LEDGER_*
+#include "chunk/internal/drain_probe.h"          // g_drain_probe (rechunk=debug, the team drain's split)
+#include "chunk/internal/freepath_counters.h"    // CHUNK_FREEPATH_*
+#include "chunk/internal/type_state_interface.h" // g_rehome_pending
+#include "chunk/internal/zero_chunk.h"           // Chunk<T>: the ChunkT<T>:: calls
+#include "chunk/internal/zero_or_value_chunk.h"  // zero_or_value::Chunk<T>: the ChunkT<T>:: calls
+#include "chunk/internal/zero_any_chunk.h"       // zero_any::Chunk<T>: the ChunkT<T>:: calls
+#include "chunk/internal/type_name.h"            // type_name<T>
 
 namespace shrink_array
 {
@@ -156,6 +158,117 @@ template <template <typename> class ChunkT, typename T>
     for_each_sized_reuse_set([&total](unsigned int size, const std::vector<PerThreadFreeList>& per_thr)
                              { total += parked_in(per_thr) * sizeof(T) * ChunkT<T>::storage_units(size); });
     return total;
+}
+
+template <template <typename> class ChunkT, typename T>
+void ReusePools<ChunkT, T>::note_misplaced(long blocks) noexcept
+{
+    if (blocks > 0 && misplaced_.fetch_add(blocks, std::memory_order_relaxed) + blocks > get_max_parked_buffers(0U))
+    {
+        internal::g_rehome_pending.store(true, std::memory_order_relaxed); // read after the region's join
+    }
+}
+
+template <template <typename> class ChunkT, typename T>
+void ReusePools<ChunkT, T>::rehome_parked() noexcept
+{
+    if (misplaced_.load(std::memory_order_relaxed) <= get_max_parked_buffers(0U))
+    {
+        return; // another type asked
+    }
+    misplaced_.store(0, std::memory_order_relaxed);
+
+    // Moves the buffer to @p to. False, nothing moved, when the list cannot grow.
+    const auto move_to = [](std::vector<T*>& to, T* block) noexcept
+    {
+        try
+        {
+            to.push_back(block);
+            return true;
+        }
+        catch (const std::bad_alloc&)
+        {
+            return false;
+        }
+    };
+
+    if constexpr (chunk_config::use_fast_alloc)
+    {
+        using AllocT                = std::remove_reference_t<decltype(ChunkT<T>::get_chunk_allocator(0))>;
+        const unsigned int saved_sz = thread_chunk_size();
+        const auto         rehome   = [&](unsigned int size, std::vector<PerThreadFreeList>& per_thr, bool shared)
+        {
+            set_thread_chunk_size(size);
+            // Any instance of this size: slab_of() needs its geometry only.
+            const AllocT& geometry = ChunkT<T>::get_chunk_allocator(0, 0u);
+            for (std::size_t rank = 0; rank < per_thr.size(); ++rank)
+            {
+                auto&       lst  = per_thr[rank].list;
+                std::size_t kept = 0;
+                for (std::size_t i = 0; i < lst.size(); ++i)
+                {
+                    T* const   block = lst[i];
+                    auto*      slab  = geometry.slab_of(block);
+                    const bool owned = slab != nullptr && slab->owner != nullptr && slab->owner_rank >= 0 &&
+                                       static_cast<std::size_t>(slab->owner_rank) < per_thr.size();
+                    if (owned && shared && slab->owner_key != 0)
+                    {
+                        CHUNK_LEDGER_DISCARD(block, "rehome.owner");
+                        static_cast<AllocT*>(slab->owner)->free_elem_pow2(block, slab);
+                    }
+                    else if (!owned || static_cast<std::size_t>(slab->owner_rank) == rank ||
+                             !move_to(per_thr[static_cast<std::size_t>(slab->owner_rank)].list, block))
+                    {
+                        lst[kept++] = block;
+                    }
+                }
+                lst.resize(kept);
+            }
+        };
+        if constexpr (chunk_config::chunk_dynamic)
+        {
+            for (auto& kv : *reuse_lists_by_size_)
+            {
+                rehome(kv.first, kv.second, true);
+            }
+            for (auto& kv : *reuse_lists_keyed_)
+            {
+                rehome(static_cast<unsigned int>(kv.first & 0xffffffffU), kv.second, false);
+            }
+        }
+        else
+        {
+            rehome(alloc_chunk_count(), reuse_list, true);
+        }
+        set_thread_chunk_size(saved_sz);
+    }
+    else
+    {
+        for_each_sized_reuse_set(
+            [&move_to](unsigned int /*size*/, std::vector<PerThreadFreeList>& per_thr)
+            {
+                const std::size_t ranks =
+                    std::min(per_thr.size(), static_cast<std::size_t>(std::max(CHUNK_PMP_MAX_THREADS, 1)));
+                const std::size_t mean = parked_in(per_thr) / std::max(ranks, std::size_t{1});
+                std::size_t       to   = 0;
+                for (std::size_t rank = 0; rank < per_thr.size(); ++rank)
+                {
+                    auto& lst = per_thr[rank].list;
+                    while (lst.size() > mean + 1)
+                    {
+                        while (to < ranks && per_thr[to].list.size() >= mean)
+                        {
+                            ++to;
+                        }
+                        if (to == ranks || !move_to(per_thr[to].list, lst.back()))
+                        {
+                            return;
+                        }
+                        lst.pop_back();
+                    }
+                }
+            });
+    }
 }
 
 template <template <typename> class ChunkT, typename T>

@@ -26,6 +26,7 @@
  */
 
 #include <cstddef> // std::size_t
+#include <atomic>  // std::atomic
 
 #include "chunk/config.h" // build_config::chunk_dynamic, build_config::threaded
 
@@ -72,6 +73,14 @@ struct TypeStateDynInterface<false>
     TypeStateDynInterface(TypeStateDynInterface&&)                 = delete;
     TypeStateDynInterface& operator=(TypeStateDynInterface&&)      = delete;
 };
+
+namespace internal
+{
+/// @brief A type has more buffers parked away from their owner's list than its reuse budget
+///        (ReusePools::note_misplaced()): the next phase end runs
+///        TypeStateRegistry::rehome_parked_buffers().
+inline constinit std::atomic<bool> g_rehome_pending{false};
+} // namespace internal
 
 /**
  * @brief The allocator / free-list half of the manager interface.
@@ -127,6 +136,9 @@ struct TypeStateParallelInterface<true>
     /// @brief Redistribute released buffers across the per-thread free-lists
     ///        (a thread freeing far more than it allocates would hoard them).
     virtual void load_balance_reuse_list() = 0;
+    /// @brief Put every parked buffer back on the list of the rank that owns its slab
+    ///        (ReusePools::rehome_parked()). Sequential point only.
+    virtual void rehome_parked_buffers() noexcept = 0;
 
     // --- teardown of the reuse lists, in phases (see type_state_policies_inline.h) ---
     // TypeStateRegistry::clear_reuse_list() drives them: prepare() outside

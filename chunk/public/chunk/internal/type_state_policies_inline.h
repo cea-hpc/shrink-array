@@ -71,6 +71,12 @@ void TypeStateParallelImpl<ChunkT, T, true>::resize_all_reuse_lists()
     Mgr::resize_reuse_list(self.max_thr_);
 }
 
+template <template <typename> typename ChunkT, typename T>
+void TypeStateParallelImpl<ChunkT, T, true>::rehome_parked_buffers() noexcept
+{
+    TypeState<ChunkT, T>::rehome_parked();
+}
+
 /**
  * @brief Release the deferred-op storage once its ops have been applied:
  *        destroy the per-thread op maps and clear every array's dirty bitset.

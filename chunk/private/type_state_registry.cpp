@@ -216,6 +216,7 @@ void finalize_parallel_phase_after_flush()
         {
             type_registry.run_compress_pass(true);
         }
+        type_registry.rehome_parked_buffers();
 #if !CHUNK_OPT_STD_ALLOC
         fast_alloc::report_all_arenas("after_flush");
 #endif
@@ -273,6 +274,7 @@ void finalize_parallel_phase()
             // (no start() barrier).
             type_registry.run_compress_pass(true);
         }
+        type_registry.rehome_parked_buffers();
 #if !CHUNK_OPT_STD_ALLOC
         fast_alloc::report_all_arenas("finalize_phase");
 #endif
@@ -470,6 +472,20 @@ void TypeStateRegistryParallelInterface<Derived, true>::load_balance_reuse_list(
     for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
     {
         elm->load_balance_reuse_list();
+    }
+}
+
+template <typename Derived>
+void TypeStateRegistryParallelInterface<Derived, true>::rehome_parked_buffers() const noexcept
+{
+    if (!internal::g_rehome_pending.load(std::memory_order_relaxed)) // the region's join orders it
+    {
+        return;
+    }
+    internal::g_rehome_pending.store(false, std::memory_order_relaxed);
+    for (const auto& elm : static_cast<const Derived&>(*this).get_list_type_chunk())
+    {
+        elm->rehome_parked_buffers();
     }
 }
 

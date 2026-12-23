@@ -61,6 +61,10 @@
 //   8. CHUNK_STATS builds: the bytes counted as freed. Every chunk of an array compressed
 //      to a constant counts its buffer once, and once the array is gone, its other
 //      buffers released by the teardown, the bytes freed equal those allocated or reused.
+//   9. A loop of constructions and destructions holds a bounded number of buffers, whoever
+//      destroys: the calling thread (small arrays), one thread of a region (`single`), a team
+//      whose shares are not those of the writes, or a resize() that shrinks. A rank pops its
+//      own list only: buffers left on another one are allocated anew at every round.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -74,6 +78,7 @@
 #include <cstddef>     // std::byte (case 7)
 #include <optional>    // std::optional (case 6: an array destroyed inside a region)
 #include <type_traits> // std::conditional_t
+#include <vector>      // std::vector (case 9)
 
 #include "chunk/internal/chunk_traits.h"            // forward decls + default IntType = int
 #include "chunk/runtime.h"                          // Runtime::init
@@ -338,6 +343,67 @@ static void check_freed_bytes()
 }
 #endif
 
+/// Case 9. @p arrays arrays of @p count elements, written by the team and given to @p release,
+/// round after round: the buffers parked stay within two rounds' worth and the reuse budget.
+template <typename Release>
+static void check_bounded_loop(const char* what, int arrays, int count, Release&& release)
+{
+    constexpr int rounds  = 24;
+    long          written = 0;
+    long          most    = 0;
+    clear_all_reuse_lists();
+    for (int round = 0; round < rounds; ++round)
+    {
+        std::vector<std::optional<Array<double>>> live(static_cast<std::size_t>(arrays));
+        for (auto& arr : live)
+        {
+            arr.emplace(count);
+        }
+        parallel_phase(
+            [&]
+            {
+                for (auto& arr : live)
+                {
+                    pmp::current_team().for_static(0, count, [&](int i) { (*arr)[i] = 1.0 + i; });
+                }
+            });
+        written = 0;
+        for (const auto& arr : live)
+        {
+            written += arr->written_chunk_count();
+        }
+        release(live);
+        live.clear();
+        most = std::max(most, static_cast<long>(Manager::reuse_pool_blocks()));
+    }
+    const long bound = (3 * written) + (2L * Manager::get_max_parked_buffers(0U));
+    expect(most <= bound, what, most, bound);
+}
+
+static void check_bounded_loops()
+{
+    if constexpr (parks_on_clear)
+    {
+        using Live       = std::vector<std::optional<Array<double>>>;
+        const auto csz   = static_cast<int>(Array<double>(1).chunk_size());
+        const int  small = (400 * csz) + (csz / 2); // under the size a teardown takes a team for
+        const int  large = (3000 * csz) + (csz / 2);
+        check_bounded_loop("loop: small arrays, destroyed by the calling thread", 8, small, [](Live&) {});
+        check_bounded_loop("loop: an array destroyed by a team", 1, large, [](Live&) {});
+        check_bounded_loop("loop: arrays shrunk by the calling thread", 8, small,
+                           [](Live& live)
+                           {
+                               for (auto& arr : live)
+                               {
+                                   arr->resize(1);
+                               }
+                           });
+        check_bounded_loop(
+            "loop: an array destroyed by one thread of a region", 1, large, [](Live& live)
+            { pmp::team(pmp::Options{}, [&](pmp::Team& team) { team.single([&] { live.clear(); }); }); });
+    }
+}
+
 int run(int argc, char** argv)
 {
     const long count = argc > 1 ? shrink_array::arg_number<long>(argv[1], 1L << 20, "N") : (1L << 20);
@@ -442,6 +508,9 @@ int run(int argc, char** argv)
     // --- 8. the bytes the statistics count as freed --------------------------
     check_freed_bytes();
 #endif
+
+    // --- 9. construction and destruction in a loop ----------------------------
+    check_bounded_loops();
 
     // --- 7. one deferred-op pool per size, whatever type comes first ----------
     check_pool_type_order<OpRegistry>("op pool: a type of the same size reuses the block after reset");

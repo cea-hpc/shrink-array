@@ -203,11 +203,32 @@ class ReusePools
      */
     static std::size_t sweep_empty_slabs() noexcept;
 
+  public:
+    /**
+     * @brief Put the parked buffers back where their next allocation looks for them.
+     * @details A rank pops its own list only: buffers piled up on one rank's list (an array
+     *          destroyed under `omp single`) are never reused by the others, which allocate anew.
+     *          Fast allocator: a buffer goes to the list of the rank that owns its slab; one of an
+     *          array with its own allocator set, found on the shared list, goes back to its slab,
+     *          as no array would pop it there. std-alloc: nobody owns a buffer, what a list
+     *          holds over the mean goes to those under it.
+     * @pre Sequential point: no thread allocates, writes or destroys.
+     */
+    static void rehome_parked() noexcept;
+
+    /// @brief Count @p blocks more buffers parked away from their owner's list, and ask for a
+    ///        rehome_parked() at the next phase end once there are more than the reuse budget.
+    static void note_misplaced(long blocks) noexcept;
+
+  protected:
     /// @brief Map key of reuse_lists_keyed_: (@p key << 32) | @p size.
     static constexpr std::uint64_t keyed_index(unsigned int key, unsigned int size) noexcept
     {
         return (static_cast<std::uint64_t>(key) << 32U) | size;
     }
+
+    /// Buffers parked away from their owner's list since the last rehome_parked().
+    static inline constinit std::atomic<long> misplaced_{0};
 
     // Atomic: set on the cold path (under its lock), read when a buffer is parked.
     static inline constinit std::atomic<int> max_parked_buffers{0};
