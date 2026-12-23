@@ -191,15 +191,12 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     // Only the compression_mgr start/finish coordination is threaded-only.
     if constexpr (build_config::threaded)
     {
-        if (trigger_proxy)
+        // Per-chunk exclusion (ChunkBase::steal_mark_): every candidate claimed before start(),
+        // whose window then waits only for writers whose flag points to a marked chunk
+        // (block_pass_precheck.h). Released as the pass is done with each.
+        if (trigger_proxy && !claim_candidates<ProxyType, Derived>(candidates, sz, trigger_proxy, CHUNK_PMP_RANK_BOUND))
         {
-            // Per-chunk exclusion (ChunkBase::steal_mark_): every candidate claimed before start(),
-            // whose window then waits only for writers whose flag points to a marked chunk
-            // (block_pass_precheck.h). Released as the pass is done with each.
-            if (!claim_candidates<ProxyType, Derived>(candidates, sz, trigger_proxy, CHUNK_PMP_RANK_BOUND))
-            {
-                return;
-            }
+            return;
         }
     }
 

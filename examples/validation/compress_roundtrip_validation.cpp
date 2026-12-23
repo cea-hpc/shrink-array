@@ -266,7 +266,7 @@ static int third_value(const char* type_label, const T& v, const T& w, const T& 
     else
     {
         Array<T>   probe(1);
-        const long csz = static_cast<long>(probe.chunk_size());
+        const auto csz = static_cast<long>(probe.chunk_size());
         probe.clear();
         const long n_chunks = 8;
         const long count    = n_chunks * csz;

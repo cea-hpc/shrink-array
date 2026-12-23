@@ -299,6 +299,19 @@ inline void cpu_relax() noexcept
 #endif
 }
 
+/// @brief Whether ThreadSanitizer instruments this build (GCC's macro, Clang's feature).
+#if defined(__SANITIZE_THREAD__)
+inline constexpr bool tsan_build = true;
+#elif defined(__has_feature)
+    #if __has_feature(thread_sanitizer)
+inline constexpr bool tsan_build = true;
+    #else
+inline constexpr bool tsan_build = false;
+    #endif
+#else
+inline constexpr bool tsan_build = false;
+#endif
+
 /// @brief The hardware threads (at least 1), read once.
 [[nodiscard]] inline int hardware_threads() noexcept
 {

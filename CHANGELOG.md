@@ -371,6 +371,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The
+  threads waiting for the loop's slot now pause between two reads, so that TSan lets the thread that
+  prepares it write. The other builds are unchanged.
 - Tests, std backend: `mdspan_tiles`, `mdspan_submdspan_validation` and
   `soa_array_validation` shared their loops with
   `omp for`, which does nothing without OpenMP: every thread ran the whole loop. They use

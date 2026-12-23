@@ -602,7 +602,7 @@ inline void SlabArena::report(const char* when) const noexcept
     const std::size_t out           = recycled_out_;
     const std::size_t foreign       = recycled_foreign_;
     const std::size_t advised       = recycled_advised_;
-    lk.unlock(); // a program's sink may use the library
+    lk.unlock(); // NOSONAR(cpp:S8473): a program's sink may use the library
     // arena=info asked for it (report_all_arenas): a report, written in full.
     CHUNK_LOG_ALWAYS(arena,
                      "{:<6} {:<16} mapped={:8} KiB  live={:8} KiB  high={:8} KiB  freelist={:8} KiB  regions={}  "

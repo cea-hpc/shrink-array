@@ -717,8 +717,7 @@ int partial_tail()
         {
             wrong += arr[static_cast<long>(i)] != true ? 1 : 0;
         }
-        const int left = arr.written_chunk_count();
-        if (wrong != 0 || left != 0)
+        if (const int left = arr.written_chunk_count(); wrong != 0 || left != 0)
         {
             println("[bits] FAIL partial tail {}: {} elements, {} wrong, {} chunk(s) left materialised",
                     by_copy ? "copy_range" : "fill_range", count, wrong, left);

@@ -90,7 +90,12 @@ spin_wait_while(Pred&& busy, int max_yields = -1, int* yields_out = nullptr) noe
     bool     done   = true;
     while (busy())
     {
-        if (wait.pause_or_yield() && ++yields > max_yields && max_yields >= 0)
+        if (!wait.pause_or_yield())
+        {
+            continue; // a pause, not a yield
+        }
+        ++yields;
+        if (max_yields >= 0 && yields > max_yields)
         {
             done = false;
             break;

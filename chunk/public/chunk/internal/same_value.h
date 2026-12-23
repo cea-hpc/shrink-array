@@ -308,13 +308,12 @@ CHUNK_HD inline bool ValueIdentity<T>::same(const T& a, const T& b) noexcept
 {
     if constexpr (internal::bitwise_float_v<T>)
     {
-        return internal::float_bits(a) == internal::float_bits(b);
+        return internal::float_bits(a) == internal::float_bits(b); // NOSONAR(cpp:S836): part() reads complex as T[2]
     }
     else if constexpr (std::is_floating_point_v<T>)
     {
-        const bool a_nan = std::isnan(a);
-        const bool b_nan = std::isnan(b);
-        if (a_nan || b_nan) // a NaN: the same as another NaN of the same sign and payload (a == b never holds)
+        if (const bool a_nan = std::isnan(a), b_nan = std::isnan(b);
+            a_nan || b_nan) // a NaN: the same as another NaN of the same sign and payload (a == b never holds)
         {
             return a_nan && b_nan && internal::nan_order(a, b) == 0;
         }
@@ -578,9 +577,7 @@ template <typename T>
     {
         // NaNs last, ordered among themselves: with a < b alone a NaN is equivalent to every key,
         // which is no strict weak order.
-        const bool a_nan = std::isnan(a);
-        const bool b_nan = std::isnan(b);
-        if (a_nan || b_nan)
+        if (const bool a_nan = std::isnan(a), b_nan = std::isnan(b); a_nan || b_nan)
         {
             return b_nan && (!a_nan || internal::nan_order(a, b) < 0);
         }

@@ -47,6 +47,7 @@
 #include <barrier>   // std::barrier
 #include <cstddef>   // std::size_t, std::byte
 #include <cstring>   // std::memset
+#include <format>    // std::format (the output file's name)
 #include <print>     // std::print, std::println
 #include <string>    // std::string
 #include <thread>    // std::thread
@@ -365,7 +366,7 @@ void check_out_of_memory(const char* self)
         return;
     }
     validation::ProcessOptions opt;
-    opt.output    = "slab_meta_validation." + std::to_string(::getpid()) + ".out";
+    opt.output    = std::format("slab_meta_validation.{}.out", ::getpid());
     opt.timeout_s = 60;
     opt.no_core   = true;
 

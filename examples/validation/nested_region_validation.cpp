@@ -344,7 +344,7 @@ static int run_body(int argc, char** argv)
 
     // C and D: deferred writes queued when the nested regions end.
     if constexpr (test_hooks::force_defer_compiled)
-    {
+    { // NOSONAR(cpp:S6177): Inner::parallel_phase would read as the function
         const unsigned saved          = test_hooks::force_defer_every;
         test_hooks::force_defer_every = 7;
         for (const Inner inner : {Inner::pragma, Inner::parallel_phase, Inner::split_end})

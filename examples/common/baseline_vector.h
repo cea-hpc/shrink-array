@@ -164,9 +164,9 @@ class BaselineVector : public std::vector<T, DefaultInitAllocator<T>>
     {
         if constexpr (baseline_detail::zeroed_in_parallel_v<T>)
         {
-            T* const             ptr       = this->data();
-            const std::ptrdiff_t first_idx = static_cast<std::ptrdiff_t>(first);
-            const std::ptrdiff_t last      = static_cast<std::ptrdiff_t>(this->size());
+            T* const   ptr       = this->data();
+            const auto first_idx = static_cast<std::ptrdiff_t>(first);
+            const auto last      = static_cast<std::ptrdiff_t>(this->size());
             // `omp parallel for schedule(static) if (...)` with OpenMP.
             pmp::parallel_for(first_idx, last,
                               pmp::Options{.use_team = static_cast<std::size_t>(last - first_idx) >= parallel_min},

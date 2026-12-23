@@ -122,8 +122,8 @@ long wrong(const Array<int>& arr, const std::vector<int>& ref)
 template <typename Arr>
 long materialised(const Arr& arr, int n_elems = n_items)
 {
-    long      count    = 0;
-    const int chunk_sz = static_cast<int>(arr.chunk_size());
+    long       count    = 0;
+    const auto chunk_sz = static_cast<int>(arr.chunk_size());
     for (int c = 0; c < n_elems / chunk_sz; ++c)
     {
         const auto& chunk = arr.chunk_ref(static_cast<std::size_t>(c));
@@ -302,10 +302,10 @@ int run_auto()
         return 77;
     }
     println("=== explicit_compression_validation auto [variant = {}] ===", variant_name());
-    Array<int>       arr(n_items);
-    std::vector<int> ref(static_cast<std::size_t>(n_items), 0);
+    Array<int>  arr(n_items);
+    std::vector ref(static_cast<std::size_t>(n_items), 0);
     maybe_set_second_value(arr, second);
-    const int chunk_sz = static_cast<int>(arr.chunk_size());
+    const auto chunk_sz = static_cast<int>(arr.chunk_size());
 
     int fails = 0;
     for (int r = 0; r < n_rounds; ++r)
@@ -379,13 +379,13 @@ int run(int argc, char** argv)
     }
     println("=== explicit_compression_validation [variant = {}] ===", variant_name());
 
-    Array<int>       arr(n_items);
-    Array<int>       other(n_items);
-    std::vector<int> ref(static_cast<std::size_t>(n_items), 0);
-    std::vector<int> ref_other(static_cast<std::size_t>(n_items), 0);
+    Array<int>  arr(n_items);
+    Array<int>  other(n_items);
+    std::vector ref(static_cast<std::size_t>(n_items), 0);
+    std::vector ref_other(static_cast<std::size_t>(n_items), 0);
     maybe_set_second_value(arr, second);
     maybe_set_second_value(other, second);
-    const int chunk_sz = static_cast<int>(arr.chunk_size());
+    const auto chunk_sz = static_cast<int>(arr.chunk_size());
 
     int  fails = check_uniform_later_all() + check_compress_in_region();
     long held  = 0;
@@ -405,8 +405,8 @@ int run(int argc, char** argv)
         if (r % 3 == 1)
         {
             // Destroyed with chunks of its own queued, and those of the two others.
-            Array<int>       temp(n_items);
-            std::vector<int> ref_temp(static_cast<std::size_t>(n_items), 0);
+            Array<int>  temp(n_items);
+            std::vector ref_temp(static_cast<std::size_t>(n_items), 0);
             write_round(temp, ref_temp, r);
         }
         if (r % 3 != 0) // else: two rounds before the next call

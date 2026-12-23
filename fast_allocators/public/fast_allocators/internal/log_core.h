@@ -628,7 +628,7 @@ inline void emit_fatal(const Record& record) noexcept
     {
         ensure_configured();
     }
-    std::FILE* const opened  = out.load(std::memory_order_acquire);
+    std::FILE* const opened  = out.load(std::memory_order_acquire); // NOSONAR(cpp:S5350): written to
     const bool       to_file = opened != nullptr && opened != stderr;
     if (!in_sink)
     {

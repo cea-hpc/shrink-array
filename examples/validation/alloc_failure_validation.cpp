@@ -383,9 +383,9 @@ int run_second_value(const char* type)
         {
             continue; // the ranks' lists: the first, the middle and the last ones
         }
-        const T  before = static_cast<T>(5);
-        const T  value  = static_cast<T>(1000 + nth);
-        Array<T> arr(static_cast<Index<T>>(size));
+        const auto before = static_cast<T>(5);
+        const auto value  = static_cast<T>(1000 + nth);
+        Array<T>   arr(static_cast<Index<T>>(size));
         arr.set_second_value(before);
         fill<T>(arr);
 

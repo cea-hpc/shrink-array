@@ -92,9 +92,9 @@ void stress_hooks_from_env()
             hook = static_cast<unsigned>(std::strtoul(value, nullptr, 10));
             return hook != 0;
         };
-        const bool defer  = set_rate(hooks::force_defer_every, "CHUNK_TEST_FORCE_DEFER_EVERY");
-        const bool giveup = set_rate(hooks::start_giveup_every, "CHUNK_TEST_START_GIVEUP_EVERY");
-        if (!defer && !giveup)
+        if (const bool defer = set_rate(hooks::force_defer_every, "CHUNK_TEST_FORCE_DEFER_EVERY"),
+            giveup           = set_rate(hooks::start_giveup_every, "CHUNK_TEST_START_GIVEUP_EVERY");
+            !defer && !giveup)
         {
             return;
         }

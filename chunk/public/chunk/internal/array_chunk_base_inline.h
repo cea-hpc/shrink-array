@@ -155,6 +155,7 @@ int ArrayChunkBase<Derived>::resize_storage(this Derived& self, IndexType count,
         }
         catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): the longer tables serve
         {
+            // kept at their old length, which covers the shorter array
         }
     }
     // The compression threshold and the reuse budget follow the chunks alive.
