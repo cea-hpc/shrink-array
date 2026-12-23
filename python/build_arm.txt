@@ -12,12 +12,15 @@
 # no such directory any more. They run the base build (omp-gnu, omp-llvm) with
 # CHUNK_AGGRESSIVE_COMPRESSION=1, in its directory and with its reference
 # (bench_runner/settings.py, VIRTUAL_CONFIG_ENV).
+# omp-gnu-region-end (CHUNK_PHASES=between) is a partial build: only zero_any_256
+# is run there (bench_runner/settings.py, CONFIG_ONLY_VARIANTS).
 # The runs cycle through this list, in this order.
 omp-gnu
 omp-gnu-have-aggressive-compression
 omp-gnu-std-alloc
 omp-gnu-stats
 omp-gnu-check
+omp-gnu-region-end
 omp-llvm
 omp-llvm-have-aggressive-compression
 omp-llvm-std-alloc
