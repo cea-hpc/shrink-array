@@ -29,6 +29,7 @@
 #include <memory>           // std::make_shared (the CompressOnly list)
 #include <span>             // std::span (compress_only_values)
 
+#include "chunk/bit.h"                                  // is_packed_bit_v: refused here
 #include "chunk/internal/second_value_array_base.h"     // for SecondValueArrayBase
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupport -- threaded-only mixin
 #include "chunk/internal/array_chunk_rechunk_hooks.h"   // RechunkHooks — CHUNK_DYNAMIC-only mixin
@@ -371,6 +372,7 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
      *         during a re-chunk rebuild, or with a degraded index (the mark could miss a
      *         value unfindable by value). A refusal is counted by cause in
      *         second_value_stats(), which tells it from a call with nothing to free.
+     * @throws std::bad_alloc nothing is freed then, and the call can be made again.
      *
      * @pre   A sequential point over the whole TYPE, not one array: no thread writes to or
      *        compresses any zero_any::Array<T> or pattern::Array<T> of the program from the
@@ -543,6 +545,10 @@ class ArrayImpl : public SecondValueArrayBase<Derived>, public ParallelSupport<D
 template <ArrayChunkElement T, typename IntType>
 class Array : public ArrayImpl<Array<T, IntType>>
 {
+    static_assert(!is_packed_bit_v<T>,
+                  "zero_any::Array<Bit> is not supported: its chunks are filled as T objects, eight times the size "
+                  "of a buffer of bits. Use BitArray (chunk/bit_array.h)");
+
   public:
     /**
      * @brief Build an array of @p sz elements at the current active geometry.

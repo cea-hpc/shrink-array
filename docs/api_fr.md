@@ -17,7 +17,7 @@ Tous les noms sont dans l'espace de noms `shrink_array`, `build_config` et `chun
 | `Runtime::init(true)` | `chunk/runtime.h` | facultatif, une fois, avant le premier tableau, pour choisir les blocs (`true` : gros blocs d'allocation) ; sans lui, le premier tableau lance `init(true)` |
 | `release_chunk_pools()` | `chunk/runtime.h` | facultatif, une fois, à la fin ; tant qu'un tableau vit encore (global ou `static`), il ne fait que vider les listes libres |
 | `Runtime::shutdown()` | `chunk/runtime.h` | facultatif, juste après `release_chunk_pools()` ; sans effet tant qu'un tableau vit |
-| `Runtime::force_compression()` | `chunk/runtime.h` | pour compresser maintenant les candidats en attente du thread appelant, pour une mesure ou un point de reprise ; **(S)** : aucun autre thread n'écrit pendant ce temps (chaque thread d'une équipe au repos l'appelle pour sa propre liste) |
+| `Runtime::force_compression()` | `chunk/runtime.h` | pour compresser maintenant les candidats en attente du thread appelant, pour une mesure ou un point de reprise ; **(S)** : aucun autre thread n'écrit pendant ce temps (chaque thread d'une équipe au repos l'appelle pour sa propre liste) ; avec `CHUNK_PHASES=between`, sans effet dans une région |
 | `Runtime::chunk_stats()` | `chunk/runtime.h` | affiche les compteurs `CHUNK_STATS` (sans effet dans les autres builds) |
 
 ## 2. Les conteneurs
@@ -63,7 +63,7 @@ il invalide les proxys du tableau.
 | itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
 | compression **(S)** | `compress()` | une passe de compression complète, immédiate : les chunks en file, puis une relecture de tout le tableau pour les chunks constants qu'aucune écriture n'avait mis en file. Dans une région parallèle, `zero::Array` et `zero_any::Array` (chaque thread sur son propre tableau) : pas de relecture, les chunks que ce thread a mis en file. `zero_or_value::Array` : toute l'équipe l'appelle sur le même tableau, se partage la relecture, et laisse les chunks en file à la passe suivante ; aucun autre thread ne doit écrire dans le tableau tant que toute l'équipe n'en est pas revenue. Avec `CHUNK_PHASES=between`, il ne fait rien dans une région. `make_block_compression()` prend les chunks en file sans relecture, et est refusé dans une région. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) prend les chunks en file de tous les tableaux, sans relecture |
 | libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` ou `pattern::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre (`zero_any::Array` ; `pattern::Array`, dont les motifs inutilisés sont libérés aussi) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas |
-| statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) |
+| statistiques | `stats()`, `written_chunk_count()`, `written(i)` ; `second_value_stats()` (statique, `zero_any`) | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) ; `written(i)` : si le chunk de l'élément `i` en détient un ; `second_value_stats()` : les identifiants de secondes valeurs du type d'élément, voir l'exemple plus bas |
 | géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) ; hors de toute région seulement : refusé dans une région, avec un avertissement |
 
 `zero_or_value` seulement : `set_second_value(v)` **(S)**, de préférence avant les écritures, et
@@ -82,6 +82,41 @@ une copie, une affectation par copie, un déplacement, `swap()` et un re-chunk l
 `resize()`, `assign()` et `clear()` la gardent ; `import_array()` et `import_chunk()` appliquent
 celle de la cible (une constante hors liste est importée en éléments). `compress_only_values()`
 la renvoie (vide : pas de restriction).
+
+**Exemple : un champ de température (`array_temp` de shrink_bench).** Le tableau `array_temp` du
+benchmark ([bench_array.h](../examples/shrink_bench/bench_array.h)) est le cas pour lequel
+`CompressOnly` est fait. Le champ est surtout à la température ambiante, avec des bandes à 0 (pas
+de matière), des bandes préchauffées et une zone de fusion. À chaque itération, un front en
+parcourt une partie à une valeur uniforme qui change d'une itération à l'autre. Un `zero_any` tel
+quel enregistrerait chaque valeur du front comme nouvelle seconde valeur, détenue par les chunks
+que le front a laissés uniformes, puis rematérialiserait ces chunks au passage suivant : un
+identifiant par itération, jusqu'à la capacité du type. Avec les trois constantes connues en
+liste, ces chunks restent matérialisés et n'enregistrent rien :
+
+```cpp
+using shrink_array::CompressOnly;
+using shrink_array::zero_any::Array;
+
+Array<double> temp(n, CompressOnly{293.15, 773.15, 1673.15}); // ambiante, préchauffe, fusion
+
+const auto before = Array<double>::second_value_stats().handed_out;
+// ... la boucle en temps écrit temp[i] ...
+long materialised = 0;
+for (long i = 0; i < static_cast<long>(temp.size()); i += temp.chunk_size())
+{
+    materialised += temp.written(i); // false : compressé, à 0 ou à une valeur de la liste
+}
+const auto registered = Array<double>::second_value_stats().handed_out - before;
+```
+
+`written(i)` dit si le chunk de l'élément `i` détient un tampon. `second_value_stats()` compte par
+type d'élément, sur tous les `zero_any::Array<double>` et `pattern::Array<double>` du programme :
+`handed_out` est le nombre d'identifiants distribués jusque-là, `in_use()` ceux qu'un chunk peut
+encore détenir, `capacity` la limite, et `exhausted` les nouvelles valeurs refusées faute
+d'identifiant (leurs chunks sont restés matérialisés). Le benchmark affiche les deux en fin de run
+(`print_temp_report()` dans [shrink_bench.cpp](../examples/shrink_bench/shrink_bench.cpp)) ;
+`CHUNK_BENCH_COMPRESS_ONLY=0` construit `array_temp` sans la liste, sur les mêmes données, pour
+comparer ([réglages développeur](reglages_developpeur_fr.md)).
 
 **`reclaim_second_values()` : une précondition sur tout le type.** Les autres opérations **(S)**
 concernent un tableau ; celle-ci est statique et libère les secondes valeurs de tous les
@@ -118,7 +153,9 @@ Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un t
 `std::out_of_range`, une taille négative `std::length_error` ; le tableau est inchangé. **Manquer
 de mémoire est fatal** : une écriture dans un chunk compressé peut demander un buffer, et quand le
 système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
-attraper. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
+attraper. Une compression qui manque de mémoire l'arrête aussi, sauf là où `compress()` lève
+`std::bad_alloc` : les éléments sont alors inchangés. `reclaim_second_values()` la lève, sans avoir
+rien libéré. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
 les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
 et sa capacité. Réduire un tableau ne lève pas d'exception. `rechunk_to()` la lève aussi, le tableau
 gardant ses éléments, sa taille et sa taille de chunk (un tableau vide peut perdre la capacité
@@ -269,7 +306,7 @@ tous les backends.
 | `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)**, hors de toute région ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
 | `decider.print_rechunk_log()` | | la table des rechunks effectués |
 | `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk, hors de toute région |
-| `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; sans effet dans un build statique |
+| `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; une taille qu'aucun tableau n'a encore utilisée est refusée (avertissement) dans une région parallèle ; sans effet dans un build statique |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille de chunk du processus, avant `Runtime::init()` : la première géométrie |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille vers laquelle sont aiguillées les prochaines allocations de chunk du thread appelant ; la bibliothèque la fixe avant chaque allocation. Pas la géométrie d'un nouveau tableau : les tableaux naissent à `set_active_chunk_size()`, `a.set_chunk_size(n)` fixe celle d'un tableau vide |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | les métadonnées d'un chunk, pour les options du conseiller |

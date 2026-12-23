@@ -27,9 +27,9 @@
  *
  * ## The compression mode
  *
- * The chunk library compresses from its write path in every OpenMP build: a
- * write that closes a constant run queues its chunk, and a thread whose
- * list fills runs a pass over the candidates. What a pass needs from the
+ * The chunk library compresses from its write path in an OpenMP build (but with
+ * CHUNK_PHASES=between): a write that closes a constant run queues its chunk, and a
+ * thread whose list fills runs a pass over the candidates. What a pass needs from the
  * application is the PHASES (chunk/phases.h): a write that lands on a
  * chunk the pass holds is deferred, and somebody has to replay the deferred
  * writes before they are read -- at the barriers -- and to drain the
@@ -48,9 +48,9 @@
  *    barrier end, parallel end -- and the wrappers below compile to
  *    nothing. That tool is what the mode stands on, so a build without
  *    OMPT is refused here rather than compiled to a version that loses the
- *    deferred writes: CHUNK_OPT_OMPT is set by the top-level CMakeLists for
- *    Clang and IntelLLVM (CHUNK_OPENMP=ON, not under TSan); gcc's libgomp has no
- *    OMPT.
+ *    deferred writes: CHUNK_OPT_OMPT is set for Clang and IntelLLVM
+ *    (CHUNK_OPENMP=ON, not under TSan) when the OpenMP runtime loads the tool of an
+ *    executable (cmake/ompt_probe.cpp); gcc's libgomp has no OMPT.
  *
  * The presence fraction (a zero_or_value array) is compressed by that engine in
  * both modes: its compress() is an audit pass, not the compressor.
@@ -95,7 +95,7 @@ inline constexpr bool interactive_input = true;
 inline constexpr bool interactive_input = false;
 #endif
 
-/// @brief OpenMP build (the library's own flag: `_OPENMP`).
+/// @brief OpenMP build (the library's own flag).
 inline constexpr bool use_openmp = shrink_array::build_config::use_openmp;
 
 /// @brief The library keeps its per-variant counters (CHUNK_STATS) and can

@@ -98,11 +98,16 @@ run ok    "source, 3 reads per reader"                       --check-liveness --
 run ok    "source, 3 readers x 2 reads"                      --check-liveness -- -DNREADERS=3 -DNREADS=2 $M3
 run ok    "source, overflow reader"                          --check-liveness -- -DOVERFLOW_READER $M3
 run ok    "source, overflow reader, 2 reads"                 --check-liveness -- -DOVERFLOW_READER -DNREADS=2 $M3
+run ok    "slot handoff, 2 readers, 1 slot"                  --check-liveness -- -DSLOT_HANDOFF $M3
+run ok    "slot handoff, 2 readers, 1 slot, 2 reads"         --check-liveness -- -DSLOT_HANDOFF -DNREADS=2 $M3
+run ok    "slot handoff, 3 readers, 2 slots"                 --check-liveness -- -DSLOT_HANDOFF -DNREADERS=3 -DNSLOTS=2 $M3
 echo "-- mutations: each must be refused --"
 run error "MUT_NO_GRACE (the hazard itself)"                 -- -DMUT_NO_GRACE $M3
 run error "MUT_NO_HEAVY_BARRIER"                             -- -DMUT_NO_HEAVY_BARRIER $M3
 run error "MUT_LEAVE_RELAXED (the even store must be release)" -- -DMUT_LEAVE_RELAXED $M3
 run error "SHAPE_ASYMMETRIC_NAKED (reader without its fence)" -- -DSHAPE_ASYMMETRIC_NAKED $M3
+run error "MUT_HANDOFF_RELAXED (slot given back and claimed)" --disable-ipr -- -DSLOT_HANDOFF -DMUT_HANDOFF_RELAXED $M3
+run error "MUT_MARK_AFTER_ANNOUNCE (slot not walked)"         -- -DSLOT_HANDOFF -DMUT_MARK_AFTER_ANNOUNCE $M3
 echo "-- the two behaviours the model changed in the source (F3, F4) --"
 run error "MUT_ENTER_RELAXED, 2 reads (F3, before)"          -- -DNREADS=2 -DMUT_ENTER_RELAXED $M3
 run ok    "MUT_ENTER_RELAXED, 1 read: the hole needs back-to-back reads" -- -DMUT_ENTER_RELAXED $M3

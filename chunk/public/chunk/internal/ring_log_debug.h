@@ -42,10 +42,8 @@ enum class EventCode : std::uint8_t
     cas_values_fail,       // the same: that CAS lost, the buffer is recycled
     flush_begin,           // info = chunk id
     flush_end,             // info = chunk id
-    lambda_async_assign,   // never logged
     lambda_async_arith,    // info = (elem_offset & 0xFF) << 24 | chunk id
     values_load_is_const,  // the same: a replayed write found its chunk constant (race detector)
-    store_value,           // never logged
     policy_begin_write,    // info = thr_rank (entered begin_write)
     policy_end_write,      // info = thr_rank (entered end_write)
     // ─── thread-ops bitmap tracking ──────────────────────────────────

@@ -32,6 +32,7 @@
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
 #include "chunk/log.h"                      // CHUNK_LOG, CHUNK_LOG_ALWAYS
 #include "chunk/internal/same_value.h"      // same_value
+#include "chunk/internal/test_hooks.h"      // TEST KNOB: test_hooks::maybe_read_delay
 
 namespace shrink_array
 {
@@ -248,7 +249,9 @@ void zero::Proxy<T>::execute_arithmetic_compound_operation(Op op, [[maybe_unused
 // load the values pointer once and store through it, with no retry:
 //
 //   - the block passes (make_block_compression) go through
-//     CompressionManager::start(), which refuses while a flush is announced;
+//     CompressionManager::start(), which refuses while a flush is announced --
+//     except zero's unguarded pass (one rank, no application phase: no thread
+//     to flush), which check_no_flush_outside_start() checks instead;
 //   - Chunk::compress_sweep_rank (phase-end sweep) and
 //     RechunkHooks::rechunk_drop_candidates (after the re-chunk's own flush,
 //     serial) call compress() directly, bypassing start(): safe only because
@@ -698,7 +701,7 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::execute_inplace_operation_a
 
 template <typename T>
 template <typename U, typename BinaryOp>
-void zero::Proxy<T>::apply_compound_operation(InT<U> operand, BinaryOp op)
+void zero::Proxy<T>::apply_compound_operation(BinaryOp op, InT<U> operand)
 {
     this->check_not_stale();
     // Cross-rank RMW materialisation: pull any foreign deferred write first.
@@ -795,6 +798,9 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
 
     const auto& vec_tuple = Manager::zero_candidates_thr[thr_rank];
 
+    // The trigger's own threshold (> szm), not zero_any's and zero_or_value's szm / 2: one
+    // list per rank, which only this rank's writes grow, so it is still past szm here.
+    // zero's serial build compresses from its counters and never comes here.
     if (const auto sz_before = static_cast<int>(vec_tuple.size()); Base::should_trigger_compression(sz_before, szm))
     {
         // Drain this rank's deferred ops first: they must be applied before their
@@ -803,6 +809,9 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::perform_compression() const
         // run_slow_path(), which skips the backlog drain.
         static_cast<void>(CompressionManagerType::flush_deferred(thr_rank));
 
+        // Not what the handshake rests on: start(), in the pass, has its heavy barrier
+        // (dekker::heavy_barrier()) before the writer window, and zero_any and
+        // zero_or_value have no such fence. One per pass.
         std::atomic_thread_fence(std::memory_order_seq_cst);
 
         Chunk<T>::make_block_compression(thr_rank, this->self());
@@ -851,13 +860,9 @@ void zero::ProxyFastCompPolicy<Derived, T, Enabled>::set_array_id() noexcept
 template <typename T>
 void zero::Proxy<T>::create_value() const noexcept
 {
-    if constexpr (build_config::chunk_dynamic)
-    {
-        // Route this (possibly worker-thread) allocation to the allocator
-        // for THIS array's chunk size before materializing.
-        shrink_array::set_thread_chunk_size(this->chunk_size());
-        shrink_array::set_thread_alloc_key(this->alloc_key());
-    }
+    // Route this (possibly worker-thread) allocation to the allocator
+    // for THIS array's chunk size before materializing.
+    this->pin_alloc_geometry();
     chunk_.create_value();
 }
 
@@ -883,11 +888,7 @@ template <typename T>
     {
         if (chunk_.is_not_first_value() && chunk_.is_full_zero(this->chunk_size()))
         {
-            if constexpr (build_config::chunk_dynamic)
-            {
-                shrink_array::set_thread_chunk_size(this->chunk_size());
-                shrink_array::set_thread_alloc_key(this->alloc_key());
-            }
+            this->pin_alloc_geometry();
             this->manage_full_zero();
             return true;
         }
@@ -935,6 +936,24 @@ zero::Proxy<T>::operator T() const noexcept
 
     // raw-read: serial build (no OpenMP, no concurrent pass)
     return values_[elem_offset_];
+}
+
+// ---------------------------------------------------------------------------
+// shrink_array::zero::Proxy<T>
+// ---------------------------------------------------------------------------
+
+// `inline`: not needed for the ODR (a template), but GCC's and Clang's inlining hint, for the
+// write fast path.
+template <typename T>
+template <typename U>
+[[nodiscard]] inline bool zero::Proxy<T>::is_constant_and_zero(const U& value) const noexcept
+{
+    if (!same_value(static_cast<T>(value), zero) || chunk_.pending_any())
+    {
+        return false;
+    }
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
+    return is_constant();
 }
 
 } // namespace shrink_array

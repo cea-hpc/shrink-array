@@ -22,14 +22,14 @@
 #include "fast_allocators/tc_allocator.h"                // VTCTypeAllocator, TCTypeAllocatorEBC
 #include "fast_allocators/internal/alloc_config.h"       // alloc_config::use_std_alloc
 #include "fast_allocators/internal/static_const_array.h" // the declarations defined here
-#include "fast_allocators/internal/pmp_alloc.h"          // FAST_ALLOC_PMP_MAX_THREADS
+#include "fast_allocators/internal/pmp_runtime.h"        // pmp::max_threads
 #include "fast_allocators/internal/svalloc.h"            // svalloc, svcalloc, svfree
 
 namespace fast_alloc
 {
 
 /// @copydoc FreeBatch::FreeBatch
-/// @note Sized by FAST_ALLOC_PMP_MAX_THREADS at construction (the first use). A rank past
+/// @note Sized by pmp::max_threads() at construction (the first use). A rank past
 ///       it -- a team raised later -- is not batched: try_free_block() frees its
 ///       blocks at once rather than index past these arrays.
 FreeBatch::FreeBatch()
@@ -38,7 +38,7 @@ FreeBatch::FreeBatch()
     // branch), so the 2 x 10000-entry arrays are not worth allocating.
     if constexpr (alloc_config::threaded)
     {
-        const int max_thr = FAST_ALLOC_PMP_MAX_THREADS;
+        const int max_thr = pmp::max_threads();
 
         batched_sizes  = svalloc<IntMaxFreeElem>(max_thr);
         batched_blocks = svalloc<VoidMaxFreeElem>(max_thr);
@@ -87,7 +87,7 @@ void SizeClassLadder::clear_free_batch(int thr_rank)
 /// @copydoc SizeClassLadder::clear_free_batch()
 void SizeClassLadder::clear_free_batch()
 {
-    // Over the ranks the batches were SIZED for, not FAST_ALLOC_PMP_MAX_THREADS: that may
+    // Over the ranks the batches were SIZED for, not pmp::max_threads(): that may
     // have grown since (omp_set_num_threads) and would index past the arrays;
     // n_thr is 0 serially, where nothing was allocated. reset(), not n_batched = 0:
     // batched_bytes_ must come down too, or the emptied batch still counts as full.
@@ -132,7 +132,7 @@ class ManageTCTypeAllocator
     {
         if constexpr (!alloc_config::threaded)
         {
-            set_allocator_.insert(ptr_tcallocator); // serial builds only: no concurrent insert
+            set_allocator_.insert(ptr_tcallocator);
         }
     }
 
@@ -141,7 +141,7 @@ class ManageTCTypeAllocator
     {
         if constexpr (!alloc_config::threaded)
         {
-            set_allocator_.erase(ptr_tcallocator); // serial builds only: no concurrent erase
+            set_allocator_.erase(ptr_tcallocator);
         }
     }
 
@@ -156,8 +156,6 @@ class ManageTCTypeAllocator
     }
 
   protected:
-    // Filled in a serial build only (no concurrent insert); left empty in a
-    // threaded build, where the allocators are not enrolled.
     using SetAllocatorT = std::set<VTCTypeAllocator*>;
 
     SetAllocatorT set_allocator_;

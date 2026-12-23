@@ -25,7 +25,7 @@
 //      materialised (a third of the chunks);
 //   3. neighbouring elements written by different threads (schedule(static,1):
 //      element i by thread i % nthr, so every word is written by all of them
-//      at once) -- none lost. OpenMP builds; serial builds run it on one
+//      at once) -- none lost. OpenMP builds; the others run it on one
 //      thread;
 //   4. the element surface: `bool b = a[i]`, `a[i] = !b`, `a[i] == b`;
 //   5. |= &= ^= with a bool operand, element-wise against std::vector<bool>,
@@ -33,8 +33,8 @@
 //   6. the chunk-size advisor: the exact row (materialised count, memory at
 //      S/8 bytes per materialised chunk) and the finer row S/2, whose
 //      sub-blocks it classifies word by word -- chunks half all-true, half
-//      mixed must read as one compressible half each. Also an
-//      zero_or_value::Array<bool> (it did not compile: no second-value index for bool);
+//      mixed must read as one compressible half each. Also a
+//      zero_or_value::Array<bool>;
 //   7. re-chunk (dyn builds): down and up, contents against the reference;
 //   8. fill_range / copy_range (bits stored 64 per word): random spans --
 //      whole chunks, partial edges, across chunk boundaries -- over constant
@@ -43,16 +43,22 @@
 //   9. fill_range_mt from every thread of a region, on spans of 1..97
 //      elements handed out round-robin (neighbouring spans of one word belong
 //      to different threads), twice over, against std::vector<bool>; then
-//      copy_range_mt and transform_range_mt the same way, from a byte source
-//      (they keep the span's values in a per-thread buffer: it did not
-//      compile for bits, std::vector<bool> having no data());
-//  10. birth size (dyn builds): born at packed_bit_birth_factor times the
+//      copy_range_mt and transform_range_mt the same way, from a byte source;
+//  10. a partial last chunk set all-true by fill_range / copy_range folds at
+//      the phase end;
+//  11. birth size (dyn builds): born at packed_bit_birth_factor times the
 //      active size (capped at const_buffer_size), which it leaves unchanged --
-//      an array of another type created next is born at it.
+//      an array of another type created next is born at it;
+//  11. birth in a region (dyn builds): while one thread builds arrays of bits, the
+//      arrays the others build are born at the active size; and a birth size no
+//      array has used yet is not registered from inside a region -- the array of
+//      bits is born at the active size there, at the larger one from then on.
 //
-// zero_or_value builds only (BitArray is zero_or_value::Array<Bit>). Exit 0 = pass.
+// zero_or_value builds only (BitArray is zero_or_value::Array<Bit>), default static
+// size and dyn, at 1 and 8 threads. Exit 0 = pass.
 
 #include <algorithm> // std::min
+#include <atomic>    // std::atomic (birth_in_region)
 #include <cstdint>   // std::uint64_t, std::uint32_t, std::uint8_t (the copy source)
 #include <format>    // std::format
 #include <random>    // std::mt19937_64
@@ -276,6 +282,94 @@ int birth_size()
     }
     arr.clear();
     bools.clear();
+    return fails;
+}
+
+int birth_in_region()
+{
+    if constexpr (!build_config::chunk_dynamic)
+    {
+        return 0;
+    }
+    const unsigned int active = active_chunk_size();
+    const unsigned int expect = std::min(active * packed_bit_birth_factor, const_buffer_size);
+    int                fails  = 0;
+
+    // One builder of bits against the others' arrays of bool.
+    std::atomic<bool> done{false};
+    std::atomic<long> wrong_bool{0};
+    std::atomic<long> wrong_bits{0};
+#pragma omp parallel
+    {
+        if (CHUNK_PMP_THREAD_RANK == 0)
+        {
+            for (int k = 0; k < 20000; ++k)
+            {
+                const BitArray<> bits(1000);
+                wrong_bits += bits.chunk_size() != expect;
+            }
+            done = true;
+        }
+        else
+        {
+            while (!done)
+            {
+                const zero_or_value::Array<bool> bools(1000);
+                wrong_bool += bools.chunk_size() != active;
+            }
+        }
+    }
+    if (wrong_bool != 0 || wrong_bits != 0 || active_chunk_size() != active)
+    {
+        println("[bits] FAIL birth in a region: {} array(s) of bool not at {}, {} of bits not at {}, active {}",
+                wrong_bool.load(), active, wrong_bits.load(), expect, active_chunk_size());
+        ++fails;
+    }
+
+    // A size whose birth size no array has used: 192 gives 1536.
+    const unsigned int fresh       = 192;
+    const unsigned int fresh_birth = std::min(fresh * packed_bit_birth_factor, const_buffer_size / fresh * fresh);
+    set_active_chunk_size(fresh);
+    unsigned int inside        = 0;
+    unsigned int inside_expect = 0;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            const BitArray<> bits(1000);
+            inside        = bits.chunk_size();
+            inside_expect = CHUNK_PMP_IN_PARALLEL_REGION ? fresh : fresh_birth;
+        }
+    }
+    unsigned int outside = 0;
+    {
+        const BitArray<> bits(1000);
+        outside = bits.chunk_size();
+    }
+    unsigned int inside_after = 0;
+#pragma omp parallel
+    {
+#pragma omp single
+        {
+            const BitArray<> bits(1000);
+            inside_after = bits.chunk_size();
+        }
+    }
+    const unsigned int active_after = active_chunk_size();
+    set_active_chunk_size(active);
+    if (inside != inside_expect || outside != fresh_birth || inside_after != fresh_birth || active_after != fresh)
+    {
+        println("[bits] FAIL unregistered birth size: {} in a region (expected {}), {} outside and {} in the next "
+                "region (expected {}), active {} (expected {})",
+                inside, inside_expect, outside, inside_after, fresh_birth, active_after, fresh);
+        ++fails;
+    }
+    if (fails == 0)
+    {
+        println("[bits] OK birth in a region: the other threads' arrays stay at {}; a new birth size waits for a "
+                "sequential point",
+                active);
+    }
     return fails;
 }
 
@@ -591,10 +685,10 @@ int bulk_ranges(long count)
     return fails;
 }
 
-/// A partial last chunk set all-true by fill_range / copy_range (audit B4): the word scan and,
-/// in serial builds, the counter fold covered the whole buffer, whose tail past size() keeps the
-/// old constant -- the chunk stayed materialised, where the element loop folds it. Phase end
-/// only, no compress(): compress() would fold the miss itself.
+/// A partial last chunk set all-true by fill_range / copy_range folds, as after the element
+/// loop: the word scan and, in serial builds, the counter fold must stop at size(), since the
+/// tail of the buffer keeps the old constant. Phase end only, no compress(): compress() would
+/// fold the miss itself.
 int partial_tail()
 {
     int fails = 0;
@@ -756,6 +850,7 @@ int run(int argc, char** argv)
     println("=== bits_container_validation  N={}  threads={} ===", count, CHUNK_PMP_MAX_THREADS);
     int fails = 0;
     fails += birth_size();
+    fails += birth_in_region();
     fails += surface();
     fails += round_trip(count);
     fails += neighbours(count);
@@ -770,7 +865,7 @@ int run(int argc, char** argv)
     Runtime::shutdown();
 
     println("[bits] {}", fails == 0 ? "=== ALL CHECKS PASSED ===" : "=== FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::bits_container_validation

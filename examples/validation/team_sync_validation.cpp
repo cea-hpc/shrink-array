@@ -18,8 +18,8 @@
 // The synchronisation of pmp::Team (fast_allocators/internal/pmp_loops.h),
 // alone: no array, no variant -- the backend of the build (OpenMP, std or
 // serial). Under the std backend: its SpinBarrier and lock-free single, with
-// the spinning waits (default) and without (CHUNK_PMP_SPIN_US=0, the second
-// ctest).
+// the spinning waits (default) and without (CHUNK_PMP_SPIN_US=0:
+// team_sync_validation_nospin and team_sync_validation_storm).
 // ============================================================================
 //
 // Teams of 2, 3, 8 threads and the backend's default size:
@@ -35,8 +35,9 @@
 //   4. singles mixed with nowait dynamic loops (the constructs share one
 //      count): each single once, each iteration of each loop once;
 //   5. many teams in a row: each runs every rank once;
-//   6. std backend: workers that cannot be started (RLIMIT_NPROC) -- the
-//      team runs on one thread, and at full size once they can be.
+//   6. std backend, first of all: workers that cannot be started (RLIMIT_NPROC)
+//      -- the team runs on one thread, and at full size once they can be. Not
+//      checked as root, whom the limit does not bind.
 //
 // `--storm [seconds]`: barriers in a row by a team of 8, for that time (10 s by
 // default). With CHUNK_PMP_SPIN_US=0 a wake-up lost by the barrier leaves the
@@ -45,7 +46,7 @@
 // `--bench [threads]`: the cost of a barrier, of a single (wait) and of a
 // team open + close, at that team size (default: the backend's).
 //
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 
 #include <atomic>  // std::atomic (the counters)
 #include <chrono>  // std::chrono::steady_clock (--bench)
@@ -286,7 +287,7 @@ int bench(int nt)
                       team.for_dynamic(0, n, 1, [](int) { /* empty body: the loop's scheduling is tested */ });
                   }
                   team.masked([&] { dyn_wait_ns = ns_per(t0, dyn_reps); });
-                  // ... without it, many in a row (every thread at the mutex at once) ...
+                  // ... without it, many in a row (every thread at the loop's slot at once) ...
                   team.barrier();
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
@@ -296,7 +297,7 @@ int bench(int nt)
                   }
                   team.barrier();
                   team.masked([&] { dyn_nowait_ns = ns_per(t0, dyn_reps); });
-                  // ... and the rebuild loop's shape: 16 x size iterations, chunk 16.
+                  // ... and 16 x size iterations, in blocks of 16.
                   team.barrier();
                   t0 = std::chrono::steady_clock::now();
                   for (int r = 0; r < dyn_reps; ++r)
@@ -335,7 +336,7 @@ void check_no_worker()
         rlimit saved{};
         if (getrlimit(RLIMIT_NPROC, &saved) != 0 || geteuid() == 0)
         {
-            return; // root is not limited
+            return; // root is not bound by the limit
         }
         rlimit none   = saved;
         none.rlim_cur = 1;

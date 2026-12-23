@@ -125,8 +125,7 @@ void zero_any::ArrayImpl<Derived>::print_compression_stats(std::ostream& os) con
     // that are NOT written. A written chunk is re-tested on its CONTENT
     // (constant_value(), the size predictor's scan): written() only says whether
     // deferred compression happened to catch it, which depends on the thread
-    // count; on content, still@exit is a function of the data alone, matching
-    // the sequential build's eager compression.
+    // count; on content, still@exit is a function of the data alone.
     //
     // The scan is shared over the team (the counts are reductions): never nested
     // in a caller's region, no team for a handful of chunks.
@@ -175,16 +174,14 @@ void zero_any::ArrayImpl<Derived>::clear()
     {
         // The scan only feeds the advisor's info line. Inside try: clear() runs from
         // the noexcept destructor (destroy_storage()) and the report can throw
-        // (std::bad_alloc): the line is given up, never std::terminate()
-        // (Coverity 661905, 661906).
+        // (std::bad_alloc): the line is given up, never std::terminate().
         if (chunk_count_ > 0 && logging::enabled(logging::Channel::advisor, logging::Level::info))
         {
             try
             {
                 const auto                      csz = static_cast<unsigned int>(this->size_policy_.size());
                 std::vector<std::pair<bool, T>> summary(static_cast<std::size_t>(chunk_count_));
-                pmp::parallel_for(0, chunk_count_,
-                                  pmp::Options{.use_team = !CHUNK_PMP_IN_PARALLEL_REGION && chunk_count_ > 500},
+                pmp::parallel_for(0, chunk_count_, internal::teardown_team_options(chunk_count_), // a teardown's census
                                   [&](int j)
                                   {
                                       const auto& ck = chunk_list_[j];
@@ -192,7 +189,7 @@ void zero_any::ArrayImpl<Derived>::clear()
                                       {
                                           if constexpr (has_motif_state_v<ChunkType>)
                                           {
-                                              // A motif chunk is no constant (stage 1: no advice on motifs).
+                                              // A motif chunk is no constant (no advice on motifs).
                                               if (ChunkType::is_motif_ptr(ck.values_load()))
                                               {
                                                   summary[static_cast<std::size_t>(j)] = {false, T{}};
@@ -338,9 +335,9 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     if constexpr (chunk_config::not_use_compression_with_ompt)
     {
         // No registry pass here: this array's candidates are gone (the two removals
-        // above), and the other arrays' wait for the next phase end. The pass that ran
-        // here, with apply = false, did nothing for zero_any and emptied the lists of
-        // the zero_or_value arrays without compressing their chunks.
+        // above), and the other arrays' wait for the next phase end. A pass with
+        // apply = false would empty the lists of the zero_or_value arrays without
+        // compressing their chunks.
 
         // ── Missed-compression audit ─────────────────────────────────────────────
         // Check + non-aggressive only, non-fatal, once at teardown. Walks THIS
@@ -354,8 +351,9 @@ void zero_any::ArrayImpl<Derived>::clear_core()
         //   STUCK   constant at ANOTHER value than the registered second one:
         //           compressed to V once, uniformly W since. The pass compresses it
         //           at W (it scans against values[0]); the write path queues it by
-        //           its `elsewhere` clause for the scalar types. A count here means
-        //           an aggregate type (no filter, no such clause), or a marking miss.
+        //           its `elsewhere` clause for the types with a may_become_uniform() filter
+        //           (scalars; std::complex, std::array and identity aggregates part by
+        //           part). A count here means a type without that filter, or a marking miss.
         if constexpr (build_config::any_check)
         {
             if (!chunk_config::aggressive_compression()) // run-time switch: chunk/config.h
@@ -410,12 +408,11 @@ void zero_any::ArrayImpl<Derived>::clear_core()
                 }
                 if (stuck != 0)
                 {
-                    CHUNK_LOG(
-                        info, compress,
-                        "audit: zero_any array={}: {} block(s) constant at a value other than their second value: "
-                        "stuck, not a marking miss (zero_any keeps a chunk's second value until it passes "
-                        "through first_value).",
-                        array_id_, stuck);
+                    CHUNK_LOG(info, compress,
+                              "audit: zero_any array={}: {} block(s) constant at a value that is neither first_value "
+                              "nor their "
+                              "second value, never queued for compression.",
+                              array_id_, stuck);
                 }
             }
         }
@@ -525,9 +522,7 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
     {
         return; // a report nobody asked for
     }
-    // Pin the ambient size to THIS array's geometry: the frees below route on
-    // thread_chunk_size(), not on the buffer (see clear_core()), and would send a
-    // re-chunked array's buffers to another size's allocator.
+    // Pin the ambient size to this array's geometry, as clear_core() does.
     if constexpr (build_config::chunk_dynamic)
     {
         shrink_array::set_thread_chunk_size(static_cast<unsigned int>(this->size_policy_.size()));
@@ -571,9 +566,7 @@ void zero_any::ArrayImpl<Derived>::compress_int(pmp::Team& team)
     // residual, blocks constant now and still materialised. Not an invariant
     // violation: a write only QUEUES its chunk, the next pass compresses it. What
     // matters is its size and trend: a large or growing count means the
-    // incremental path is not keeping up (or, in a threaded && !OMPT build, that
-    // Chunk::compress() returns early by design and make_block_compression is the
-    // only compressor left: see zero_any_chunk_inline.h).
+    // incremental path is not keeping up.
     // compress=info, one line per kind and thread (its share of the chunks).
     const auto report = [&](const std::vector<int>& chunks, std::string_view at)
     {
@@ -751,9 +744,10 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
         // reuse list of this array's geometry. Inside a region, or for a few chunks,
         // the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
+        const bool         alone = !parallel_storage_init::use_own_team(static_cast<long>(last) - first);
         parallel_storage_init::for_each_chunk_in(
-            first, last, [my_sz]() -> auto& { return Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
-            [this](int j, auto& lbf)
+            first, last, [my_sz, alone]() { return internal::BufferParker<ChunkType, T>(alone, my_sz); },
+            [this, first, last](int j, auto& parker)
             {
                 if (chunk_list_[j].written_test())
                 {
@@ -765,7 +759,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                     }
                     T* const values_loc = chunk_list_[j].values_;
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
-                    lbf.push_back(values_loc);
+                    parker.park(values_loc, j - first, last - first);
                     // Neutralise: the buffer belongs to the reuse list now.
                     chunk_list_[j].values_store(ChunkBase<T, ChunkType>::first_value_ptr());
                 }

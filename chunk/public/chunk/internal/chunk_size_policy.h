@@ -57,7 +57,9 @@ namespace shrink_array
 //   * t_active_chunk_size : per-thread, set by the write/resize paths from the
 //     owning array before an allocation, which picks the allocator of that size.
 // Frees need neither: a slab block stores a back-pointer to its allocator.
-inline unsigned int              g_active_chunk_size = static_chunk_size;
+// Atomic: an array built by a thread of a region reads it while set_chunk_size() on
+// another thread's empty array writes it.
+inline std::atomic<unsigned int> g_active_chunk_size = static_chunk_size;
 inline thread_local unsigned int t_active_chunk_size = 0; // 0 = "unset, use global"
 // Set around rechunk_to()'s temporary, which the refill needs born at exactly
 // the active size: an array of packed bits is otherwise born larger
@@ -96,6 +98,12 @@ struct BirthAtActiveSize
  *       runtime.h (include cycle).
  */
 void register_runtime_chunk_size(unsigned int size);
+
+/// @brief Whether register_runtime_chunk_size() has been given @p size. Registering a
+///        new size writes tables the threads of a region read without a lock: inside
+///        a region, only a size this answers true for may become an array's geometry.
+/// @note Defined in runtime.cpp, as register_runtime_chunk_size().
+[[nodiscard]] bool runtime_chunk_size_registered(unsigned int size);
 
 /**
  * @brief Whether @p size can be a chunk geometry: a power of two, or a
@@ -136,7 +144,7 @@ enum class ChunkSizeError : std::uint8_t
 /// @brief The process-wide active chunk size.
 [[nodiscard]] inline unsigned int active_chunk_size() noexcept
 {
-    return g_active_chunk_size;
+    return g_active_chunk_size.load(std::memory_order_relaxed);
 }
 
 /// @brief Route the calling thread's next chunk allocations to the allocator of
@@ -171,7 +179,7 @@ inline void set_thread_alloc_key(unsigned int key) noexcept
 ///        the thread has not set it.
 [[nodiscard]] inline unsigned int thread_chunk_size() noexcept
 {
-    return t_active_chunk_size != 0u ? t_active_chunk_size : g_active_chunk_size;
+    return t_active_chunk_size != 0u ? t_active_chunk_size : g_active_chunk_size.load(std::memory_order_relaxed);
 }
 
 // Element count of a chunk's value buffer: the thread's size, or static_chunk_size (static).
@@ -338,10 +346,10 @@ class DynamicChunkSize
   public:
     static constexpr bool is_dynamic = true;
 
-    /// @brief Starts at the process-wide active size (see size_).
+    /// @brief Starts at the process-wide active size, read once.
     DynamicChunkSize() noexcept
     {
-        set_divider(size_);
+        set_own_size(g_active_chunk_size.load(std::memory_order_relaxed));
     }
 
     /// @brief Elements per chunk.
@@ -373,12 +381,14 @@ class DynamicChunkSize
     /// @brief Set a new geometry at run time, and make it the process-wide
     ///        active size. @p size: a power of two or a multiple of 64.
     void set_size(unsigned int size) noexcept;
+    /// @brief Set this geometry only: the process-wide active size is left alone
+    ///        (an array of packed bits born larger). @p size: as set_size().
+    void set_own_size(unsigned int size) noexcept;
 
   private:
-    // A new array adopts the process-wide active size (default static_chunk_size).
-    unsigned int  size_        = g_active_chunk_size;
-    unsigned int  shift_       = static_cast<unsigned int>(log2int(static_cast<std::size_t>(g_active_chunk_size)));
-    unsigned int  modulo_      = g_active_chunk_size - 1u;
+    unsigned int  size_        = 0;
+    unsigned int  shift_       = 0;
+    unsigned int  modulo_      = 0;
     bool          pow2_        = true; ///< size() is a power of two: chunk_of / offset_of shift and mask
     std::uint64_t m32_         = 0;    ///< chunk_of's multiplier, 32-bit index (set_divider)
     std::uint64_t magic_       = 0;    ///< chunk_of's multiplier, 64-bit index (set_divider)
@@ -458,7 +468,7 @@ inline void set_active_chunk_size(unsigned int size) noexcept
         warn_chunk_size_refused("set_active_chunk_size", size, *err);
         return;
     }
-    g_active_chunk_size = size;
+    g_active_chunk_size.store(size, std::memory_order_relaxed);
     register_runtime_chunk_size(size);
 }
 

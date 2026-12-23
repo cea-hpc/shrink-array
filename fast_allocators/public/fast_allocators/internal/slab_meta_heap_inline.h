@@ -24,7 +24,7 @@
 #include <pthread.h>  // pthread_key_create, pthread_setspecific, pthread_mutex_t
 #include <sys/mman.h> // mmap
 #include <array>      // std::array (the free lists)
-#include <atomic>     // std::atomic (n_chunks_mapped)
+#include <atomic>     // std::atomic (n_chunks_mapped, the depot)
 #include <cerrno>     // errno (a failed mmap)
 #include <cstddef>    // std::size_t, std::byte
 #include <cstring>    // std::memset, std::strerror
@@ -74,8 +74,7 @@ struct ThreadCache
 ///          the static destructors. The lock is held for a few instructions,
 ///          at a thread's first use and at its exit only. A mutex, not a spin
 ///          lock: with more threads than cores (or under ThreadSanitizer) a
-///          holder that loses the processor left the others spinning on it,
-///          and a run of std_thread_validation hung that way.
+///          holder that loses the processor would leave the others spinning.
 struct OrphanCaches
 {
     pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; ///< Guards #head.
@@ -150,7 +149,7 @@ inline constinit Depot depot{};
 inline constinit std::atomic<std::size_t> n_chunks_mapped{0};
 
 /// @brief This thread's cache; null until its first allocation or free.
-///        Trivially destructible on purpose (see the file comment).
+///        Trivially destructible on purpose (slab_meta_heap.h).
 inline thread_local constinit ThreadCache* tls_cache = nullptr;
 
 /// @brief A thread exits: its cache, with its lists and the rest of its chunk,

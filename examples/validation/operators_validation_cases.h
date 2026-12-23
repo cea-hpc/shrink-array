@@ -23,16 +23,18 @@
  *   The reference is an array of plain T: a[i] stands for a T&, and a plain
  *   T& is exactly what an operator must behave like (std::vector<bool> would
  *   not do: its reference is a proxy of its own). An operator is exercised
- *   wherever the plain T accepts it (a `requires` on T&): one the library
- *   refuses while T accepts it does not compile here.
+ *   wherever the plain T accepts it (a `requires` on T&) with an operand the
+ *   library takes: clean_operand() leaves out the mixed operands it refuses
+ *   (int `*=` double), and bool's arithmetic is left out. An operator the
+ *   library refuses outside those does not compile here.
  *
  *   - compound assignments `+= -= *= /= %= &= |= ^= <<= >>=`, with an operand
- *     of type T, int, unsigned and double (the promotions and truncations of
- *     a mixed operand), one value that changes the elements and one that
- *     keeps or absorbs them (`+= 0`, `*= 0`, `&= 0`), and with another
- *     array's element as the operand; the value each returns as well;
+ *     of type T, int, unsigned and double (clean ones), one value that changes
+ *     the elements and one that keeps or absorbs them (`+= 0`, `*= 0`, `&= 0`),
+ *     and with another array's element as the operand; the value each returns
+ *     as well;
  *   - `++` and `--`, prefix and postfix, and the value each returns;
- *   - `=` from a value of each operand type and from another array's element;
+ *   - `=` from a value of each clean operand type and from another array's element;
  *   - the unary `- + ~ !` and the binary `+ - * /`, the element on either
  *     side, stored back;
  *   - `==` and `!=` both ways and between two elements, the conversions to T
@@ -47,10 +49,10 @@
  *   with the reference, then compressed and compared again: the chunks an
  *   operator made uniform fold, the others must read back unchanged.
  *
- *   Every case runs twice in a threaded build with the test hooks: directly,
- *   then with one write in three forced down the deferred path
- *   (test_hooks.h), whose replays must leave the same values and return the
- *   same results.
+ *   Every case runs twice in an OpenMP build with the test hooks whose passes
+ *   run inside the regions (not CHUNK_PHASES=between): directly, then with one
+ *   write in three forced down the deferred path (test_hooks.h), whose replays
+ *   must leave the same values and return the same results.
  *
  *   `--type NAME` runs that element type alone (as type_name<T>() spells it:
  *   bool, int, std::complex<double>, ...).
@@ -306,7 +308,8 @@ long check(Pair<T>& pair, const std::string& what)
     return bad + compare(pair, what + " (after a pass)");
 }
 
-/// @brief What a case reports: its name, and the results returned.
+/// @brief Compare the values an operator returned (@p got) with the reference's (@p want).
+/// @return How many of the @p count differ; the first four are printed.
 template <typename T>
 long compare_returned(const std::unique_ptr<T[]>& got,
                       const std::unique_ptr<T[]>& want,
@@ -362,17 +365,20 @@ OPERATORS_COMPOUND(ShrAssign, >>=)
 OPERATORS_COMPOUND(Assign, =)
 #undef OPERATORS_COMPOUND
 
-#define OPERATORS_INC_DEC(NAME, PREFIX, POSTFIX)                            \
-    struct NAME                                                             \
-    {                                                                       \
-        static constexpr const char* name = #PREFIX "x" #POSTFIX;           \
-        template <typename T>                                               \
-        static constexpr bool valid = requires(T& x) { PREFIX x POSTFIX; }; \
-        template <typename E>                                               \
-        static decltype(auto) apply(E&& elem)                               \
-        {                                                                   \
-            return PREFIX std::forward<E>(elem) POSTFIX;                    \
-        }                                                                   \
+// Not bool: ++ and -- on a bool are ill-formed since C++17, but nvc++ 26.3 accepts them
+// as a deprecated extension, where the requires-expression alone would then ask an
+// ElementRef<bool> for an operator it rightly does not have.
+#define OPERATORS_INC_DEC(NAME, PREFIX, POSTFIX)                                                        \
+    struct NAME                                                                                         \
+    {                                                                                                   \
+        static constexpr const char* name = #PREFIX "x" #POSTFIX;                                       \
+        template <typename T>                                                                           \
+        static constexpr bool valid = !std::is_same_v<T, bool> && requires(T& x) { PREFIX x POSTFIX; }; \
+        template <typename E>                                                                           \
+        static decltype(auto) apply(E&& elem)                                                           \
+        {                                                                                               \
+            return PREFIX std::forward<E>(elem) POSTFIX;                                                \
+        }                                                                                               \
     };
 OPERATORS_INC_DEC(PreInc, ++, )
 OPERATORS_INC_DEC(PreDec, --, )

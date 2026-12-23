@@ -96,6 +96,7 @@ class TypeStateParallelImpl<ChunkT, T, true> : public virtual TypeStateParallelI
     {
         load_balance_reuse_lists<ChunkT, T>();
     }
+    void rehome_parked_buffers() noexcept override;
     void flush_all_deferred(bool in_parallel, bool& have_flushed) override;
     void destroy_after_flush() override;
 

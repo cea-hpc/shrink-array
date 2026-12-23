@@ -22,10 +22,14 @@
  * @details The library makes the phase calls itself, from the OMPT callbacks or by interposing
  *          libgomp's entry points (gomp_region_end.cpp, CHUNK_PHASES=auto). Each case
  *          writes an array in a bare region, crosses the barrier under test, reads what the
- *          OTHER ranks wrote, writes again. A begin not seen stops a check build
- *          (phase_guard::check_write); a barrier not seen lets a deferred write be missed. Run it
- *          in a CHUNK_FORCE_DEFER_EVERY build too, where the writes are deferred on purpose.
- *          Exit code 77 (skipped) in the builds whose programs make the calls.
+ *          other ranks wrote, writes again. With CHUNK_PHASES=auto, a begin not seen stops the
+ *          program at the first deferred write (phase_guard::check_write); a barrier not seen lets
+ *          a deferred write be missed. Run it in a CHUNK_FORCE_DEFER_EVERY build too, where the
+ *          writes are deferred on purpose: here, only three cases force it (ForcedDeferrals).
+ *
+ *          Every variant and static size. Exit code 0 when every read is right and no more than
+ *          one uniform chunk is left materialised after each case, 1 otherwise, 77 (skipped)
+ *          without OpenMP and in the builds whose programs make the calls.
  */
 
 #ifdef _OPENMP
@@ -71,7 +75,8 @@ struct Case
     std::function<long(Array<int>&, int)> run; ///< writes round r then r + 1; the wrong reads seen inside
 };
 
-/// Reads the whole array back inside the region: every rank reads the others' writes.
+/// Reads a sample of the array inside the region: each rank a stride of its own, over elements
+/// the others wrote. The whole array is read after the region (run()).
 long wrong_inside(const Array<int>& arr, int round)
 {
     long      bad  = 0;
@@ -84,7 +89,8 @@ long wrong_inside(const Array<int>& arr, int round)
     return bad;
 }
 
-/// One write in 7 deferred while it lives, where the hook is compiled in (check builds).
+/// One write in 7 deferred while it lives, where the hook is compiled in
+/// (test_hooks::force_defer_compiled).
 struct ForcedDeferrals
 {
     ForcedDeferrals()
@@ -334,22 +340,23 @@ const std::vector<Case>& cases()
              }
              return bad;
          }},
+#ifndef __NVCOMPILER // nvc++ 26.3: no `task` reduction modifier on a worksharing loop
         {"reduction of tasks",
          [](Array<int>& arr, int r)
          {
              long bad = 0;
              int  sum = 0; // shared: a reduction variable of the loop
-#pragma omp parallel reduction(+ : bad)
+    #pragma omp parallel reduction(+ : bad)
              {
-#pragma omp for schedule(static, 13) reduction(task, + : sum)
+    #pragma omp for schedule(static, 13) reduction(task, + : sum)
                  for (int i = 0; i < n_items; ++i)
                  {
                      arr[i] = value(r, i);
                      sum += 0;
                  }
                  bad += wrong_inside(arr, r);
-#pragma omp barrier
-#pragma omp for schedule(static, 29)
+    #pragma omp barrier
+    #pragma omp for schedule(static, 29)
                  for (int i = 0; i < n_items; ++i)
                  {
                      arr[i] = value(r + 1, i);
@@ -357,6 +364,7 @@ const std::vector<Case>& cases()
              }
              return bad + sum;
          }},
+#endif
         {"taskgroup, taskwait depend",
          [](Array<int>& arr, int r)
          {

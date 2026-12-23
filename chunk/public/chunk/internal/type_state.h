@@ -211,6 +211,10 @@ class TypeState final : public virtual TypeStateInterface,
     ///          it, or its release deferred for a reader) is kept, and tried again at the next
     ///          call. Sequential, as register_alloc_key(); takes the cold-path lock.
     static void retire_alloc_key(unsigned int key, unsigned int size);
+    /// @brief retire_alloc_key() for a caller inside a region, where a set cannot be
+    ///        destroyed: (key, size) is left for the next retire_alloc_key() to try.
+    ///        Takes the cold-path lock.
+    static void retire_alloc_key_later(unsigned int key, unsigned int size);
 
   private:
     /// @brief Destroys the set if nothing is left in it. @return false if it is kept.

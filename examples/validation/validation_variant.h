@@ -71,8 +71,9 @@ constexpr const char* variant_name()
     }
 }
 
-/// @brief Opens a parallel phase where the program has to (no OMPT tool);
-///        a no-op under OMPT (the callbacks do it) and serially.
+/// @brief Opens a parallel phase where the program makes the phase calls
+///        (build_config::needs_explicit_phases); nothing under OMPT or
+///        CHUNK_PHASES=auto, where the library makes them.
 inline void begin_phase()
 {
     if constexpr (shrink_array::build_config::needs_explicit_phases)
@@ -81,20 +82,35 @@ inline void begin_phase()
     }
 }
 
-/// @brief Closes the phase begin_phase() opened (the between-region pass);
-///        a no-op under OMPT and serially.
+/// @brief The pass that CHUNK_AGGRESSIVE_COMPRESSION=1 leaves out between two phases, for a
+///        harness about to count the chunks still materialised; nothing in the other mode.
+/// @details From outside any region. The writes and the passes inside the regions are the
+///          mode's own.
+inline void pass_of_aggressive_mode()
+{
+    if (shrink_array::chunk_config::aggressive_compression())
+    {
+        shrink_array::compress_all();
+    }
+}
+
+/// @brief Closes the phase begin_phase() opened (the between-region pass; in a
+///        serial build, the drain of zero_any's candidates); nothing under OMPT
+///        or CHUNK_PHASES=auto.
 inline void end_phase()
 {
     if constexpr (shrink_array::build_config::needs_explicit_phases)
     {
         shrink_array::finalize_parallel_phase();
     }
+    pass_of_aggressive_mode();
 }
 
 /// @brief A phase in which no thread writes the arrays: the pass at its end folds what the
 ///        caller's serial code queued.
-/// @details begin_phase() is a no-op under OMPT, and clang removes a parallel region whose body
-///          does nothing (-O2): no region, no parallel_end, no pass. The count keeps the region.
+/// @details begin_phase() may be a no-op (under OMPT), and clang removes a parallel
+///          region whose body does nothing (-O2): no region, no parallel_end, no pass.
+///          The count keeps the region.
 inline void run_empty_phase()
 {
     static std::atomic<unsigned int> ranks{0};
@@ -109,8 +125,7 @@ inline void run_empty_phase()
 /// @brief arr.set_second_value(value) where the variant has one
 ///        (zero_or_value, zero_any); a no-op on zero.
 /// @details zero_or_value compresses to the second value only once the array
-///          declared one, and requires it before any write: its candidate
-///          list is keyed by the second value.
+///          declared one; zero_any needs none.
 template <typename Arr, typename Val>
 void maybe_set_second_value(Arr& arr, const Val& value)
 {

@@ -43,9 +43,10 @@
 #include <cstddef> // std::size_t
 #include <ratio>   // std::milli
 
-#include "chunk/internal/exact_rss.h"      // exact_rss_kib (rss_mib_now)
-#include "chunk/internal/teardown_probe.h" // teardown_probe (the tmp teardown split)
-#include "chunk/log.h"                     // CHUNK_LOG, logging::enabled
+#include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (SliceProbe maxima)
+#include "chunk/internal/exact_rss.h"        // exact_rss_kib (rss_mib_now)
+#include "chunk/internal/teardown_probe.h"   // teardown_probe (the tmp teardown split)
+#include "chunk/log.h"                       // CHUNK_LOG, logging::enabled
 
 namespace shrink_array::internal
 {
@@ -179,11 +180,7 @@ struct SliceProbe
     }
     static void raise(std::atomic<long long>& slot, long long value) noexcept
     {
-        long long cur = slot.load(std::memory_order_relaxed);
-        while (value > cur && !slot.compare_exchange_weak(cur, value, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        atomic_fetch_max_relaxed(slot, value);
     }
 };
 

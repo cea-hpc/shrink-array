@@ -17,10 +17,11 @@
 // ============================================================================
 // Deferred-write path harness. Variant-agnostic: zero / zero_or_value / zero_any by
 // the compile-time macro (CHUNK_VARIANT_ZERO*), like the other harnesses.
+// Default static size and dyn, at 1 and 8 threads.
 // ============================================================================
 //
-// Guards ONE property: a write that the engine refuses on the spot and PARKS
-// in the writer's rank queue (to_be_queued_for_deferred_processing) lands in
+// Guards one property: a write that the engine refuses on the spot and parks
+// in the writer's rank queue (ProxyBase::enqueue_deferred_write()) lands in
 // program order with every other write and read of the same element -- the
 // direct writes before and after it, the read-modify-writes that need its
 // value, the reads from another array, the replays at the backlog drain, at the
@@ -29,16 +30,14 @@
 //
 // WHY A SEPARATE HARNESS
 //
-//   Since the per-chunk marks and the bounded writer wait, a bench or a fuzz
-//   replay defers next to nothing (`gate deferred = 0` in the stats): the
-//   deferred path runs only when a compressor holds the chunk at the very
-//   instant of a write, which the marks made a microsecond-sized window. The
-//   code is live, it is just never exercised. This executable turns on the
-//   forced-deferral hook at start (test_hooks::force_defer_every, test_hooks.h;
-//   7 unless a CHUNK_FORCE_DEFER_EVERY build fixed another N): one write in N
-//   per thread takes the deferred exit with no compressor in sight,
-//   alternating check #1 and check #2, so the path runs a few hundred
-//   thousand times in a second on an ordinary laptop, at 1 thread and at 8.
+//   The deferred path runs only when a compressor holds the chunk at the very
+//   instant of a write, a microsecond-sized window: a bench or a fuzz replay
+//   defers next to nothing. This harness turns on the forced-deferral hook at
+//   start (test_hooks::force_defer_every, test_hooks.h; 7 unless a
+//   CHUNK_FORCE_DEFER_EVERY build fixed another N): one write in N per thread
+//   takes the deferred exit with no compressor in sight, alternating check #1
+//   and check #2, so the path runs a few hundred thousand times in a second on
+//   an ordinary laptop, at 1 thread and at 8.
 //
 // WHAT IT EXERCISES
 //
@@ -61,22 +60,26 @@
 //   the same template, to a std::vector reference; every element must
 //   compare equal at the end of each region. int, double and bool.
 //
-//   And the compound operators' RETURN contract: `y = (a[i] op= x)` must
+//   And the compound operators' return contract: `y = (a[i] op= x)` must
 //   yield the value now stored, whether the write went through or was
 //   deferred. Every compound operator, for int, long, unsigned long, float,
-//   double and std::complex<double>, is applied with its result USED: the
+//   double and std::complex<double>, is applied with its result used: the
 //   returned value is compared bit by bit with a fresh read of the element.
-//   (shrink_bench checked this in its --check mode, with chunk-only code in a
-//   container-agnostic bench; here the deferred path is forced.)
 //
-//   And resize() with ops still QUEUED: a sequential fill (writes outside any
+//   And resize() with ops still queued: a sequential fill (writes outside any
 //   region take the same gate, so the hook defers them too, and no region end
 //   drains them), then a growth, a shrink and a growth, each straight after
 //   writes, with no explicit flush. resize() must drain the queue itself
 //   before it reallocates chunk_list_ (otherwise a queued op references a
 //   freed chunk).
 //
-//   And writes made AFTER finalize_parallel_phase_only_flush(), against its
+//   And `a[i] = b[i]` between two element types, deferred, then b[i] changed
+//   before the replay: a[i] gets the value b[i] had at the statement.
+//
+//   And chunks made uniform by replays alone: the replays queue them, and the
+//   next pass leaves none materialised.
+//
+//   And writes made after finalize_parallel_phase_only_flush(), against its
 //   contract: finalize_parallel_phase_after_flush() applies them late (and says
 //   so on the log: the lines are expected), and leaves no op counted as pending
 //   -- a counter left raised stops a check build at the array's destruction.
@@ -84,7 +87,9 @@
 //   And compound writes that change nothing (0 += 0, 0 |= 0) over folded chunks:
 //   they give no chunk a buffer, whether an op of the thread was applied by
 //   another one or is still queued on another chunk. Nothing would queue such a
-//   chunk for compression again: it would keep its buffer for good.
+//   chunk for compression.
+//
+//   And the owner field of a chunk's pending word, for ranks up to 65535.
 //
 // WHAT IT DOES NOT COVER
 //
@@ -92,8 +97,9 @@
 //   copies (sequential, no concurrent contract), geometry sweeps. One
 //   geometry per executable.
 //
-// Exit 0 = every element matches the reference after every region, and, in a
-// CHUNK_STATS build with the knob on, at least one write really was deferred.
+// Exit 0 = every check holds, and, in a build that has the hook, at least one
+// write really was forced down the deferred path (CHUNK_STATS builds: counted by
+// the statistics too).
 
 #include <algorithm>   // std::min
 #include <atomic>      // std::atomic, std::memory_order
@@ -120,6 +126,7 @@
 #include "chunk/internal/compression_manager.h" // CompressionManager::any_pending_ops
 #include "chunk/internal/test_hooks.h"          // force_defer_every
 #include "chunk/phases.h"                       // the split phase end
+#include "chunk/range_ops.h"                    // fill_range_mt
 #include "chunk/threads.h"                      // pmp::thread_rank, pmp::team_size
 #include "validation_harness.h"                 // run() is called by validation_driver.cpp
 #include "validation_variant.h"                 // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
@@ -298,7 +305,7 @@ static void chain_int(C& arr, long index)
     arr[index] <<= 2;
     arr[index] >>= 1;
     arr[index] = (T(arr[index]) & 0xF) | 0x2;
-    arr[index] %= 5; // operator%=: no other test uses it
+    arr[index] %= 5;
     arr[index] = ~T(arr[index]);
     arr[index] = 1;
     if (index % 3 == 0)
@@ -480,7 +487,8 @@ static int run(const char* label, long count, const Scenario<T>& sc)
     fails += compare(label, "chains", arr, ref);
 
     // A pass between regions, the way the bench drives it: compress() by
-    // every thread of the region (it workshares its scan).
+    // every thread of the region (zero_or_value workshares its scan; zero and
+    // zero_any compress the chunks the calling thread queued).
 #pragma omp parallel
     {
         begin_phase();
@@ -517,7 +525,7 @@ static int run(const char* label, long count, const Scenario<T>& sc)
     }
     fails += compare(label, "mix+chains", arr, ref);
 
-    // Region 4: one region, three loops, two plain barriers and NO phase
+    // Region 4: one region, three loops, two plain barriers and no phase
     // bracket around them. Loop A leaves ops pending in every rank's queue;
     // loop B, under another schedule, reads elements loop A wrote from OTHER
     // threads (the foreign-pending read gate); loop C, same remapped
@@ -587,7 +595,7 @@ static int run(const char* label, long count, const Scenario<T>& sc)
     // instead of a barrier. A few hot elements, spread over the chunks, each
     // written by every thread in turn (consecutive k, schedule(static, 1): k,
     // k+1 and k+2 hit the same element from three threads). The reference is
-    // updated INSIDE the same critical, so it records the order the threads
+    // updated inside the same critical, so it records the order the threads
     // actually took; a write deferred on one rank and replayed after the next
     // thread's write would leave the older value.
     {
@@ -708,7 +716,7 @@ static int run(const char* label, long count, const Scenario<T>& sc)
  * @brief Sequential writes (one in force_defer_every left queued by the hook),
  *        then resize() with no flush in between -- grow, shrink, grow -- each
  *        checked against a std::vector.
- * @details The writes are OUTSIDE any parallel region: they take the same
+ * @details The writes are outside any parallel region: they take the same
  *          gate, the hook defers them all the same, and there is no region end
  *          to drain the queue before the resize. Growth reallocates
  *          chunk_list_ under the queued ops; the shrink drops chunks that may
@@ -762,18 +770,17 @@ static int run_resize(const char* label, long count)
     return fails ? 1 : 0;
 }
 
-// ── a deferred `a[i] = b[i]` across element types assigns b[i]'s value THEN ──
+// ── a deferred `a[i] = b[i]` across element types: b[i]'s value at the statement ──
 
 /**
  * @brief `dst[i] = src[i]` between arrays of two element types, every such
  *        write deferred, then `src[i] = 0` before the phase ends: dst holds
  *        what src held when the statement ran.
  * @details `a[i] = b[j]` reads b[j], then writes a[i] (docs/api.md, section
- *          4). Between two proxies of one type the value is read at once;
- *          between two types the assignment took the source PROXY as its
- *          operand, and a deferred write kept a copy of that proxy: the
- *          replay read src[i] at the end of the phase -- its value by then,
- *          or freed storage if src had been resized.
+ *          4), between two element types as between two proxies of one type. A
+ *          deferred write must keep the value, not the source proxy: its replay
+ *          would read src[i] at the end of the phase -- its value by then, or
+ *          freed storage if src has been resized.
  * @return 0 if every element of dst has src's value at the time, 1 otherwise.
  */
 template <typename D, typename S>
@@ -835,15 +842,17 @@ static int run_cross_type_assign(const char* label, long count)
 
 /**
  * @brief Every chunk materialised, then written back to the first constant
- *        with EVERY write deferred, then one compression pass: no chunk may
+ *        with every write deferred, then one compression pass: no chunk may
  *        stay materialised.
  * @details The direct path marks a chunk when a write makes it a candidate;
  *          a deferred write runs no body on the spot, so only its replay can
  *          mark it. Without that, the chunks rewritten here by replays alone
  *          are on no candidate list and the pass never sees them.
- * @note zero_or_value's compress() is an audit that compresses every constant
- *       chunk, queued or not: there the count passes either way, and a missed
- *       mark shows as its self-heal report (CHUNK_LOG=compress=info).
+ * @note Inside a region, where it is called here, the compress() of zero and
+ *       zero_any takes the queued chunks alone. zero_or_value's is an audit that
+ *       compresses every constant chunk, queued or not: there the count passes
+ *       either way, and a missed mark shows as its self-heal report
+ *       (CHUNK_LOG=compress=info).
  * @return 0 if no chunk is left materialised, 1 otherwise.
  */
 template <typename T>
@@ -985,6 +994,169 @@ int run_late_writes([[maybe_unused]] const char* tname, [[maybe_unused]] long co
     }
 }
 
+/// @brief Several threads iterate over one chunk that holds a deferred write, all at once:
+///        one applies it, the others find it applied.
+/// @details In a check build the iterator stops the program when an op is pending on the chunk
+///          it has entered: the count must be back to 0 once the queue is empty.
+template <typename T>
+int run_shared_iteration(const char* what)
+{
+    if constexpr (build_config::use_openmp && test_hooks::force_defer_compiled && test_hooks::read_delay_compiled)
+    {
+        constexpr int n_chunks = 2000;
+        Array<T>      arr(0);
+        const auto    chunk_size = static_cast<int>(arr.chunk_size());
+        arr.resize(n_chunks * chunk_size);
+        const Array<T>& view = arr;
+
+        const unsigned int every      = test_hooks::force_defer_every;
+        const unsigned int delay      = test_hooks::read_delay_every;
+        const unsigned int delay_us   = test_hooks::read_delay_us;
+        test_hooks::force_defer_every = 1U;
+        test_hooks::read_delay_every  = 1U;
+        test_hooks::read_delay_us     = 5U; // the thread that applied the write, its locks released
+        std::atomic<int> written{-1};
+        std::atomic<int> done{0};
+        long             bad = 0;
+#pragma omp parallel reduction(+ : bad)
+        {
+            begin_phase();
+            const int team                 = pmp::team_size();
+            test_hooks::read_delay_enabled = pmp::thread_rank() == 0;
+            for (int chunk = 0; chunk < n_chunks; ++chunk) // no barrier: one may drain the ops
+            {
+                const int first = chunk * chunk_size;
+                if (pmp::thread_rank() == 0)
+                {
+                    while (done.load(std::memory_order_acquire) < chunk * team)
+                    {
+                        std::this_thread::yield();
+                    }
+                    arr[first + 1] = static_cast<T>(1); // deferred
+                    written.store(chunk, std::memory_order_release);
+                }
+                while (written.load(std::memory_order_acquire) < chunk)
+                {
+                    std::this_thread::yield();
+                }
+                auto it = view.begin() + first;
+                for (int i = 0; i < 8; ++i, ++it)
+                {
+                    bad += static_cast<T>(*it) != static_cast<T>(i == 1 ? 1 : 0) ? 1 : 0;
+                }
+                done.fetch_add(1, std::memory_order_acq_rel);
+            }
+            test_hooks::read_delay_enabled = false;
+        }
+        end_phase();
+        test_hooks::force_defer_every = every;
+        test_hooks::read_delay_every  = delay;
+        test_hooks::read_delay_us     = delay_us;
+        println("[{}/{}] a chunk with a deferred write iterated by the whole team: {} bad {}", variant_name(), what,
+                bad, bad == 0 ? "OK" : "FAIL");
+        return bad == 0 ? 0 : 1;
+    }
+    else
+    {
+        static_cast<void>(what);
+        return 0;
+    }
+}
+
+/// @brief A thread's deferred write, then the chunk's constant over it by the same thread,
+///        while another thread reads another element of the chunk: the read applies the
+///        deferred write, and the constant must still land.
+/// @details The write of a constant to a chunk that holds it is skipped, unless an op is
+///          pending. The delay hook sits between the two reads of that test, on the writer.
+/// @param constant what the chunks hold, and the last value written.
+/// @param overwrite `void(arr, i)`: writes @p constant to element i.
+template <typename T, typename Overwrite>
+int run_constant_over_own_op(const char* what, T constant, Overwrite overwrite)
+{
+    if constexpr (build_config::use_openmp && test_hooks::force_defer_compiled && test_hooks::read_delay_compiled)
+    {
+        if (CHUNK_PMP_MAX_THREADS < 2)
+        {
+            return 0;
+        }
+        constexpr int n_chunks = 2000;
+        Array<T>      arr(0);
+        const auto    chunk_size = static_cast<int>(arr.chunk_size());
+        arr.resize(n_chunks * chunk_size);
+        maybe_set_second_value(arr, constant);
+        const Array<T>& view = arr;
+
+        const unsigned int every      = test_hooks::force_defer_every;
+        const unsigned int delay      = test_hooks::read_delay_every;
+        const unsigned int delay_us   = test_hooks::read_delay_us;
+        test_hooks::force_defer_every = 0U;
+        if (constant != T{})
+        {
+            for (int i = 0; i < n_chunks * chunk_size; ++i)
+            {
+                arr[i] = constant;
+            }
+            arr.compress();
+        }
+        const int folded = n_chunks - static_cast<int>(arr.written_chunk_count());
+
+        test_hooks::force_defer_every = 1U;
+        test_hooks::read_delay_every  = 1U;
+        std::atomic<int> written{-1};
+        std::atomic<int> read{-1};
+        long             lost  = 0;
+        long             other = 0;
+#pragma omp parallel num_threads(2) reduction(+ : lost, other)
+        {
+            begin_phase();
+            const bool writer = pmp::thread_rank() == 0;
+            for (int chunk = 0; chunk < n_chunks && pmp::team_size() == 2; ++chunk)
+            {
+                const int first = chunk * chunk_size;
+                if (writer)
+                {
+                    arr[first + 1] = constant == T{} ? static_cast<T>(1) : T{}; // deferred
+                    // The reader's drain takes longer or shorter: a delay of 1 to 40 us, the writer's own.
+                    test_hooks::read_delay_us      = 1U + static_cast<unsigned int>(chunk % 40);
+                    test_hooks::read_delay_enabled = true;
+                    written.store(chunk, std::memory_order_release);
+                    overwrite(arr, first + 1);
+                    test_hooks::read_delay_enabled = false;
+                    while (read.load(std::memory_order_acquire) < chunk)
+                    {
+                        std::this_thread::yield();
+                    }
+                    lost += static_cast<T>(view[first + 1]) != constant ? 1 : 0;
+                }
+                else
+                {
+                    while (written.load(std::memory_order_acquire) < chunk)
+                    {
+                        std::this_thread::yield();
+                    }
+                    other += static_cast<T>(view[first + 3]) != constant ? 1 : 0;
+                    read.store(chunk, std::memory_order_release);
+                }
+            }
+        }
+        end_phase();
+        test_hooks::force_defer_every = every;
+        test_hooks::read_delay_every  = delay;
+        test_hooks::read_delay_us     = delay_us;
+        const bool fine               = lost == 0 && other == 0 && folded > 0;
+        println("[{}/{}] constant over the thread's own deferred write, chunk read by another: {} lost, {} wrong "
+                "beside it{} {}",
+                variant_name(), what, lost, other, folded > 0 ? "" : ", no chunk at the constant (premise)",
+                fine ? "OK" : "FAIL");
+        return fine ? 0 : 1;
+    }
+    else
+    {
+        static_cast<void>(what), static_cast<void>(constant), static_cast<void>(overwrite);
+        return 0;
+    }
+}
+
 /// @brief `arr[i] op= 0` over an array of zeros, but for one element per thread, whose write is
 ///        deferred: no chunk but those gets a buffer.
 /// @param drained_by_others each thread's op is applied by another thread, which reads the
@@ -1101,7 +1273,7 @@ int run(int argc, char** argv)
     }
     if constexpr (!build_config::use_openmp)
     {
-        println("[deferred_path] note: serial build, no deferred path to force");
+        println("[deferred_path] note: no OpenMP, no region to force the deferred path in");
     }
     else if constexpr (!test_hooks::force_defer_compiled)
     {
@@ -1109,10 +1281,10 @@ int run(int argc, char** argv)
                 "the deferred path");
     }
 
-    // 128 Ki elements: some 60 chunks per run at the default geometry, a
-    // million deferred writes per run of the executable, and a Debug build
-    // still under 20 s at 1 thread (each deferred op is a context, a map
-    // entry and a replay -- forty times the cost of the write it stands for).
+    // 128 Ki elements: 512 chunks of 256, over a million deferred writes per run
+    // of the harness, and a Debug build still under 20 s at 1 thread (each
+    // deferred op is a context, a map entry and a replay -- forty times the cost
+    // of the write it stands for).
     const long count = argc > 1 ? shrink_array::arg_number<long>(argv[1], 1L << 17, "N") : (1L << 17);
 
     Runtime::init(true);
@@ -1152,6 +1324,23 @@ int run(int argc, char** argv)
     fails += run_late_writes<double>("double", count);
 
     fails += run_pending_owner();
+
+    fails += run_shared_iteration<int>("int");
+    fails += run_shared_iteration<double>("double");
+
+    fails += run_constant_over_own_op<int>("int = 0", 0, [](auto& arr, int i) { arr[i] = 0; });
+    fails += run_constant_over_own_op<bool>("bool = false", false, [](auto& arr, int i) { arr[i] = false; });
+    fails += run_constant_over_own_op<int>(
+        "int fill_range_mt", 0,
+        [](auto& arr, int i) { fill_range_mt(arr, static_cast<std::size_t>(i), static_cast<std::size_t>(i) + 1, 0); });
+    if constexpr (!chunk_config::use_zero)
+    {
+        fails += run_constant_over_own_op<int>("int = 3", 3, [](auto& arr, int i) { arr[i] = 3; });
+        fails += run_constant_over_own_op<int>(
+            "int fill_range_mt 3", 3, [](auto& arr, int i)
+            { fill_range_mt(arr, static_cast<std::size_t>(i), static_cast<std::size_t>(i) + 1, 3); });
+        fails += run_constant_over_own_op<bool>("bool = true", true, [](auto& arr, int i) { arr[i] = true; });
+    }
 
     for (const bool drained_by_others : {true, false})
     {
@@ -1195,7 +1384,7 @@ int run(int argc, char** argv)
     Runtime::shutdown();
 
     println("\n[{}] {}", variant_name(), fails == 0 ? "=== DEFERRED PATH OK ===" : "=== DEFERRED PATH FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::deferred_path_validation

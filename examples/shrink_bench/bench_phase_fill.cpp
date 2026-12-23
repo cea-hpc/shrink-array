@@ -161,11 +161,10 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
                 // 2 * bench_double_bands + 1 distinct second values instead of the
                 // one every other array declares. The level must be constant over
                 // a whole chunk: sin(i) of the element index changes at every
-                // element (sin of consecutive integers jumps around), so no chunk
-                // was ever constant and the registry saw nothing from this array.
+                // element, and no chunk would be constant.
                 // A fixed band, not chunk_size(): the same data in every build
                 // (std::vector reference, 64 / 256 / 1024, dyn), so the checksums
-                // still compare; 1024 is a multiple of each of those geometries.
+                // compare; 1024 is a multiple of each of the static geometries.
                 constexpr Int bench_quant_band = 1024;
                 const Int     band             = i / bench_quant_band; // the integer division is meant
                 array_quant[i] =

@@ -28,18 +28,18 @@
 // and the sizing / frequency values derived from it, as plain inline functions
 // read after set_bench_mode().
 
-#include <cstdlib> // std::getenv
+#include <cstdlib> // std::exit
 
-#include "bench_prelude.h"            // Int, build_config::, CHUNK_PMP_MAX_THREADS
-#include "chunk/internal/env_parse.h" // env_number / arg_number (checked, not atoi)
+#include "bench_prelude.h"            // Int, build_config::, chunk_config::
+#include "chunk/internal/env_parse.h" // env_number (checked, not atoi)
 
 // Bench-level compile-time flags, exposed as `inline constexpr bool` so
 // that `if constexpr (...)` can be used in shrink_bench.cpp instead of
 // `#ifdef` around runtime code.
 
-// BENCH_PRINT_MEM: the memory lines of a run ("after init", every
-// freq_mem_report iterations, "after compress"). Set by the CMake option SHRINK_BENCH_PRINT_MEM (ON by
-// default) as 1 or 0; 1 when a build sets nothing.
+// BENCH_PRINT_MEM: the memory lines of a run ("after init", every freq_mem_report
+// iterations, "after compress"; the "end" line is always printed). Set by the CMake
+// option SHRINK_BENCH_PRINT_MEM (ON by default) as 1 or 0; 1 when a build sets nothing.
 #ifndef BENCH_PRINT_MEM
     #define BENCH_PRINT_MEM 1
 #endif
@@ -59,10 +59,10 @@ inline constexpr bool input_data = true;
 inline constexpr bool input_data = false;
 #endif
 
-// The compression audit: a debug build of a shrink array always carries it
-// (the mode is a runtime flag, --mode: a perf run simply does not execute it).
-// need_compression is currently its exact synonym, kept apart: the call sites
-// say which one they mean, and the two may diverge again.
+// The compression audit: a debug build of a shrink array carries it and runs it,
+// whatever the --mode. need_compression (the loop's audit) has the same value as
+// check_compression (the one of bench_teardown.cpp), kept apart so that the call
+// sites say which one they mean.
 inline constexpr bool check_compression = chunk_config::is_shrink_enabled && build_config::is_debug;
 inline constexpr bool need_compression  = check_compression;
 
@@ -82,8 +82,7 @@ inline constexpr bool have_zstd = true;
 inline constexpr bool have_zstd = false;
 #endif
 
-// NOT mirrored here, on purpose -- chunk/config.h already exposes them, and a
-// second spelling would be one more thing to keep in step:
+// Not mirrored here: chunk/config.h already exposes them.
 //   SHRINK_ARRAY    -> chunk_config::is_shrink_enabled
 //   CHUNK_VARIANT_ZERO* -> chunk_config::use_zero / use_zero_or_value / use_zero_any
 //   CHUNK_OPT_RING_LOG_DEBUG  -> chunk_config::ring_log_debug
@@ -91,55 +90,42 @@ inline constexpr bool have_zstd = false;
 //   CHUNK_OPT_OPENMP          -> build_config::use_openmp (and CHUNK_PMP_MAX_THREADS)
 //   CHUNK_OPT_OMPT            -> build_config::has_ompt
 //
-// What a mirror can and cannot buy -- the rules that decided every guard in
-// this directory, and the ones in chunk/ that were left alone:
+// `if constexpr` or #ifdef, the rules behind the guards of this directory:
 //
-// In a NON-template, `if constexpr` still type-checks AND odr-uses the
-// discarded branch. It may replace a directive only when BOTH branches name
-// entities that exist and LINK in every configuration. That is a question of
-// fact, checkable: zero_chunk.h declares clear_all_reuse_lists and
-// delete_chunk_allocator unguarded and `nm` finds them in libchunk_vector.a, so
-// bench_teardown.cpp's guard could go; fast_allocators' report_all_arenas is not even on the
-// std-alloc include path, so type_state_registry.cpp's cannot.
+// In a non-template, `if constexpr` still type-checks and odr-uses the
+// discarded branch. It may replace a directive only when both branches name
+// entities that exist and link in every configuration: zero_chunk.h declares
+// clear_all_reuse_lists and delete_chunk_allocator unguarded and
+// libchunk_vector.a defines them, so bench_teardown.cpp needs no directive;
+// fast_allocators' report_all_arenas is not even on the std-alloc include path,
+// so type_state_registry.cpp and bench_utils.cpp do.
 //
-// In a TEMPLATE it is different, and this is the exception that retired eleven
-// directives from bench_io.h: a discarded branch whose expressions are
-// DEPENDENT on the template's parameters is never instantiated. Hence
+// In a template, a discarded branch whose expressions are dependent on the
+// template's parameters is never instantiated. Hence
 // `template <typename Vec> read_check_binary_file` guarding chunk-only calls on
 // data_check with `if constexpr`, and compress_one(auto&) in
 // bench_phase_compress.cpp -- one abbreviated function template whose body is
 // genuinely discarded for std::vector.
 //
 // Two traps inside a template:
-//   - a NON-dependent name is looked up when the template is DEFINED, discarded
+//   - a non-dependent name is looked up when the template is defined, discarded
 //     branch or not. `if constexpr (build_config::use_fast_alloc)` does not let
 //     you write alloc_config::x in a std-alloc build; the fix is a mirror that
 //     exists everywhere, in chunk/config.h (build_config::use_fast_alloc itself).
-//   - `&&` short-circuits EVALUATION, never NAME LOOKUP. `if constexpr (A &&
+//   - `&&` short-circuits evaluation, never name lookup. `if constexpr (A &&
 //     Derived::m)` is ill-formed for a Derived without `m` even when A is false
-//     -- NEST the two tests instead (rechunk_second_index_v, array_chunk_rechunk_refill.h).
+//     -- nest the two tests instead (rechunk_second_index_v, array_chunk_rechunk_refill.h).
 //
-// Five shapes that stay #ifdef whatever you do, because no `if constexpr` can
-// select them:
+// What no `if constexpr` can select, and stays a directive:
 //   1. an #include                     (BZIP2 -> <bzlib.h>)
 //   2. a type                          (rarely: std::conditional_t covers most, as bench_array.h's BenchBoolArray)
-//   3. a `using namespace`             (shrink_bench.cpp)
-//   4. a member only one variant has   (chunk_base.h's pending_ops_)
-//   5. the DEFINITION of an object whose TYPE is itself conditional --
-//      chunk_std.cpp's `ChunkStatsThr g_chunk_stats[3][1024]`, where
-//      ChunkStatsThr exists only under CHUNK_STATS. 576 KB of BSS, measured
-//      with nm, that a non-stats build has no reason to carry.
-//
-// And two that stay for judgement rather than for the language: a deliberate
-// size decision (4 again), and platform or compiler detection (__GLIBC__,
-// __GNUC__, __NVCOMPILER, aarch64) -- there is nothing to mirror there.
+//   3. a data member only some builds have (chunk_base.h's pending_ops_: threaded builds)
+//   4. the definition of an object only some builds have: chunk_std.cpp's g_chunk_stats
+//   5. platform or compiler detection  (__GLIBC__, __GNUC__, __NVCOMPILER, aarch64)
 
-// CONSTEXPR is always empty: the bench mode is a runtime choice (--mode), so
-// ONE target is built per (variant, geometry) instead of two (check / perf).
-//
-// Kept as a macro rather than deleted: it marks, at each of its call sites in
-// shrink_bench.cpp, values fixed for the whole run, decided once at startup.
-// Reading `CONSTEXPR const bool stats = have_stats();` still says exactly that.
+// CONSTEXPR is always empty: the bench mode is a runtime choice (--mode). It marks
+// the values fixed for the whole run, decided once at startup:
+// `CONSTEXPR const bool stats = have_stats();`.
 #define CONSTEXPR
 
 /// @brief The bench mode, fixed at startup by --mode and constant thereafter.
@@ -149,7 +135,7 @@ enum class BenchMode
     perf   ///< large sizes, verification off
 };
 
-/// @brief Current mode. Written ONCE, by set_bench_mode() during argument
+/// @brief Current mode. Written once, by set_bench_mode() during argument
 ///        parsing, before any accessor below is read.
 inline BenchMode g_bench_mode = BenchMode::check;
 
@@ -164,7 +150,7 @@ inline bool mode_perf  = false; ///< g_bench_mode == perf
  */
 inline void set_bench_mode(BenchMode mode)
 {
-    // An int64 build (BENCH_INT64) checks against the same data_array* files as
+    // An int64 build (BENCH_INT64) checks against the same data_arr* files as
     // the 32-bit one: they hold element values and a checksum, nothing sized by
     // Int, and the index type changes no value the bench computes. A mismatch
     // there is a real 32/64-bit divergence -- in the library's index path, or
@@ -175,12 +161,12 @@ inline void set_bench_mode(BenchMode mode)
 }
 
 /// @brief I/O mode of the run.
-/// @return check mode: 2 in a shrink build, 1 otherwise; perf mode: 0; no mode chosen: -1.
+/// @return check mode: 2 in a shrink build, 1 otherwise; perf mode: 0. (Here and below, the
+///         final -1 is never reached: the mode is check unless --mode says perf.)
 inline Int get_io_mode()
 {
-    // The two branches only ever differed by the check-mode value (2 reads the
-    // dump back and verifies it, which needs a shrink build; the baseline
-    // writes it, 1). Nothing here names a variant API, so no directive.
+    // 1: the baseline writes the reference files; 2: a shrink build reads them back
+    // and verifies its arrays against them.
     if (mode_check)
     {
         return chunk_config::is_shrink_enabled ? 2 : 1;
@@ -248,10 +234,10 @@ inline Int get_size_data(double multiplier = 1.0, double divisor = 1.0)
  * @brief Refuse factors that push the bench's Int arithmetic past its range.
  * @details The largest Int the bench computes is below
  *          max(2 * sz + 65536, sz + max(interval, 2 * iter_max, 65536)):
- *            - array_float and array_char are CREATED at 2 * sz (shrink_bench.cpp,
- *              resized to sz afterwards): the largest term. It is what made
- *              --mode perf --multiply 2 create a float array of 4e9 elements
- *              wrapped to a negative size (std::bad_alloc);
+ *            - array_float and array_char are created at 2 * sz (shrink_bench.cpp,
+ *              resized to sz afterwards): the largest term. Unchecked, --mode perf
+ *              --multiply 2 would ask for a float array of 4e9 elements, wrapped
+ *              to a negative size;
  *            - end0 = start0 + size, BEFORE its clip to sz (start0 <= sz,
  *              size <= interval);
  *            - i + 2 * k in the compute phase (i < sz, k < iter_max);
@@ -268,7 +254,7 @@ inline Int get_size_data(double multiplier = 1.0, double divisor = 1.0)
  */
 inline void check_size_limits(double multiplier, double divisor, Int iter_max)
 {
-    // %.10g: the default stream precision printed 1.9999999 as "2".
+    // %.10g: the default stream precision prints 1.9999999 as "2".
     const auto real = [](double value)
     {
         char buf[32];
@@ -285,7 +271,7 @@ inline void check_size_limits(double multiplier, double divisor, Int iter_max)
     const long long base_itv  = get_size_base_interval();
     if (base_data <= 0 || base_itv <= 0)
     {
-        return; // no --mode chosen: nothing is allocated from these sizes
+        return; // never: both bases are positive in either mode
     }
 
     if (scaled_size(base_itv, multiplier, divisor) < 1)
@@ -339,13 +325,14 @@ inline void check_size_limits(double multiplier, double divisor, Int iter_max)
     }
     std::cerr << "       Beyond that the bench and the library (IntType = Int) need 64-bit indices:\n"
                  "       rebuild with -DSHRINK_BENCH_INT64=ON and run the int64 executable\n"
-                 "       (shrink_bench_<backend>_<variant>_int64_<1024|dyn>, perf only).\n";
+                 "       (shrink_bench_<backend>_<variant>_int64_<1024|dyn>).\n";
     std::exit(1);
 }
 
-/// @brief Iteration count of the run.
-/// @param iter_max Iteration count used in perf mode.
-/// @return 33 in check mode, @p iter_max in perf mode, -1 with no mode chosen.
+/// @brief Iteration index past which the run stops: the loop leaves at the end of the first
+///        iteration k > get_iter_stop(), or at iter_max.
+/// @param iter_max Iteration count, used in perf mode.
+/// @return 33 in check mode (iterations 0 to 34), @p iter_max in perf mode (never reached).
 inline Int get_iter_stop(Int iter_max)
 {
     if (mode_check)
@@ -361,7 +348,7 @@ inline Int get_iter_stop(Int iter_max)
 
 /// @brief Period, in iterations, of the reset step.
 /// @param iter_max Iteration count, used in perf mode.
-/// @return 4 in check mode, max(iter_max / 10, 1) in perf mode, -1 with no mode chosen.
+/// @return 4 in check mode, max(iter_max / 10, 1) in perf mode.
 inline Int get_freq_reset(Int iter_max)
 {
     if (mode_check)
@@ -381,14 +368,14 @@ inline Int get_freq_reset(Int iter_max)
 }
 
 /// @brief Period, in iterations, of the memory line.
-/// @return CHUNK_BENCH_MEM_PERIOD when set and positive; otherwise 1 in check mode, 10 in perf mode, -1 with no
-///         mode chosen.
+/// @return CHUNK_BENCH_MEM_PERIOD when set and positive; otherwise 1 in check mode, 10 in
+///         perf mode.
 inline Int get_freq_mem_report()
 {
     // CHUNK_BENCH_MEM_PERIOD=<n>: print the memory line every n iterations,
     // whatever the mode. =1 turns the ten iterations before an advisor tick
     // from a blind spot into a curve, which is what locating a transient
-    // peak needs. Decided once at startup, like every other CONSTEXPR site.
+    // peak needs.
     if (const Int period = shrink_array::env_number<Int>("CHUNK_BENCH_MEM_PERIOD", 0); period > 0)
     {
         return period;

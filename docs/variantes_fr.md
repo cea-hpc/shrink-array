@@ -60,6 +60,8 @@ L'élément se lit comme un `Bit`, qui se convertit vers et depuis `bool` ; comm
 conteneur à proxy ici, un élément n'a pas d'adresse. Dans un build à géométrie dynamique, un
 `BitArray` naît avec des chunks 8 fois plus grands que la taille du processus
 (`packed_bit_birth_factor`), pour qu'un chunk contienne autant d'octets qu'un chunk de `bool`.
+Le premier `BitArray` à une taille de processus donnée se construit hors région parallèle : dans
+une région, tant qu'aucun ne l'a été, il naît à la taille du processus.
 
 ```cpp
 shrink_array::zero_or_value::Array<bool> flags(n); // un octet par élément dans un chunk matérialisé

@@ -24,24 +24,11 @@
 /**
  * @brief Run the STL-interface and read-idempotence self-checks.
  *
- * @param test_stl the --test_stl flag; false makes this a no-op, exactly as
- *        the two `if (test_stl)` guards did when these sections were inline
- *        in main().
+ * @param test_stl the --test_stl flag; false makes this a no-op.
  * @return true when every check passed (or @p test_stl is false); main()
  *         turns false into exit code 1.
  *
- * @details Split out of shrink_bench.cpp for COMPILE TIME, not for tidiness.
- *          These ~215 lines instantiate a wide slice of the STL surface
- *          (iterators, reverse iterators, std::accumulate / std::find, at,
- *          front/back, assign, swap) over the element types, in a translation
- *          unit that the build compiles 20 times. On a machine with cores to
- *          spare the wall-clock floor of the whole build is the LONGEST single
- *          compile job, so shortening that job is what moves it -- splitting
- *          does nothing for a build already saturated at -j6, and costs a
- *          little there (each fragment re-reads the same headers).
- *
- *          Self-contained on purpose: the checks build their own arrays rather
- *          than reading main()'s workload state, which is what made them the
- *          first section that could leave.
+ * @details Self-contained on purpose: the checks build their own Array<double>
+ *          objects and do not touch main()'s workload.
  */
 [[nodiscard]] bool run_stl_self_checks(bool test_stl);

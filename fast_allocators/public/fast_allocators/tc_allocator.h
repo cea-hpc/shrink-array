@@ -70,13 +70,12 @@
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
 
-#include "fast_allocators/internal/raw_memory.h"      // address_bits, load_from_bytes, store_to_bytes
-#include "fast_allocators/internal/slab_meta_heap.h"  // slab_meta: slab headers and side links
-#include "fast_allocators/internal/alloc_config.h"    // alloc_config::use_std_alloc / is_debug / threaded
-#include "fast_allocators/slab_arena.h"               // ArenaKind for op/ctx/value slab routing
-#include "fast_allocators/internal/fatal.h"           // FAST_ALLOC_FATAL
-#include "fast_allocators/internal/log_core.h"        // CHUNK_LOG, logging::enabled (the eviction trace)
-#include "fast_allocators/internal/next_power_of_2.h" // next_power_of_2, for slab_of()'s effective slab geometry
+#include "fast_allocators/internal/raw_memory.h"     // address_bits, load_from_bytes, store_to_bytes
+#include "fast_allocators/internal/slab_meta_heap.h" // slab_meta: slab headers and side links
+#include "fast_allocators/internal/alloc_config.h"   // alloc_config::use_std_alloc / is_debug / threaded
+#include "fast_allocators/slab_arena.h"              // ArenaKind for op/ctx/value slab routing
+#include "fast_allocators/internal/fatal.h"          // FAST_ALLOC_FATAL
+#include "fast_allocators/internal/log_core.h"       // CHUNK_LOG, logging::enabled (the eviction trace)
 
 namespace fast_alloc
 {
@@ -606,7 +605,7 @@ void sl_insert(Node*& list, Node* node) noexcept
  * @details A slab that was full moves back to @p block; then a slab that
  *          is_empty() goes to the reserve, @p on_kept or @p on_evict.
  *
- * @note Shared by the pools of TCSlabPool; TCTypeAllocatorEBC has its own.
+ * @note Shared by the pools of TCSlabPool and by TCTypeAllocatorEBC.
  *
  * @warning A slab that empties is not thereby reclaimed. With
  *          @p n_max_block_empty negative (what the chunk layer passes,
@@ -877,12 +876,6 @@ class TCSlabPool
     ///          which then take fresh ones (GH200, 256 threads: +2 GB peak RSS on
     ///          zero_or_value). Nothing may allocate from this instance meanwhile.
     void recycle_spares() noexcept;
-
-    /// @brief Give back the pages of the recycled slabs nobody took, in this
-    ///        instance's arena (fast_alloc::SlabArena::advise_recycled).
-    /// @param keep_bytes Bytes of them to leave resident (SlabArena::advise_recycled).
-    /// @return Number of slabs advised.
-    [[nodiscard]] std::size_t advise_recycled_slabs(std::size_t keep_bytes = 0) const noexcept;
 
     /**
      * @brief Choose which arena this pool's slabs are drawn from.
@@ -1414,13 +1407,14 @@ class TCTypeAllocatorEBC
     /// @brief Reserve capacity. Fixed, unlike the other families' runtime value.
     static constexpr int n_max_block_empty = 5;
 
+    // alloc() files a fresh or revived slab in block_ without asking is_full():
+    // a slab of one element would stay there full, and the next alloc() overrun it.
+    static_assert(SlabType::max_elements >= 2, "TCTypeAllocatorEBC: a slab must hold at least two elements");
+
     /**
-     * @brief Re-file @p slab after a free, EBC's own way.
-     *
-     * @details Deliberately NOT fast_alloc::sl_manage_full_empty: a slab back from
-     *          full returns at once without the emptiness test; there is no
-     *          never-release branch, the reserve being a fixed inline array; a
-     *          slab past the reserve is always deleted.
+     * @brief Re-file @p slab after a free: fast_alloc::sl_manage_full_empty, as
+     *        the TCSlabPool pools. The reserve is never negative here, so a slab
+     *        that empties goes to it, or is deleted when it is full.
      */
     void manage_full_empty(SlabType* slab) noexcept;
 

@@ -29,8 +29,9 @@
 // This table records, per array (array_id), whether that is the case: no rank
 // yet, one rank, or several. A rank notes itself when it queues a chunk of the
 // array (the first time only: a relaxed load afterwards) and when it defers a
-// write to it. An exchange of identities (swap, re-chunk) marks both arrays
-// shared: their candidates may carry the other's array_id.
+// write to it. A re-chunk, which exchanges identities with its temporary array,
+// marks both shared: their candidates may carry the other's array_id. (swap()
+// and the moves need no mark: the id travels with the storage.)
 //
 // The teardown reads it (only()): inside a region, an array that only the
 // calling rank has used takes the own-rank path; any other takes the

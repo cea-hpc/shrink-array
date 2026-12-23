@@ -16,10 +16,11 @@
 
 #pragma once
 
-#include <array>   // std::array (the residual's sample)
-#include <vector>  // std::vector
-#include <cstddef> // std::size_t
-#include <ostream> // std::ostream
+#include <algorithm> // std::fill_n (resize: the tail past the new size)
+#include <array>     // std::array (the residual's sample)
+#include <vector>    // std::vector
+#include <cstddef>   // std::size_t
+#include <ostream>   // std::ostream
 
 #include "chunk/internal/type_state_registry.h"         // ensure_manager, from create
 #include "chunk/zero_array.h"                           // zero::Array, the class these bodies belong to
@@ -390,10 +391,10 @@ void zero::Array<T, IntType>::release_chunk_range(int first, int last)
         // array's geometry. Inside a region, or for a few chunks, the calling
         // thread.
         const unsigned int my_sz = this->size_policy_.size();
+        const bool         alone = !parallel_storage_init::use_own_team(static_cast<long>(last) - first);
         parallel_storage_init::for_each_chunk_in(
-            first, last,
-            [my_sz]() -> auto& { return Chunk<T>::Manager::get_reuse_list_for_size(CHUNK_PMP_THREAD_RANK, my_sz); },
-            [this, my_sz](int j, auto& lbf)
+            first, last, [my_sz, alone]() { return internal::BufferParker<Chunk<T>, T>(alone, my_sz); },
+            [this, my_sz, first, last](int j, auto& parker)
             {
                 if (chunk_list_[j].written())
                 {
@@ -407,7 +408,7 @@ void zero::Array<T, IntType>::release_chunk_range(int first, int last)
                     constexpr T zero{};
                     std::uninitialized_fill_n(values_loc, my_sz, zero);
                     CHUNK_LEDGER_PARK(values_loc, "resize.shrink_park");
-                    lbf.push_back(values_loc);
+                    parker.park(values_loc, j - first, last - first);
                     chunk_list_[j].init_values_const_val();
                 }
             });
@@ -460,6 +461,21 @@ void zero::Array<T, IntType>::resize(IntType newsz)
 
     // The regrown range [old_size, newsz) reads T{}, as std::vector's.
     this->reset_regrown_tail(old_size, newsz, old_chunk_count);
+
+    // A shrink into the middle of a chunk: the elements past the new size go back to
+    // zero in its buffer. The pass scans the whole chunk (a reuse list holds zeroed
+    // buffers): left as they were, they would keep the chunk materialised whatever
+    // its live elements hold. A sequential point for this array: its deferred ops are
+    // flushed, its candidates drained, its proxies invalidated.
+    if (newsz < old_size && newsz > 0)
+    {
+        const auto csz  = static_cast<IntType>(this->chunk_size());
+        const auto kept = static_cast<unsigned int>(newsz % csz);
+        if (auto& last = chunk_list_[chunk_count_ - 1]; kept != 0 && last.written())
+        {
+            std::fill_n(last.values_load() + kept, static_cast<unsigned int>(csz) - kept, T{});
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

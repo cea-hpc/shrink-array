@@ -36,7 +36,7 @@
 //     included: the check is per region, not per write);
 //   - a forgotten begin stops at the first deferred write, in every build,
 //     and so does a bare `#pragma omp parallel` (begin and finalize both
-//     forgotten: wrong values, no message, before the check ran in release);
+//     forgotten);
 //   - check builds: release_chunk_pools() inside a region stops, as does an explicit
 //     make_block_compression() (a sequential point: without a proxy it takes
 //     no writer handshake and no reader grace period);
@@ -44,7 +44,8 @@
 //     thread's rank, as a team that changed would leave it): check builds stop
 //     on the stale cache, release builds at the first deferred write.
 //
-// OpenMP without OMPT only (the protocol is manual there); 77 = skipped.
+// Needs OpenMP, a manual protocol (neither OMPT nor CHUNK_PHASES=auto), passes
+// inside the regions (not CHUNK_PHASES=between) and the test hooks; 77 = skipped.
 // ============================================================================
 
 #include <chrono>   // std::chrono::milliseconds
@@ -82,21 +83,21 @@ static_assert(chunk_config::use_zero || chunk_config::use_zero_or_value || chunk
 constexpr int n_items   = 1 << 18;
 constexpr int n_regions = 6;
 
-/// Region r's value of element i: a third of the chunks constant (they
+/// Region @p round's value of element @p index: a third of the chunks constant (they
 /// compress between regions), the rest varied.
 int value(int round, int index)
 {
     return ((index >> 8) % 3 == 0) ? round : (index % 5) + round;
 }
 
-/// Region r's team: 2 to 8 threads, a different size from one region to the
+/// Region @p round's team: 2 to 8 threads, a different size from one region to the
 /// next -- what makes a forgotten call spring.
 int team(int round)
 {
     return 2 + (round * 5) % 7;
 }
 
-/// Region r's schedule chunk: the owner of an element changes too.
+/// Region @p round's schedule chunk: the owner of an element changes too.
 int sched(int round)
 {
     return 1 << (4 + round % 5);

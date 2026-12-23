@@ -168,6 +168,9 @@ class RechunkSupport<Derived, true>::Refill
     void run();
 
   private:
+    /// @brief run() without the census: the process state of a rebuild is set for its duration.
+    void run_slices();
+
     using ManagerT   = Traits::ManagerType;       ///< the manager (its team drain)
     using SliceClock = std::chrono::steady_clock; ///< the slice boundaries' clock
 

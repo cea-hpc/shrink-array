@@ -19,12 +19,12 @@
 ///        bench_array.h (BenchMaskArray, bench_mask_*) and bench_phases.h.
 ///
 /// array_bool is 96 % constant chunks by the end of a run: there, packing bools
-/// saves almost nothing. array_mask is the other case -- a large bool array that
-/// is mostly NOT constant: segments of random masks (half the bits set) and of
+/// saves almost nothing. array_mask is the other case -- a large bool array, 40 %
+/// of it NOT constant: segments of random masks (half the bits set) and of
 /// scattered flags (~3 % set), between whole constant segments (60 % of them,
-/// all false or all true -- bench_array.h, BenchMaskKind, says why 60). The constant half is what a chunked container
-/// compresses and std::vector<bool> cannot; the mixed half is what a byte per
-/// bool pays 8x for.
+/// all false or all true -- bench_array.h, BenchMaskKind, says why 60). The
+/// constant part is what a chunked container compresses and std::vector<bool>
+/// cannot; the mixed part is what a byte per bool pays 8x for.
 ///
 /// Every loop runs over whole 64-element blocks, one thread per block: in the
 /// std::vector<bool> baseline two threads writing the same word would race.

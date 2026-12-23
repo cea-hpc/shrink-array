@@ -37,7 +37,8 @@
  *            branch a busy machine takes past CHUNK_COMPRESS_MAX_YIELDS, which
  *            a run at 8 threads hardly ever reaches;
  *          - fail_alloc_in: the N-th allocation of a per-chunk table, or of a
- *            re-chunk's read buffer, from now fails, once (alloc_failure_validation).
+ *            re-chunk's read buffer, or step of a second value's registration, from now fails,
+ *            once (alloc_failure_validation).
  *
  *          They are COMPILED in only where the harnesses are built
  *          (CHUNK_TEST_HOOKS, defined for the whole tree by the top-level
@@ -53,6 +54,7 @@
 
 #include <atomic> // std::atomic, std::memory_order_relaxed
 #include <chrono> // std::chrono::steady_clock, std::chrono::microseconds
+#include <new>    // std::bad_alloc
 
 #include "chunk/config.h"             // build_config::force_defer_every, build_config::threaded
 #include "chunk/internal/cpu_pause.h" // CHUNK_CPU_PAUSE
@@ -215,8 +217,8 @@ inline bool forced_start_giveup() noexcept
 /// @brief The allocation-failure hook is compiled in.
 inline constexpr bool fail_alloc_compiled = compiled;
 
-/// @brief The N-th allocation of a per-chunk table (NoInitAllocator) or of a re-chunk's
-///        read buffer from now fails, and the count goes back to 0 (off).
+/// @brief The N-th allocation of a per-chunk table (NoInitAllocator), of a re-chunk's
+///        read buffer or of a second-value reclaim from now fails, and the count goes back to 0 (off).
 inline std::atomic<unsigned> fail_alloc_in{0};
 
 /// @brief Must this allocation fail? Always false when the hook is not compiled in.
@@ -235,6 +237,15 @@ inline bool forced_alloc_failure() noexcept
         }
     }
     return false;
+}
+
+/// @brief Throw std::bad_alloc if this allocation must fail: ahead of a standard container's.
+inline void maybe_fail_alloc()
+{
+    if (forced_alloc_failure()) [[unlikely]]
+    {
+        throw std::bad_alloc();
+    }
 }
 
 /// @brief The forced-deferral decision for one write: 0 = take the normal

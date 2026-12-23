@@ -23,6 +23,7 @@
 #include <initializer_list> // the {a, b, c} constructor
 #include <iterator>         // std::forward_iterator, std::distance -- the (first, last) constructor
 
+#include "chunk/bit.h"                          // is_packed_bit_v: refused here
 #include "chunk/internal/zero_chunk.h"          // Chunk<T>
 #include "chunk/internal/read_reclaim.h"        // read_reclaim::PassScope (perform_compression / compress in a region)
 #include "chunk/internal/array_chunk_base.h"    // ArrayChunkBase
@@ -57,6 +58,10 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
               public FastBlockSupport<Array<T, IntType>>,
               public RechunkHooks<Array<T, IntType>>
 {
+    static_assert(!is_packed_bit_v<T>,
+                  "zero::Array<Bit> is not supported: its chunks are filled as T objects, eight times the size "
+                  "of a buffer of bits. Use BitArray (chunk/bit_array.h)");
+
   private:
     friend ArrayChunkBase<Array>; // swap_identity()
 

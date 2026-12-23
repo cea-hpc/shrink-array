@@ -17,7 +17,9 @@
 #pragma once
 #include <atomic> // std::memory_order_relaxed, std::memory_order_release, std::memory_order_seq_cst
 
-#include "chunk/internal/read_reclaim.h" // the class these bodies belong to
+#include "chunk/config.h"                   // build_config::any_check
+#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/read_reclaim.h"    // the class these bodies belong to
 
 namespace shrink_array
 {
@@ -39,6 +41,15 @@ inline read_reclaim::AnnouncedSection::AnnouncedSection() noexcept
         {
             slot_ = slot;
             seq_  = slot->seq.load(std::memory_order_relaxed) + 1; // odd
+            if constexpr (build_config::any_check)
+            {
+                // Inside another section of this thread, this store would make the slot even:
+                // the outer read would go on unannounced, its buffer free to be released.
+                if ((seq_ & 1U) == 0U) [[unlikely]]
+                {
+                    CHUNK_INVARIANT_FAILED("read section opened inside another one of the same thread");
+                }
+            }
             // RELEASE, not relaxed: the reclaimer, having seen this slot odd, waits
             // for it to MOVE, and the value it then reads may be THIS store -- the
             // next read's entry. Release orders the previous read's element load
@@ -246,6 +257,20 @@ inline read_reclaim::PassScope::~PassScope()
         t_active_chunk_size = saved_size;
         t_alloc_key         = saved_key;
         batch.clear();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// shrink_array::SlotReturn
+// ---------------------------------------------------------------------------
+
+inline read_reclaim::SlotReturn::~SlotReturn()
+{
+    if (ReaderSlot* slot = t_slot; slot != nullptr)
+    {
+        t_slot     = nullptr;
+        t_overflow = true;
+        slot->taken.store(false, std::memory_order_release);
     }
 }
 

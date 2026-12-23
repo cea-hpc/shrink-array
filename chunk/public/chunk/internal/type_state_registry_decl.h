@@ -88,20 +88,23 @@ class TypeStateRegistryParallelInterface<Derived, true>
     /**
      * @brief Applies the pending deferred write ops of every type.
      *
-     * Clears `g_need_flush_deferred` for the duration of the pass, then
-     * sets it again on exit. When at least one manager actually flushed and the
-     * call is not in-region, destroy_after_flush() is chained here so the
-     * released buffers are reclaimed immediately.
+     * Outside a region: clears `g_need_flush_deferred` for the duration of the pass and
+     * sets it again on exit; when at least one manager actually flushed, chains
+     * destroy_after_flush(); returns false at once while another such flush runs.
      *
      * @param in_parallel True when called from inside a parallel region: each
-     *        thread drains its OWN queue using its in-region rank, and the
-     *        buffer reclaim is left to a later destroy_after_flush().
+     *        thread drains its own queue using its in-region rank, and the
+     *        reclaim is left to a later destroy_after_flush().
      * @return True when at least one deferred op was applied.
      */
     bool flush_all_deferred(bool in_parallel);
 
     /// Redistributes the free blocks of every type across threads.
     void load_balance_reuse_list() const;
+
+    /// @brief Every type's rehome_parked_buffers(), if a park asked for it
+    ///        (internal::g_rehome_pending); one atomic load otherwise. Sequential point only.
+    void rehome_parked_buffers() const noexcept;
 
     /// @return True as soon as one type's free lists are unbalanced enough to be worth a pass.
     [[nodiscard]] bool need_load_balance_reuse_list() const;
@@ -114,11 +117,10 @@ class TypeStateRegistryParallelInterface<Derived, true>
 
   protected:
     /**
-     * @brief The per-rank structures of ONE manager, at its registration:
-     *        free-block lists, chunk lists and counters sized to the team, the
-     *        per-rank allocator array, and every rank's allocator geometry
-     *        (the slab comes at the rank's first allocation). Any thread, no
-     *        parallel region.
+     * @brief The per-rank structures of one manager, at its registration:
+     *        free-block lists sized to the thread capacity, the per-rank allocator
+     *        array, and every rank's allocator geometry (the slab comes at the
+     *        rank's first allocation). Any thread, no parallel region.
      * @param manager    The manager being registered.
      * @param block_size Allocation block (slab) size, in bytes.
      */
@@ -140,6 +142,8 @@ class TypeStateRegistryParallelInterface<Derived, false>
     {
         return false;
     }
+    /// Serial build: one list, no buffer parked away from its owner's.
+    static void rehome_parked_buffers() noexcept {}
 
   protected:
     /**
@@ -267,26 +271,26 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      */
     static void ensure_ready();
 
-    /// Compresses every compressible chunk of every type, ignoring the candidate lists.
+    /// Compresses the calling rank's queued candidates of every type (force_compression()).
     void force_compress_all() const;
 
     /**
      * @brief Drains the compression-candidate backlog of every type.
      *
-     * @param apply true: every candidate found constant is compressed -- what
-     *        the between-region passes want; false: the lists are walked,
-     *        their flags reset and (zero_or_value) emptied, and NOTHING is
-     *        compressed -- the terminal sweep of a dying array uses it to
-     *        purge its chunks from the lists. false does NOT drain: a
-     *        caller counting "misses" after it sees only what it un-queued.
+     * @param apply true: every candidate found constant is compressed, what every
+     *        caller asks for. false depends on the variant: zero compresses all
+     *        the same, zero_or_value empties its lists and resets the flags
+     *        without compressing, zero_any does nothing.
      */
     void run_compress_pass(bool apply) const;
 
     /// @return True as soon as one type has at least one pending compression candidate.
     [[nodiscard]] bool has_candidates() const;
+    /// @return True when @p size has been declared (register_chunk_size()).
+    [[nodiscard]] bool chunk_size_registered(unsigned int size);
     /// @brief Chunks queued for compression, every type and rank; no thread writing.
     [[nodiscard]] std::size_t queued_candidates() const;
-    /// Frees the allocation blocks of every type (no-op in std-alloc builds).
+    /// Frees the allocation blocks of every type (serial fast-alloc builds; a no-op otherwise).
     void destroy_block_chunk() const;
 
     /**
@@ -310,10 +314,11 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      * @details Keeps @p keep_per_thread buffers per (geometry, rank) and frees
      *          the rest, then hands the pages back to the kernel. See
      *          TypeState::trim_reuse_pools for why this is needed and when to
-     *          call it. The pools are a no-op under the fast allocator; there,
-     *          the value arena's recycled slabs that nobody took (left by the
-     *          re-chunks) have their pages given back instead
-     *          (SlabArena::advise_recycled), whatever @p keep_per_thread.
+     *          call it. Under the fast allocator the excess goes back to
+     *          its slabs, the empty ones are swept, and the value arena's
+     *          recycled slabs that nobody took (left by the re-chunks) have their
+     *          pages given back (SlabArena::advise_recycled), whatever
+     *          @p keep_per_thread.
      *
      * @param keep_per_thread working margin kept in each list
      * @return bytes returned to the allocator
@@ -355,7 +360,7 @@ class TypeStateRegistry : public TypeStateRegistryParallelInterface<TypeStateReg
      *        templates the build compiles arrays for.
      *
      * Called by `Runtime::init<Types>()`, hence public.
-     * Optional since the arrays register their own types: what it buys is
+     * Optional, the arrays register their own types: what it buys is
      * having every manager in place before the first parallel region, at the
      * cost of managers for types the program may never use.
      *

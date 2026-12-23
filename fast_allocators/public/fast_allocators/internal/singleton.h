@@ -92,8 +92,8 @@ class Singleton
     /// @return Never null.
     static T* get_instance()
     {
-        // Fast path: one acquire load, no lock (reached by every thread at each
-        // barrier). The acquire pairs with the release store below: seeing the
+        // Fast path: one acquire load, no lock (every thread of a team gets here
+        // at a phase end). The acquire pairs with the release store below: seeing the
         // pointer implies seeing the constructed T.
         if (T* instance = unique_instance.load(std::memory_order_acquire)) [[likely]]
         {

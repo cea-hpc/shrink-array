@@ -14,21 +14,17 @@
  * limitations under the License.
  */
 
-#pragma once
+// bit_element_misuse: zero::Array<Bit> and zero_any::Array<Bit> must NOT compile.
+//
+// Their chunks are filled as T objects: with Bit, eight times the size of the buffer, so
+// the destruction of one array zeroed the chunks of its neighbours. The ctest builds the
+// object target and passes when the compiler output carries the message of the static_assert.
 
-#include <bit> // std::bit_ceil (C++20)
+#include "chunk/bit.h"          // Bit
+#include "validation_variant.h" // Array
 
-namespace fast_alloc
+void bit_element_misuse()
 {
-
-/**
- * @brief Smallest power of two >= @p value; 1 for 0 and 1.
- * @details std::bit_ceil, which is defined for 0 and 1 (both give 1). The
- *          slab-size rule, TCSlab::slab_bytes_for(), rounds with it.
- */
-[[nodiscard]] inline unsigned long next_power_of_2(unsigned long value) noexcept
-{
-    return std::bit_ceil(value);
+    const validation::Array<shrink_array::Bit> a(1000);
+    static_cast<void>(a);
 }
-
-} // namespace fast_alloc

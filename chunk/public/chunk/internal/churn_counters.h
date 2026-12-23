@@ -39,7 +39,7 @@
 #include <mutex>  // std::once_flag, std::call_once
 #include <vector> // std::vector
 
-#include "chunk/config.h"             // build_config::chunk_dynamic
+#include "chunk/config.h"             // build_config::chunk_dynamic, needs_explicit_phases
 #include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_MAX_THREADS
 
 namespace shrink_array::churn
@@ -47,10 +47,28 @@ namespace shrink_array::churn
 
 inline std::atomic<long> g_phase_ends{0}; ///< compression phases ended (phase_ends())
 
+/// The library counted the end of the region that has just joined; the program's own phase
+/// call after it, if any, is the same phase's.
+inline std::atomic<bool> g_counted_at_region_end{false};
+
 /// @brief One compression phase ended (called once per parallel phase).
 inline void note_phase_end() noexcept
 {
     g_phase_ends.fetch_add(1, std::memory_order_relaxed);
+}
+
+/// @brief The program ended a phase (finalize_parallel_phase(), or the after_flush of the
+///        pair). Counted where the program makes the phase calls; elsewhere the end of the
+///        region counts (region_events::region_ends()).
+inline void note_program_phase_end() noexcept
+{
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        if (!g_counted_at_region_end.exchange(false, std::memory_order_relaxed))
+        {
+            note_phase_end();
+        }
+    }
 }
 
 /// @brief Compression phases ended so far.

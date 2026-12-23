@@ -143,11 +143,13 @@ template <typename T>
 concept ElementDivisible = ElementArithmetic<T> && requires(T lhs, T rhs) {
     { lhs / rhs } -> std::convertible_to<T>;
 };
-/// @brief T % T converts back to T.
+/// @brief T is an integer and T % T converts back to T: %= exists. A class type
+///        with an operator% has no %= (refused at compile time, not ignored at run time).
 template <typename T>
-concept ElementModulable = ElementArithmetic<T> && requires(T lhs, T rhs) {
-    { lhs % rhs } -> std::convertible_to<T>;
-};
+concept ElementModulable =
+    ElementArithmetic<T> && std::is_integral_v<std::remove_cvref_t<T>> && requires(T lhs, T rhs) {
+        { lhs % rhs } -> std::convertible_to<T>;
+    };
 /// @brief T is an integer other than bool: <<= and >>= exist.
 template <typename T>
 concept ElementShiftable = std::is_integral_v<std::remove_cvref_t<T>> && ElementArithmetic<T>;

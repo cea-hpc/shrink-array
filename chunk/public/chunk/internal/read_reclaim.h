@@ -87,7 +87,6 @@
  */
 
 #include <array>       // std::array (g_slots)
-#include <algorithm>   // std::min
 #include <atomic>      // std::atomic, std::atomic_thread_fence, std::memory_order
 #include <cstddef>     // std::size_t (retry_after, fold)
 #include <cstdint>     // std::uint64_t, std::uintptr_t
@@ -99,7 +98,7 @@
 #include "chunk/config.h"                              // build_config::threaded
 #include "chunk/internal/abi_settings.h"               // CHUNK_READ_RECLAIM_SLOTS
 #include "chunk/internal/chunk_size_policy.h"          // t_active_chunk_size / t_alloc_key, restored per released block
-#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE
+#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE, spin_wait_while
 #include "chunk/internal/def_force_inline.h"           // CHUNK_FORCE_INLINE (retry_after, retry, fold)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::heavy_barrier / asymmetric_active
 
@@ -124,33 +123,64 @@ inline constexpr bool fold_block = true;
 inline constexpr bool fold_block = false;
 #endif
 
-/// @brief Reader slots: one per thread that has ever read, a cache line each.
+/// @brief Reader slots: one per live thread that has read, a cache line each.
 inline constexpr int slot_count = CHUNK_READ_RECLAIM_SLOTS;
 
 /// @brief One reader's sequence number, on a cache line of its own.
 struct alignas(64) ReaderSlot
 {
-    std::atomic<std::uint64_t> seq{0}; ///< Odd while a read is in flight.
+    std::atomic<std::uint64_t> seq{0};       ///< Odd while a read is in flight.
+    std::atomic<bool>          taken{false}; ///< A live thread owns the slot.
 };
 
-inline std::array<ReaderSlot, slot_count> g_slots;     ///< The reader slots, claimed in order.
-inline std::atomic<int>                   g_nslots{0}; ///< Slots claimed so far (may exceed slot_count).
+inline std::array<ReaderSlot, slot_count> g_slots;     ///< The reader slots, the lowest free one claimed first.
+inline std::atomic<int>                   g_nslots{0}; ///< Slots ever claimed: the grace period walks these.
 /// @brief Readers past slot_count share one counter (seq_cst RMW): slow but correct.
-///        With more reader threads than slot_count, raise CHUNK_READ_RECLAIM_SLOTS.
+///        With more reader threads at once than slot_count, raise CHUNK_READ_RECLAIM_SLOTS.
 inline std::atomic<long>        g_overflow_readers{0};
 inline thread_local ReaderSlot* t_slot     = nullptr; ///< This thread's slot, once claimed.
 inline thread_local bool        t_overflow = false;   ///< This thread found no slot left.
 
-/// @brief First read of this thread: claim a slot (or join the overflow).
+/**
+ * @brief Gives the thread's slot back when the thread ends.
+ * @details The release store hands the sequence number over to the next owner,
+ *          which continues from it: the reclaimer never sees a value twice. A
+ *          read from a later thread_local destructor of this thread goes through
+ *          the overflow counter: the slot may already be another thread's.
+ */
+struct SlotReturn
+{
+    SlotReturn() noexcept                    = default;
+    SlotReturn(const SlotReturn&)            = delete;
+    SlotReturn& operator=(const SlotReturn&) = delete;
+    SlotReturn(SlotReturn&&)                 = delete;
+    SlotReturn& operator=(SlotReturn&&)      = delete;
+
+    ~SlotReturn();
+};
+
+/// @brief First read of this thread: claim a free slot (or join the overflow).
 inline ReaderSlot* claim_slot() noexcept
 {
     if (t_overflow)
     {
         return nullptr;
     }
-    if (const int slot_idx = g_nslots.fetch_add(1, std::memory_order_acq_rel); slot_idx < slot_count) [[likely]]
+    for (int i = 0; i < slot_count; ++i)
     {
-        t_slot = &g_slots[slot_idx];
+        ReaderSlot& slot = g_slots[i];
+        if (slot.taken.load(std::memory_order_relaxed) || slot.taken.exchange(true, std::memory_order_acquire))
+        {
+            continue;
+        }
+        // Raised, or seen raised, before the announce and its fence: the grace
+        // period then walks this slot.
+        for (int n = g_nslots.load(std::memory_order_acquire);
+             n <= i && !g_nslots.compare_exchange_weak(n, i + 1, std::memory_order_acq_rel, std::memory_order_acquire);)
+        {
+        }
+        [[maybe_unused]] thread_local const SlotReturn at_thread_exit;
+        t_slot = &slot;
         return t_slot;
     }
     t_overflow = true;
@@ -190,6 +220,7 @@ class AnnouncedSection
 {
   public:
     /// @brief Enter: the slot's sequence goes odd, then the light fence.
+    /// @pre No other section of this thread is open (the check builds stop).
     AnnouncedSection() noexcept;
     /// @brief Leave: the sequence goes even, released after the element load.
     ~AnnouncedSection();
@@ -306,7 +337,7 @@ inline void wait_for_readers() noexcept
     {
         dekker::heavy_barrier(); // seq_cst fence + membarrier: orders the CASes before the slot reads
     }
-    const int         nslots = std::min(g_nslots.load(std::memory_order_acquire), slot_count);
+    const int         nslots = g_nslots.load(std::memory_order_acquire);
     const ReaderSlot* mine   = t_slot;
     for (int i = 0; i < nslots; ++i)
     {
@@ -319,25 +350,10 @@ inline void wait_for_readers() noexcept
         {
             continue;
         }
-        for (int spins = 0; g_slots[i].seq.load(std::memory_order_acquire) == seq;)
-        {
-            CHUNK_CPU_PAUSE();
-            if (++spins == 1000)
-            {
-                std::this_thread::yield(); // the reader may have been preempted on this CPU
-                spins = 0;
-            }
-        }
+        // The yield: the reader may have been preempted on this CPU.
+        spin_wait_while([&] { return g_slots[i].seq.load(std::memory_order_acquire) == seq; });
     }
-    for (int spins = 0; g_overflow_readers.load(std::memory_order_acquire) != 0;)
-    {
-        CHUNK_CPU_PAUSE();
-        if (++spins == 1000)
-        {
-            std::this_thread::yield();
-            spins = 0;
-        }
-    }
+    spin_wait_while([] { return g_overflow_readers.load(std::memory_order_acquire) != 0; });
 }
 
 /// @brief A released buffer with what its release needs: the chunk (for the type), the

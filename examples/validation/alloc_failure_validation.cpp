@@ -31,6 +31,9 @@
 //              succeeds; the chunks then compress as those of an array that never failed,
 //              and the scratch array of the failed call logs no census.
 //              RechunkDecider gives up without an exception;
+//   second     (zero_or_value) set_second_value() to a new value: std::bad_alloc, the elements
+//              and second value those before the call; another array declaring the value, and
+//              the same call again, both get chunks that compress to it;
 //   construct  std::bad_alloc, and nothing of the array is left registered.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise, 77 without the hooks.
@@ -40,6 +43,8 @@
 #include <utility>     // std::as_const
 
 #include "chunk/runtime.h"             // Runtime::init
+#include "chunk/bit.h"                 // is_bool_like_v
+#include "chunk/internal/pmp_chunk.h"  // CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/internal/array_ids.h"  // ArrayIds::count
 #include "chunk/internal/test_hooks.h" // fail_alloc_in
 #include "chunk/internal/zero_chunk.h" // release_chunk_pools, Runtime::shutdown
@@ -243,7 +248,8 @@ long mismatches_at(const Array<T>& arr, long size, long fill_chunk_size)
 }
 
 /// @brief Sink: counts the census lines (an array's end-of-life statistics) in the int @p user.
-void count_census_lines(const logging::Record& record, void* user) noexcept
+///        Used by the dyn geometry only.
+[[maybe_unused]] void count_census_lines(const logging::Record& record, void* user) noexcept
 {
     if (record.message.find("chunks compressed") != std::string_view::npos)
     {
@@ -349,6 +355,69 @@ int run_rechunk(const char* type, const char* what, long size, unsigned from, un
     return report(type, what, failures, bad);
 }
 
+/// @brief Chunks of @p arr left materialised once it is written, then filled with @p value.
+template <typename T>
+long left_materialised(Array<T>& arr, T value)
+{
+    fill<T>(arr);
+    for (long i = 0; i < static_cast<long>(arr.size()); ++i)
+    {
+        arr[static_cast<Index<T>>(i)] = value;
+    }
+    compress_all();
+    return static_cast<long>(arr.written_chunk_count());
+}
+
+/// @brief Fail the steps of a new second value's registration in turn. A value per step: once
+///        registered, it stays so for the program's life.
+template <typename T>
+int run_second_value(const char* type)
+{
+    constexpr long size     = 5000;
+    const auto     n_steps  = static_cast<unsigned>(CHUNK_PMP_THREAD_CAPACITY) + 4U; // a list per rank, then the rest
+    int            failures = 0;
+    long           bad      = 0;
+    for (unsigned nth = 1; nth <= n_steps; ++nth)
+    {
+        if (nth > 3 && nth + 6 < n_steps && nth != n_steps / 2)
+        {
+            continue; // the ranks' lists: the first, the middle and the last ones
+        }
+        const T  before = static_cast<T>(5);
+        const T  value  = static_cast<T>(1000 + nth);
+        Array<T> arr(static_cast<Index<T>>(size));
+        arr.set_second_value(before);
+        fill<T>(arr);
+
+        bool threw                = false;
+        test_hooks::fail_alloc_in = nth;
+        try
+        {
+            arr.set_second_value(value);
+        }
+        catch (const std::bad_alloc&)
+        {
+            threw = true;
+        }
+        const bool fired          = test_hooks::fail_alloc_in == 0;
+        test_hooks::fail_alloc_in = 0;
+        bad += threw == fired ? 0 : 1;
+        bad += arr.second_value() == (fired ? before : value) ? 0 : 1;
+        bad += mismatches<T>(arr, size, size);
+        if (fired)
+        {
+            ++failures;
+            bad += left_materialised<T>(arr, before);
+        }
+        Array<T> other(static_cast<Index<T>>(size));
+        other.set_second_value(value);
+        bad += left_materialised<T>(other, value);
+        arr.set_second_value(value);
+        bad += left_materialised<T>(arr, value);
+    }
+    return report(type, "second value", failures, bad);
+}
+
 template <typename T>
 int run_type(const char* type)
 {
@@ -364,6 +433,10 @@ int run_type(const char* type)
         fails += run_rechunk<T>(type, "rechunk, sliced", 3000000, 256, 128); // > 8192 new chunks: several slices
         fails += run_rechunk<T>(type, "rechunk, reserved", 0, 128, 64);
         fails += run_rechunk<T>(type, "rechunk by the decider", 100000, 64, 128, /*by_decider=*/true);
+    }
+    if constexpr (requires { Array<T>::ProxyType::has_candidate_list(T{}); } && !is_bool_like_v<T>)
+    {
+        fails += run_second_value<T>(type);
     }
     return fails + run_shrink<T>(type) + run_construct<T>(type);
 }

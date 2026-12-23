@@ -33,6 +33,8 @@
 #include <atomic>           // std::atomic, std::memory_order_relaxed
 #include <initializer_list> // the slot list of reset()
 
+#include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (the maxima)
+
 namespace shrink_array::internal
 {
 /// @brief One boundary's drain, shared by its team.
@@ -72,11 +74,7 @@ struct DrainProbe
   private:
     static void raise(std::atomic<long long>& slot, long long value) noexcept
     {
-        long long cur = slot.load(std::memory_order_relaxed);
-        while (value > cur && !slot.compare_exchange_weak(cur, value, std::memory_order_relaxed))
-        {
-            // a failed compare_exchange_weak reloaded cur: retry
-        }
+        atomic_fetch_max_relaxed(slot, value);
     }
 };
 

@@ -23,12 +23,12 @@
 // nested parallel region.
 //
 // The library indexes its per-thread structures (candidate lists, deferred-op
-// queues) with a rank cached in thread-local storage (g_fast_omp_rank, internal/pmp_chunk.h): the
-// thread's rank in the active team (omp_get_ancestor_thread_num when nested),
-// cleared at the end of each implicit task. Caching omp_get_thread_num() --
-// the rank in the INNERMOST team -- would bring a thread of the outer team
-// back from a nested region, even a serialised one, with rank 0, sharing rank
-// 0's structures unprotected. Two ACTIVE levels are an invariant failure.
+// queues) with the thread's rank in the active team (chunk_pmp_library_rank(),
+// internal/pmp_chunk.h: omp_get_ancestor_thread_num when nested), cached in
+// thread-local storage. With omp_get_thread_num() -- the rank in the INNERMOST
+// team -- a thread of the outer team would come back from a nested region, even
+// a serialised one, with rank 0, sharing rank 0's structures unprotected. Two
+// ACTIVE levels are an invariant failure.
 //
 // And a second one: the end of a nested region is not the end of the phase.
 // With OMPT the runtime reports every region's end, the nested ones too; the
@@ -46,33 +46,34 @@
 //      std::vector; check builds also check each cached rank against the
 //      thread's rank in the active team.
 //   C. A with deferred writes queued when the nested regions end: one write in
-//      7 forced down the deferred path (test_hooks.h, check builds). Before the
-//      fix: writes lost ("deferred ops still queued"), a crash, or wrong values.
+//      7 forced down the deferred path (test_hooks.h, compiled in wherever the
+//      harnesses are built, for the builds that defer writes).
 //   D. C with the nested regions opened by parallel_phase(2, ...), as a
 //      component that knows nothing of the enclosing phase would.
 //   G. C with the nested regions ended by the split pair
 //      (finalize_parallel_phase_only_flush() in them,
 //      finalize_parallel_phase_after_flush() after them), where the program
-//      makes the phase calls. The second half ended the enclosing phase: its
-//      other threads stopped at their next deferred write, or wrote to queues
-//      just destroyed.
+//      makes the phase calls: the second half must not end the enclosing phase,
+//      whose other threads are still writing to their queues.
 //   E. the team of 4 shares every chunk (schedule(static, 1)): each thread
 //      writes its elements, reads them back and zeroes them, round after
 //      round, so that the compression passes the writes trigger run against
 //      the other threads' sessions on the same chunks. With OMP_NUM_THREADS=1
-//      the next region would have one thread -- omp_get_max_threads() is 1 --
-//      while this team has four: a pass that took that for "nobody else
-//      writes" ran unguarded, and folded chunks under their writers.
+//      omp_get_max_threads() is 1 while this team has four: a pass must not
+//      take that for "nobody else writes".
 //   B. re-runs itself with `--nested-active`: max-active-levels 2 and a
 //      2-thread inner team writing the arrays, which must stop with the
 //      "nested ACTIVE" invariant failure.
 //   F. with arrays alive, regions that never touch them: two active levels
 //      (max-active-levels 2), then a team past the thread capacity. They must
-//      run: under OMPT the implicit-task callback seeded every thread's rank
-//      and stopped the program at the inner team's or the extra threads'
-//      start (a threaded BLAS or a solver's inner team, in a real program).
-// In a serial build there is no nesting: A, C and D run single-threaded, B is
-// skipped.
+//      run, as a threaded BLAS or a solver's inner team in a real program:
+//      under OMPT the implicit-task callback must not refuse the threads the
+//      arrays have no rank for.
+// Without OpenMP the pragmas are gone: A runs single-threaded, C and D too on
+// the std backend (a serial build defers nothing: skipped), and B, E, F and G
+// are left out.
+//
+// Exit status: 0 when every scenario holds, 1 otherwise.
 //
 // The outer team is num_threads(4) whatever OMP_NUM_THREADS says: where the job
 // sees fewer than 4 cores, run it with CHUNK_THREAD_CAPACITY=4 (the ctest
@@ -369,7 +370,7 @@ static int run_body(int argc, char** argv)
     }
     else
     {
-        println("[C, D] skipped: no forced-deferral hook in this build (check builds have it)");
+        println("[C, D] skipped: no forced-deferral hook in this build (none is compiled where no write is deferred)");
     }
 
     if constexpr (build_config::use_openmp)

@@ -136,8 +136,8 @@ struct Simu
 
     int chunk_rate = 90; ///< Option 4: percentage of chunk materials
 
-    double pc_chunk  = .5; ///< Average interval of a chunk material, % of the mesh
-    double pc_vector = 3;  ///< Average interval of a vector material, % of the mesh
+    double pc_chunk  = .5; ///< Largest interval of a chunk material, % of the mesh
+    double pc_vector = 3;  ///< Largest interval of a vector material, % of the mesh
 
     int option_chunk =
         3; ///< Storage of the materials: 1 all chunk, 2 all vector, 3 random 50/50, 4 random at chunk_rate
@@ -151,11 +151,10 @@ struct Simu
 
     // Largest intervals, set by compute_interval() for the kinds in use. The
     // other one stays 1: compute_distribution() builds the distributions of
-    // both kinds, and [1, 1] is a valid range where an unset value was not.
+    // both kinds, and [1, 1] is a valid range.
     int interval_chunk  = 1; ///< Largest interval of a chunk material, cells
     int interval_vector = 1; ///< Largest interval of a vector material, cells
 
-    // 3 arrays multi - mat
     std::array<MultiArray<double>, 3> arrays; ///< The three fields of every material
 
     /// @brief The presence fraction of each material, in [0, 1]: 1 inside

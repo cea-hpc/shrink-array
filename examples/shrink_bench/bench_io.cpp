@@ -19,8 +19,8 @@
 // The reference files' codecs. zstd (BENCH_ZSTD, set by CMake when it finds
 // libzstd) writes them: about 150 times faster than bzip2 at the same size on
 // these mostly-zero arrays. bzip2 (BZIP2, on by default) writes them without
-// zstd, and reads back a .bz2 written before. The codec follows the file's
-// extension, so an oracle of either kind is read by either build that links it.
+// zstd. The codec follows the file's extension, so an oracle of either kind is
+// read by any build that links its codec.
 
 #include <cstddef>  // std::size_t
 #include <cstdlib>  // std::abort

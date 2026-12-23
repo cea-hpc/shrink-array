@@ -44,7 +44,7 @@
 //      changes the default team size;
 //   7. the std backend's team size is capped (its job word has 16 bits for it).
 //
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 
 #include <atomic>  // std::atomic
 #include <cstdio>  // std::printf
@@ -122,7 +122,7 @@ bool is_chunked(LoopKind kind)
     return kind == LoopKind::static_chunks || kind == LoopKind::static_chunks_simd;
 }
 
-/// @brief One loop of kind @p kind on @p team, the body writing what @p body writes.
+/// @brief One loop of kind @p kind on @p team, running @p body.
 template <typename Index, typename Body>
 void run_loop(pmp::Team& team, LoopKind kind, Index first, Index last, int chunk, pmp::WaitMode wait_mode, Body&& body)
 {

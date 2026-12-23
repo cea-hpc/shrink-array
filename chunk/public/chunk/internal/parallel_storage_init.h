@@ -66,7 +66,7 @@ namespace shrink_array
 {
 namespace internal
 {
-/// @brief From this many bytes, NoInitAllocator maps the storage itself.
+/// @brief From this many bytes, MappedAllocator maps the storage itself.
 /// @details glibc serves an allocation below its mmap threshold from its heap,
 ///          and that threshold grows (up to 32 MiB) each time a mapped block is
 ///          freed: once a re-chunk has freed one list, the next lists of up to
@@ -102,17 +102,12 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept;
 } // namespace internal
 
 /**
- * @brief std::allocator whose argument-less construct() does nothing.
- * @details A default-inserted element is left unconstructed, for the thread
- *          that will use it (ArrayChunkCore::construct_chunk, make_filled,
- *          resize_filled). Copies and moves still construct.
- *
- *          Contract: every element a growing resize() or a vector(n) adds is
- *          constructed before any other use.
+ * @brief std::allocator, large blocks mapped: their pages return to the system when they are
+ *        freed, where the heap would keep them resident (internal::mapped_min_bytes).
  * @tparam T the element type
  */
 template <typename T>
-struct NoInitAllocator : std::allocator<T>
+struct MappedAllocator : std::allocator<T>
 {
     using value_type = T; ///< Element type.
 
@@ -132,10 +127,6 @@ struct NoInitAllocator : std::allocator<T>
     /// @throws std::bad_alloc when the mapping fails.
     [[nodiscard]] T* allocate(std::size_t n)
     {
-        if (test_hooks::forced_alloc_failure()) [[unlikely]] // TEST KNOB (test_hooks.h)
-        {
-            throw std::bad_alloc{};
-        }
         if (!mapped(n))
         {
             return std::allocator<T>::allocate(n);
@@ -170,6 +161,50 @@ struct NoInitAllocator : std::allocator<T>
         }
         internal::release_mapped(ptr, internal::mapped_length(n * sizeof(T)));
     }
+
+    MappedAllocator() noexcept = default;
+    /// @brief Rebinding copy (allocator requirements).
+    template <typename U>
+    MappedAllocator(const MappedAllocator<U>& /*other*/) noexcept // NOLINT(google-explicit-constructor)
+    {
+    }
+};
+
+/**
+ * @brief std::allocator whose argument-less construct() does nothing.
+ * @details A default-inserted element is left unconstructed, for the thread
+ *          that will use it (ArrayChunkCore::construct_chunk, make_filled,
+ *          resize_filled). Copies and moves still construct.
+ *
+ *          Contract: every element a growing resize() or a vector(n) adds is
+ *          constructed before any other use.
+ * @tparam T the element type
+ */
+template <typename T>
+struct NoInitAllocator : MappedAllocator<T>
+{
+    using value_type = T; ///< Element type.
+
+    /// @brief MappedAllocator's storage for @p n elements.
+    /// @details The pages are not touched here: the first write -- the caller's
+    ///          init loop -- places them (NUMA), as glibc's own large blocks.
+    /// @throws std::bad_alloc when the mapping fails.
+    [[nodiscard]] T* allocate(std::size_t n)
+    {
+        if (test_hooks::forced_alloc_failure()) [[unlikely]] // TEST KNOB (test_hooks.h)
+        {
+            throw std::bad_alloc{};
+        }
+        return MappedAllocator<T>::allocate(n);
+    }
+
+#if defined(__cpp_lib_allocate_at_least)
+    /// @brief As MappedAllocator's, through allocate() above.
+    [[nodiscard]] std::allocation_result<T*, std::size_t> allocate_at_least(std::size_t n)
+    {
+        return {allocate(n), n};
+    }
+#endif
 
     NoInitAllocator() noexcept = default;
     /// @brief Rebinding copy (allocator requirements).

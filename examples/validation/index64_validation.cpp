@@ -21,9 +21,10 @@
 // ============================================================================
 //
 // The arrays take their index type as a template parameter (IntType, `int`
-// by default). Guards the two things a `long` index needs:
+// by default). Guards what a `long` index needs, an `int` one near the top of its
+// range, and the re-chunk of every array of a type:
 //
-//   past-int-max  one zero::Array*<char, long> of more than INT_MAX elements,
+//   past-int-max  one Array<char, long> of more than INT_MAX elements,
 //                 written on both sides of 2^31 (sequentially, then from a
 //                 parallel region), read back, zeroed and compressed. Almost
 //                 every chunk stays at the first constant, so the array costs
@@ -43,10 +44,9 @@
 //
 //   int-top-rechunk (CHUNK_DYNAMIC builds) one Array<char, int> of INT_MAX
 //                 elements, its last ten written, re-chunked to the other
-//                 geometry and back. The last chunk then ends at 2^31, one
-//                 past the int range: the re-chunk computed that end as
-//                 base + chunk_size in int, wrapped negative, and handed a
-//                 huge length to memcpy (heap corruption, a glibc abort).
+//                 geometry and back. The last chunk then ends at 2^31 or
+//                 beyond, past the int range: the re-chunk must not compute
+//                 that end, base + chunk_size, in int.
 //                 Cheap like past-int-max: every other chunk is constant.
 //
 //   rechunk-all-16 (CHUNK_DYNAMIC builds) sixteen Array<float, int>, a type
@@ -54,15 +54,15 @@
 //                 keys when rechunk_all_to()'s first re-chunk registers its
 //                 tmp: the 17th, which reallocates a fresh std::vector
 //                 (capacity 16) and moves zero_any's small table (16 inline)
-//                 to its large one. rechunk_all_to() walked the registry
-//                 while that happened (read through freed storage: ASan's
-//                 heap-use-after-free). Every array must come out at the new
+//                 to its large one. rechunk_all_to() must not be walking the
+//                 registry meanwhile. Every array must come out at the new
 //                 geometry with its values.
 //
 // --size N (CHUNK_DYNAMIC builds): `mixed` starts at geometry N and re-chunks
-// to 2N (to N/2 from N = 1024 on), where `past-int-max` then runs. With a size that is not a power of
-// two (the ctest _np2 runs 384, so 384 -> 768), chunk_of / offset_of take the
-// magic-number division rather than the shift, on both sides of 2^31 too.
+// to 2N (to N/2 from N = 1024 on), where `past-int-max` then runs. With a size
+// that is not a power of two (the ctest _np2 runs 384, so 384 -> 768), chunk_of /
+// offset_of take the magic-number division rather than the shift, on both sides
+// of 2^31 too.
 //
 // Exit 0 = every check holds. Any thread count (the tests run it at 1 and 8).
 
@@ -532,9 +532,6 @@ int run(int argc, char** argv)
     Runtime::init(true);
 
     // --size N (CHUNK_DYNAMIC): start at geometry N instead of the build's.
-    // `mixed` re-chunks to 2N (to N/2 from N = 1024 on) and leaves it active for `past-int-max`: from a
-    // size that is not a power of two (384), both run on chunk_of /
-    // offset_of's magic-number division (384, then 768 past 2^31).
     if (argc > 2 && std::string_view(argv[1]) == "--size")
     {
         const auto size = shrink_array::arg_number<unsigned int>(argv[2], 0u, "size");

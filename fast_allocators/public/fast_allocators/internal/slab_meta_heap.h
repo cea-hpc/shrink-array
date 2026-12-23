@@ -21,11 +21,11 @@
  * @brief Where slab headers and side-link arrays come from in threaded builds:
  *        per-thread chunks and free lists, not glibc.
  *
- * Each new slab of a value pool made two glibc allocations: its header (a
- * 64-byte aligned TCSlab) and, with side links, its link array (up to 64 KiB).
- * glibc grows a thread's heap a little at a time, one mprotect per step, and
- * on Linux 4.18 mprotect takes the process's mmap lock for writing: every
- * page fault of every other thread waits behind it. Milan, `zero@dyn` at 128
+ * Each new slab of a value pool takes two allocations: its header (a 64-byte
+ * aligned TCSlab) and, with side links, its link array (up to 64 KiB). glibc
+ * grows a thread's heap a little at a time, one mprotect per step, and on Linux
+ * 4.18 mprotect takes the process's mmap lock for writing: every page fault of
+ * every other thread waits behind it. With glibc, on Milan, `zero@dyn` at 128
  * threads: 82 000 such mprotect, 20 ms each, and the fill that takes the new
  * slabs 4x slower than with glibc heap steps of 16 MiB.
  *
@@ -36,15 +36,13 @@
  * fast_alloc::slab_meta::batch_objects() per size; the batches past them go to
  * a depot every thread takes from before it cuts new objects. Without it, one
  * thread freeing what the others allocated (an allocator set destroyed at a
- * re-chunk) kept it all, and the others mapped new chunks, without bound.
- * Nothing is unmapped. A thread that exits
- * leaves the rest of its chunk and its lists to the next thread that needs
- * them, so a program that keeps starting threads maps no more chunks than it
- * has threads alive at once (before: 4 MiB of address space per thread that
- * made or freed one slab header, and 2 MiB resident with transparent huge
- * pages). The hand-over is a pthread key's destructor, set at the thread's
- * first use here: no thread_local destructor, whose registration takes a
- * process-wide lock on every thread's first use.
+ * re-chunk) would keep it all, and the others would map new chunks, without
+ * bound. Nothing is unmapped. A thread that exits leaves the rest of its chunk
+ * and its lists to the next thread that needs them, so a program that keeps
+ * starting threads does not map a chunk (4 MiB) for each. The hand-over is a
+ * pthread key's destructor, set at the thread's first use here: no thread_local
+ * destructor, whose registration takes a process-wide lock on every thread's
+ * first use.
  *
  * Objects above fast_alloc::slab_meta::max_bytes go to the aligned global
  * operator new, and so does every object under AddressSanitizer
@@ -86,8 +84,8 @@ inline constexpr std::size_t batch_bytes = static_cast<std::size_t>(64) << 10U;
 /**
  * @brief @p bytes of zeroed memory aligned on #unit; never null.
  * @details Out of memory is fatal, with a report (FAST_ALLOC_FATAL), as in the
- *          arenas and in svalloc.h: the callers are noexcept, and a
- *          std::bad_alloc through them ended the process without saying why.
+ *          arenas and in svalloc.h: a std::bad_alloc through a noexcept caller
+ *          would end the process without saying why.
  *          With vm.overcommit_memory=2 a chunk is charged whole when it is
  *          mapped, so this can happen with memory still free.
  */

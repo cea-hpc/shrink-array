@@ -30,25 +30,6 @@
 namespace shrink_array
 {
 
-/**
- * @brief Library-wide setup and configuration entry point (all-static, never instantiated).
- *
- * @details Publishes the chunk geometry, sizes the allocation blocks, creates the
- *          value allocators and per-thread reuse structures, and prints the
- *          instrumentation report. A typical program calls at most two verbs:
- *          Runtime::init() at startup (optional, the first array runs init(true)
- *          otherwise) and Runtime::chunk_stats() at exit.
- *
- *          The geometry accessors are compatibility shims: the chunk size is a
- *          compile-time constant (chunk_size_config.h), so that `i >>
- *          static_chunk_shift` and `i & static_chunk_mask` fold into immediates.
- *          Dynamic builds (CHUNK_DYNAMIC) add a per-array runtime geometry; see
- *          Runtime::register_chunk_size() and shrink_array::active_chunk_size().
- * @note Everything here is a sequential-context operation: call it before the
- *       arrays it configures are used in parallel.
- * @see chunk_size_config.h for the compile-time geometry constants
- * @see TypeStateRegistry, which holds the per-type managers this class drives
- */
 // ===========================================================================
 // Build-dependent halves of the façade: two of Runtime's verbs differ by build in
 // their very NAME, which no `if constexpr` can express, so they live in policies.
@@ -58,7 +39,7 @@ namespace shrink_array
 /**
  * @brief The thread-model half of the startup: one verb, two bodies.
  * @tparam Enabled build_config::threaded.
- * @tparam Registry    The TypeStateRegistry facade. LOAD-BEARING -- see below.
+ * @tparam Registry The TypeStateRegistry facade; needed, see the note.
  *
  * @note Registry (only ever TypeStateRegistry) is not redundant: it keeps the two
  *       bodies TEMPLATES, so only the selected one is instantiated (each calls
@@ -70,12 +51,12 @@ namespace shrink_array
 template <bool Enabled = build_config::threaded, typename Registry = TypeStateRegistry>
 struct RuntimeParallelInterface; // primary left undefined: only the 2 specializations exist
 
-/// @brief OpenMP builds: init_thread_structures() prints the allocator / thread-model banner.
+/// @brief Threaded builds: init_thread_structures() prints the allocator / thread-model banner.
 template <typename Registry>
 struct RuntimeParallelInterface<true, Registry>
 {
     /**
-     * @brief What init() prints about the thread model (OpenMP build).
+     * @brief What init() prints about the thread model (threaded build).
      *
      * @details Only the allocator banner: a type is set up when its first array
      *          registers its manager (TypeStateRegistry::init_manager).
@@ -97,8 +78,8 @@ struct RuntimeParallelInterface<false, Registry>
 /**
  * @brief The runtime-geometry verb, present only in dynamic builds.
  * @tparam Enabled build_config::chunk_dynamic.
- * @tparam Registry    The TypeStateRegistry facade. LOAD-BEARING, as on RuntimeParallelInterface
- *                 (see the note there).
+ * @tparam Registry The TypeStateRegistry facade; needed, as on RuntimeParallelInterface (see
+ *                  the note there).
  *
  * @note The body calls TypeStateRegistry::register_chunk_size(), which only
  *       TypeStateRegistryDynInterface<Derived, true> declares: keep it a template and the call
@@ -147,8 +128,28 @@ struct RuntimeDynInterface<false, Registry>
     static void register_chunk_size(unsigned int /*size*/) {}
 };
 
-/// @brief Library-wide setup and configuration entry point (all-static), inheriting the build-dependent verbs
-///        of RuntimeParallelInterface and RuntimeDynInterface.
+/**
+ * @brief Library-wide setup and configuration entry point (all-static, never instantiated).
+ *
+ * @details Publishes the chunk geometry, sizes the allocation blocks and prints the
+ *          instrumentation report; each type's allocators and lists are created when its
+ *          manager is registered (TypeStateRegistry). A typical program calls at most two verbs:
+ *          Runtime::init() at startup (optional, the first array runs init(true)
+ *          otherwise) and Runtime::chunk_stats() at exit.
+ *
+ *          The geometry accessors are compatibility shims: the chunk size is a
+ *          compile-time constant (chunk_size_config.h), so that `i >>
+ *          static_chunk_shift` and `i & static_chunk_mask` fold into immediates.
+ *          Dynamic builds (CHUNK_DYNAMIC) add a per-array runtime geometry; see
+ *          Runtime::register_chunk_size() and shrink_array::active_chunk_size().
+ *
+ *          The build-dependent verbs come from RuntimeParallelInterface and
+ *          RuntimeDynInterface.
+ * @note Everything here is a sequential-context operation: call it before the
+ *       arrays it configures are used in parallel.
+ * @see chunk_size_config.h for the compile-time geometry constants
+ * @see TypeStateRegistry, which holds the per-type managers this class drives
+ */
 class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
 {
   public:
@@ -164,9 +165,9 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
     /**
      * @brief Upper sanity bound for a configured CHUNK_SIZE.
      *
-     * @details NOT the chunk geometry (shrink_array::static_chunk_size): it only
-     *          validates a size from an example or config (static_assert in
-     *          conditional_counter.h). rechunk_to() goes past it, up to
+     * @details Not the chunk geometry (shrink_array::static_chunk_size), and not applied
+     *          by the library, only by the examples: the build checks CHUNK_SIZE with a
+     *          static_assert of its own (conditional_counter.h). rechunk_to() goes past it, up to
      *          CHUNK_DYN_MAX_SIZE.
      */
     static constexpr int size_max = 65535;
@@ -213,13 +214,12 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
     }
 
     /**
-     * @brief Initialise the library: block size, allocators and per-thread stores.
+     * @brief Initialise the library: allocation block size, starting chunk geometry.
      *
-     * @details Publishes the block size via set_block_size(), then sizes the
-     *          per-type structures of the TypeStateRegistry: candidate lists and,
-     *          under OpenMP, per-thread free-lists and chunk lists. A fast-alloc
-     *          build also creates the chunk allocators (one per thread under
-     *          OpenMP). With -DCHUNK_STATS it resets the counters.
+     * @details Publishes the block size via set_block_size() and, in a dynamic
+     *          build, registers the starting chunk size. The lists and allocators
+     *          of a type are created when its manager is registered, by its first
+     *          array or by init<Types>(). With -DCHUNK_STATS it resets the counters.
      *
      * @param big_chunk_block ask for large allocation blocks (15 MB before the
      *                        per-thread split) instead of 2 MB. The result is
@@ -234,10 +234,12 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
     static void init(bool big_chunk_block);
 
     /**
-     * @brief The end of the program's use of the library: the allocation
-     *        blocks of every element type given back. Optional (the process
+     * @brief The end of the program's use of the library. Optional (the process
      *        can simply exit), after release_chunk_pools(), once, outside any
      *        parallel region; nothing while an array is alive.
+     * @details Gives memory back in a serial build with the fast allocator only:
+     *          the slabs of each element type's default allocator (in a dynamic
+     *          build, not those of the other chunk sizes).
      */
     static void shutdown()
     {
@@ -284,8 +286,10 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
      *          already given back. Call it outside a parallel region, or between two
      *          barriers of a team that writes nothing meanwhile. Other threads may
      *          read: the buffers released are held until their reads are over.
+     *          With CHUNK_PHASES=between it does nothing inside a region, where
+     *          nothing could hold them: the candidates stay queued.
      *
-     * @note Every build, so call sites need no guard: the OpenMP builds'
+     * @note Every build, so call sites need no guard: the threaded builds'
      *       candidates, and a serial zero_any's (it queues them too); a serial
      *       zero or zero_or_value compresses on the write and has none.
      */
@@ -319,39 +323,12 @@ class Runtime : public RuntimeParallelInterface<>, public RuntimeDynInterface<>
 
   private:
     /**
-     * @brief Number of elements per chunk, as fixed at build time.
-     * @return shrink_array::static_chunk_size (CHUNK_SIZE, default 64)
-     * @note In a CHUNK_DYNAMIC build an individual array may have been re-chunked
-     *       to another size; this still returns the compile-time value. Use
-     *       shrink_array::active_chunk_size() for the geometry currently in effect.
-     */
-    static constexpr unsigned int get_chunk_size() noexcept
-    {
-        return static_chunk_size;
-    }
-
-    /**
-     * @brief Mask extracting the offset of an element inside its chunk.
-     * @return static_chunk_size - 1; `offset = i & get_modulo_chunk()`
-     */
-    static constexpr unsigned int get_modulo_chunk() noexcept
-    {
-        return static_chunk_mask;
-    }
-
-    /**
      * @brief Set the allocation block size, in bytes.
      * @param bz block size; normally computed by init()
      */
     static void set_block_size(int bz) noexcept
     {
         block_size = bz;
-    }
-
-    /// @brief Allocation block size in bytes, as set by init().
-    static int get_block_size() noexcept
-    {
-        return block_size;
     }
 
     /// @brief Allocation block size in bytes, shared by all types and threads.

@@ -189,8 +189,8 @@ inline std::atomic_flag fatal_reporting{};
 }
 
 /// @brief Read up to @p cap bytes of file @p path into @p buf, with the
-///        system calls alone (no allocation, no stdio); the bytes read, 0 on
-///        any failure.
+///        system calls alone (no allocation, no stdio); the bytes read, 0
+///        when it cannot be opened.
 inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap) noexcept
 {
     const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
@@ -204,7 +204,7 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
         const auto got = ::read(fd, buf + used, cap - used);
         if (got <= 0)
         {
-            break; // end of file, or an error (EINTR included: the file is read again at the next failure)
+            break; // end of file, or an error (EINTR included): what was read is used
         }
         used += static_cast<std::size_t>(got);
     }

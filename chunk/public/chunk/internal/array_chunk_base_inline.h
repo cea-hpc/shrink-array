@@ -221,12 +221,28 @@ void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_c
             return;
         }
     }
+    if constexpr (build_config::chunk_dynamic)
+    {
+        // The size's allocators and lists must exist. Registering them writes tables
+        // the other threads of a region read without a lock: a size never used
+        // before is refused there.
+        if (!runtime_chunk_size_registered(new_chunk_size))
+        {
+            if (CHUNK_PMP_IN_PARALLEL_REGION) [[unlikely]]
+            {
+                CHUNK_LOG(warn, rechunk,
+                          "set_chunk_size({}) refused: a size no array has used yet, inside a parallel region "
+                          "(a sequential point only)",
+                          new_chunk_size);
+                return;
+            }
+            register_runtime_chunk_size(new_chunk_size);
+        }
+    }
     size_policy_.set_size(new_chunk_size); // no-op under StaticChunkSize
     if constexpr (build_config::chunk_dynamic)
     {
-        // Ensure the allocators for this size exist (sequential, idempotent) and
-        // make it this thread's active size, so its allocations route there.
-        register_runtime_chunk_size(new_chunk_size);
+        // This thread's active size, so that its allocations route there.
         set_thread_chunk_size(new_chunk_size);
     }
 }

@@ -358,9 +358,10 @@ interblocage en triangle. Les deux fusions possibles échouent, d'où la règle 
 ne sont pas comptés (seule la statistique CHUNK_STATS « gate driver » les voit), et un tel
 compte **ne doit jamais être attendu**.
 
-`hard_inflight_` est **signé** à dessein : certains abandons le décrémentent deux fois, et une
-valeur transitoire de −1 laisse le test `> 0` faux, alors qu'un non signé passerait à 4·10⁹ et
-fermerait la porte pour toujours.
+`hard_inflight_` est **signé** par précaution : chaque `start()` qui abandonne le décrémente une
+seule fois, et `finish()` ne suit qu'un `start()` réussi, donc il reste ≥ 0. Si une erreur de
+compte le menait à −1, un test `> 0` resterait faux, alors qu'un non signé passerait à 4·10⁹ et le
+garderait vrai pour toujours.
 
 **Pourquoi la marque est lue en *acquire*.** La barrière lourde publie les annonces des
 **écrivains** au compresseur ; elle ne pousse pas la marque du compresseur vers un écrivain
@@ -430,7 +431,7 @@ grâce** (la technique de RCU et des schémas à époques) :
 Un `membarrier` par **passe**, pas par chunk ; l'attente ne porte que sur les lectures déjà en
 vol (quelques nanosecondes, sauf préemption). Les passes faites entre deux régions n'en ont pas
 besoin : aucune lecture utilisateur ne tourne alors. Au-delà de `CHUNK_READ_RECLAIM_SLOTS`
-(1 024) threads lecteurs, les suivants partagent un compteur `seq_cst`, plus lent mais correct.
+(1 024) threads lecteurs vivants à la fois, les suivants partagent un compteur `seq_cst`, plus lent mais correct.
 
 **Lectures optimistes** (`chunk_config::optimistic_reads` : `CHUNK_OPTIMISTIC_READS`, actif par
 défaut, effectif sur x86-64 et AArch64 avec le fast allocator, hors ThreadSanitizer). Une lecture
@@ -516,7 +517,7 @@ est une violation du protocole.
 | `CHUNK_WRITE_WAIT_MAX_YIELDS` | 64 | attente d'un écrivain devant un compresseur avant de différer son écriture |
 | `CHUNK_COMPRESS_MAX_YIELDS` | 10 000 | attente d'un compresseur garé avant de renoncer à sa passe (0 : renoncer au premier écrivain vu) |
 | `CHUNK_DEFERRED_DRAIN_THRESHOLD` | 4 096 | nombre d'écritures différées d'un rang au-delà duquel il vide sa file lui-même |
-| `CHUNK_READ_RECLAIM_SLOTS` | 1 024 | nombre de threads lecteurs ayant chacun leur numéro de séquence |
+| `CHUNK_READ_RECLAIM_SLOTS` | 1 024 | nombre de threads lecteurs vivants à la fois ayant chacun leur numéro de séquence (rendu à la fin du thread) |
 
 La variable d'environnement `CHUNK_DEKKER` (`auto` par défaut) règle la forme du protocole (§4.3).
 

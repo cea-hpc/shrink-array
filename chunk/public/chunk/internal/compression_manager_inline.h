@@ -30,12 +30,12 @@
 #include "chunk/config.h"                              // build_config::any_check, chunk_config::ring_log_debug
 #include "chunk/internal/pmp_chunk.h"                  // get_thr_rank_fast, CHUNK_PMP_RANK_BOUND
 #include "chunk/internal/ring_log_debug.h"             // ScopedRingLogManualEnd, ring_log_op
-#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE
+#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE, spin_wait_while
 #include "chunk/internal/deferred_op_pool.h"           // DeferredOperationBase
 #include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/read_reclaim.h"               // ReadSection (start()'s scan of the writers' chunks)
-#include "chunk/internal/test_hooks.h"                 // forced_start_giveup (start())
+#include "chunk/internal/test_hooks.h"                 // forced_start_giveup (start()), maybe_read_delay
 
 namespace shrink_array
 {
@@ -108,20 +108,14 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::rank_flush_acquire(int 
     }
 
     int expected = -1;
-    int spin     = 0;
-    while (!lk.owner.compare_exchange_weak(expected, my, std::memory_order_acq_rel, std::memory_order_relaxed))
-    {
-        expected = -1;
-        if (++spin > 1000)
+    spin_wait_while(
+        [&]
         {
-            std::this_thread::yield();
-            spin = 0;
-        }
-        else
-        {
-            CHUNK_CPU_PAUSE();
-        }
-    }
+            const bool lost =
+                !lk.owner.compare_exchange_weak(expected, my, std::memory_order_acq_rel, std::memory_order_relaxed);
+            expected = -1;
+            return lost;
+        });
     lk.depth = 1;
 }
 
@@ -194,23 +188,9 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_deferred(int thr)
 
     // Drain any compression that won the race. Terminates: inflight cannot grow while we
     // hold the flushing flag.
-    {
-        int spin = 0;
-        // HARD compressors only, never the driver count (deadlock invariant, see
-        // compression_manager.h).
-        while (is_hard_compression_inflight())
-        {
-            if (++spin > 1000)
-            {
-                std::this_thread::yield();
-                spin = 0;
-            }
-            else
-            {
-                CHUNK_CPU_PAUSE();
-            }
-        }
-    }
+    // HARD compressors only, never the driver count (deadlock invariant, see
+    // compression_manager.h).
+    spin_wait_while([] { return is_hard_compression_inflight(); });
 
     // Walk a SNAPSHOT of this rank's chunk set, not the live set, so that an insert cannot
     // invalidate this loop (none should happen: a replayed write runs under
@@ -359,30 +339,13 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
     Policy::announce_flush(); // counter + heavy barrier, one Dekker verb
     inc_chunk_gate_flush<ChunkT>();
 
-    {
-        int spin = 0;
-        // HARD compressors only (see flush_deferred).
-        while (is_hard_compression_inflight())
-        {
-            if (++spin > 1000)
-            {
-                std::this_thread::yield();
-                spin = 0;
-            }
-            else
-            {
-                CHUNK_CPU_PAUSE();
-            }
-        }
-    }
+    // HARD compressors only (see flush_deferred).
+    spin_wait_while([] { return is_hard_compression_inflight(); });
 
     using FlushLog = ScopedRingLogManualEnd<EventCode::flush_begin, EventCode::flush_end>;
     FlushLog log(payload);
 
     bool flushed_any = false;
-
-    // Ops drained for THIS chunk across all ranks, for pending_retire.
-    int64_t total_flushed_chunk = 0;
 
     // self_only: just our rank (stage 1 of wait_for_availability); otherwise every rank (stage 2).
     const int r_begin = self_only ? self_rank : 0;
@@ -439,7 +402,10 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
         if (flushed_here > 0)
         {
             dec_pending_ops(r, flushed_here);
-            total_flushed_chunk += flushed_here;
+            // Per-chunk counter: AFTER applying, with release (a reader that acquire-observes 0
+            // sees the writes), and under rank r's lock, as in flush_deferred(): another reader
+            // of the chunk that finds the queue empty then finds nothing pending either.
+            chunk->pending_retire(static_cast<int32_t>(flushed_here));
             flushed_any = true;
         }
 
@@ -465,16 +431,9 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
         }
     }
 
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h): the locks are released
     Policy::end_flush();
     log.end();
-
-    // Per-chunk counter: subtract everything drained. Each op is drained exactly once
-    // (per-rank shard exclusion), so no underflow without a lock here. Release pairs with
-    // the reader's acquire load.
-    if (total_flushed_chunk > 0)
-    {
-        chunk->pending_retire(static_cast<int32_t>(total_flushed_chunk));
-    }
 
     return flushed_any;
 }
@@ -606,8 +565,6 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     // an unbounded spin livelocks every compressing thread in sched_yield. Past the yield
     // budget, return false WITHOUT touching any chunk: they stay queued for the next pass,
     // and the between-phase compress_queued region (no concurrent writers) drains them.
-    int spin   = 0;
-    int yields = 0;
 // Spin budget before deferring. A large budget makes a compressing thread spin up to
 // seconds (periodic global stalls at high thread counts); deferring loses nothing.
 // Override with -DCHUNK_COMPRESS_MAX_YIELDS=<n> (0 = give up on the first blocked
@@ -675,22 +632,10 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
             ring_log_end(get_tid(), EventCode::compress_finished);
         }
     };
-    while (scan())
+    if (!spin_wait_while(scan, max_yields))
     {
-        if (++spin > 1000)
-        {
-            std::this_thread::yield();
-            spin = 0;
-            if (++yields > max_yields)
-            {
-                give_up();
-                return false;
-            }
-        }
-        else
-        {
-            CHUNK_CPU_PAUSE();
-        }
+        give_up();
+        return false;
     }
     // The give-up above, forced one start() in N (test_hooks.h, the `stress` tests).
     if (test_hooks::forced_start_giveup()) [[unlikely]]
@@ -741,27 +686,12 @@ void CompressionManagerThreadPolicy<T, ChunkT, Enabled>::wait_out_compressor(con
 {
     constexpr int max_yields = CHUNK_WRITE_WAIT_MAX_YIELDS;
 
-    int                         spin     = 0;
     int                         yields   = 0;
     [[maybe_unused]] const bool mark_hit = chunk.steal_marked();
     // The same predicate as the gate: the caller's gate loads re-take the decision, ordered
     // by the handshake (announce_write, then check #2).
-    while (must_defer_write(chunk))
-    {
-        if (++spin > 1000)
-        {
-            std::this_thread::yield();
-            spin = 0;
-            if (++yields > max_yields)
-            {
-                break; // budget spent: the caller defers
-            }
-        }
-        else
-        {
-            CHUNK_CPU_PAUSE();
-        }
-    }
+    // Budget spent: the caller defers.
+    spin_wait_while([&] { return must_defer_write(chunk); }, max_yields, &yields);
     inc_chunk_gate_wait<ChunkT>(yields, mark_hit);
 }
 

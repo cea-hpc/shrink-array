@@ -15,32 +15,29 @@
  */
 
 // ============================================================================
-// zero_or_value second-value registry growth harness. zero_or_value only (zero_or_value::Array<T>),
-// default static size; serial and OpenMP builds.
+// zero_or_value second-value registry growth harness. zero_or_value only
+// (zero_or_value::Array<T>), default static size, at 1 and 4 threads; every
+// backend.
 // ============================================================================
 //
 // Guards ONE property: declaring a new second value never moves the constant
 // arrays chunks already point at.
 //
-// THE DEFECT
+// WHAT IT GUARDS AGAINST
 //
 //   Every distinct value given to zero_or_value::Array::set_second_value() gets a
-//   constant array in zero_or_value::Chunk<T>::second_value_buffers, and a chunk compressed to
-//   it stores that array's address as its `values`. The table was a
-//   std::vector<std::array<T, const_buffer_size>> grown by resize(): past its
-//   capacity the vector MOVED every array and freed the old storage. Every
-//   chunk of every other array compressed to its second value then pointed at
-//   freed memory -- 15 360 wrong reads out of 16 384 in this harness (0, or
-//   garbage like 4.65e-310), a heap-use-after-free under ASan. shrink_bench
-//   never sees it: its arrays all declare their second value at start-up,
-//   before anything compresses.
+//   constant array, and a chunk compressed to it stores that array's address as
+//   its `values`. The table zero_or_value::Chunk<T>::second_value_buffers holds
+//   pointers to these arrays, not the arrays: held by value, they would move when
+//   the table grows, and every chunk of every other array compressed to its second
+//   value would point at freed memory.
 //
 // WHAT IT DOES
 //
 //   1. `a` declares 1.0, is written 1.0 everywhere and compressed: every chunk
 //      at its second value (premise, checked).
 //   2. n_others arrays are created, each declaring a NEW second value: the
-//      registry grows past several vector capacities. Each one is written to
+//      table grows past several vector capacities. Each one is written to
 //      its value and compressed too.
 //   3. Every element of every array is read back: its own value, exactly.
 //   4. `a` is rewritten (materialised then constant again) and compressed once
