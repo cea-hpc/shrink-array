@@ -32,7 +32,7 @@
 #include "chunk/internal/zero_proxy.h"          // Proxy<T>: the compression pass's proxy
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team, pmp::in_application_phase
 #include "chunk/internal/pool_ledger.h"         // CHUNK_LEDGER_*
-#include "chunk/internal/block_pass_precheck.h" // block_pass_yields_to_flush
+#include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
 
 namespace shrink_array
@@ -269,43 +269,12 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 
     if (guarded)
     {
-        // A flush in progress makes start() decline: ask first, before marking, or the pass
-        // spins in mark/unmark rounds (block_pass_precheck.h).
-        if (block_pass_yields_to_flush<Proxy<T>, Chunk<T>>(max_thr))
+        // Per-chunk exclusion (ChunkBase::steal_mark_): a flush in progress first, then
+        // every candidate marked before start() (block_pass_precheck.h); released per
+        // chunk as the pass goes, and all again at the end.
+        if (!claim_candidates<Proxy<T>, Chunk<T>>(candidates, sz, trigger_proxy, max_thr))
         {
             return;
-        }
-        // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate
-        // BEFORE start(), whose heavy barrier publishes the marks; released
-        // per chunk as the pass goes, and all again at the end.
-        for (int k = 0; k < sz; ++k)
-        {
-            if (auto* const chunk_t = std::get<0>(candidates[k]))
-            {
-                chunk_t->steal_mark();
-            }
-        }
-        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_unmark();
-                }
-            }
-            return;
-        }
-        // Check builds: window shut, commit the claims (tested by store_value()'s guard).
-        if constexpr (build_config::any_check)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_commit();
-                }
-            }
         }
     }
 

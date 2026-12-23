@@ -36,7 +36,7 @@
 #include "chunk/internal/zero_any_chunk.h" // the declarations these bodies belong to (self-contained, like the other *_inline.h)
 #include "chunk/internal/zero_any_proxy.h"      // zero_any::Proxy<T>
 #include "chunk/internal/type_state.h"          // Manager:: (dependent calls the include tools cannot attribute)
-#include "chunk/internal/block_pass_precheck.h" // block_pass_yields_to_flush
+#include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy::is_thread_writing_on (wait_before_materialise)
 #include "chunk/internal/chunk_traits.h"               // ChunkTraits<ChunkT>::ProxyType (wait_before_materialise)
 #include "chunk/internal/second_value_registry.h" // SecondValueRef
@@ -195,43 +195,12 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     {
         if (trigger_proxy)
         {
-            // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate BEFORE start(),
-            // whose heavy barrier publishes the marks to the writers (its window then waits only for
-            // writers whose flag points to a marked chunk). Released as the pass is done with each.
-            // A flush in progress makes start() decline: ask first, before marking
-            // (block_pass_precheck.h).
-            if (block_pass_yields_to_flush<ProxyType, Derived>(CHUNK_PMP_RANK_BOUND))
+            // Per-chunk exclusion (ChunkBase::steal_mark_): every candidate claimed before start(),
+            // whose window then waits only for writers whose flag points to a marked chunk
+            // (block_pass_precheck.h). Released as the pass is done with each.
+            if (!claim_candidates<ProxyType, Derived>(candidates, sz, trigger_proxy, CHUNK_PMP_RANK_BOUND))
             {
                 return;
-            }
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_mark();
-                }
-            }
-            if (const bool ret = trigger_proxy->compression_mgr.template start<ProxyType>(); !ret)
-            {
-                for (int k = 0; k < sz; ++k)
-                {
-                    if (auto* const chunk_t = std::get<0>(candidates[k]))
-                    {
-                        chunk_t->steal_unmark();
-                    }
-                }
-                return;
-            }
-            // Check builds: window shut, commit the claims (tested by store_value()'s guard).
-            if constexpr (build_config::any_check)
-            {
-                for (int k = 0; k < sz; ++k)
-                {
-                    if (auto* const chunk_t = std::get<0>(candidates[k]))
-                    {
-                        chunk_t->steal_commit();
-                    }
-                }
             }
         }
     }

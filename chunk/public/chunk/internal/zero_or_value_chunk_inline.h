@@ -35,7 +35,7 @@
 #include "chunk/internal/in_t.h"                // InT<T>
 #include "chunk/internal/zero_or_value_chunk.h" // zero_or_value::Chunk, the class these bodies belong to
 #include "chunk/internal/zero_or_value_proxy.h" // zero_or_value::Proxy<T>
-#include "chunk/internal/block_pass_precheck.h" // block_pass_yields_to_flush
+#include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/dependent_false.h"     // dependent_false_v (wrong-type branches)
 #include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
@@ -531,52 +531,16 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
             shrink_array::set_thread_chunk_size(trigger_proxy->chunk_size());
         }
 
-        // A flush in progress makes start() decline: ask first, before
-        // marking -- see block_pass_precheck.h.
-        if (block_pass_yields_to_flush<Proxy<T>, Chunk<T>>(CHUNK_PMP_RANK_BOUND))
+        // Per-chunk exclusion (ChunkBase::steal_mark_): a flush in progress first, then
+        // every candidate marked before start() (block_pass_precheck.h); released per
+        // chunk as the pass goes, and all again at the end.
+        if (!claim_candidates<Proxy<T>, Chunk<T>>(candidates, sz, trigger_proxy, CHUNK_PMP_RANK_BOUND))
         {
             if constexpr (build_config::chunk_dynamic)
             {
                 set_thread_chunk_size(saved_sz);
             }
             return;
-        }
-        // Per-chunk exclusion (ChunkBase::steal_mark_): claim every candidate
-        // BEFORE start(), whose heavy barrier publishes the marks; released
-        // per chunk as the pass goes, and all again at the end.
-        for (int k = 0; k < sz; ++k)
-        {
-            if (auto* const chunk_t = std::get<0>(candidates[k]))
-            {
-                chunk_t->steal_mark();
-            }
-        }
-        if (const bool ret = trigger_proxy->compression_mgr.template start<Proxy<T>>(); !ret)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_unmark();
-                }
-            }
-            if constexpr (build_config::chunk_dynamic)
-            {
-                set_thread_chunk_size(saved_sz);
-            }
-            return;
-        }
-        // Check builds: commit the claims, which the store_value() guard tests
-        // (ChunkBase::steal_commit).
-        if constexpr (build_config::any_check)
-        {
-            for (int k = 0; k < sz; ++k)
-            {
-                if (auto* const chunk_t = std::get<0>(candidates[k]))
-                {
-                    chunk_t->steal_commit();
-                }
-            }
         }
     }
 
