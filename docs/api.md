@@ -61,7 +61,7 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
 | compress **(S)** | `compress()` | a full compression pass now: the queued chunks, then a scan of the whole array for the constant chunks no write had queued. Inside a parallel region, `zero::Array` and `zero_any::Array` (each thread on its own array): no scan, the chunks that thread queued. `zero_or_value::Array`: the whole team calls it on the same array, shares the scan, and leaves the queued chunks to the next pass; no other thread may write the array until the whole team has returned. With `CHUNK_PHASES=between` it does nothing inside a region. `make_block_compression()` takes the queued chunks without the scan, and is refused inside a region. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) takes the queued chunks of every array, without the scan |
 | free second values **(S)** | `reclaim_second_values()` (static) | frees the second values no chunk of any `zero_any::Array<T>` or `pattern::Array<T>` uses any more, so that their identifiers are reused; returns how many (`zero_any::Array`; `pattern::Array`, whose unused motifs are freed too); a sequential point over **every** array of the type, see below |
-| statistics | `stats()`, `written_chunk_count()` | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed) |
+| statistics | `stats()`, `written_chunk_count()`, `written(i)`; `second_value_stats()` (static, `zero_any`) | percentage and number of chunks holding a buffer (with `CHUNK_LOG=compress=info`, each array also logs one line when it is destroyed); `written(i)`: whether the chunk holding element `i` holds one; `second_value_stats()`: the second-value identifiers of the element type, see the example below |
 | geometry | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` only in the `_dyn` libraries (a no-op in static ones); outside any region only: refused inside one, with a warning |
 
 `zero_or_value` only: `set_second_value(v)` **(S)**, best before the writes, and `second_value()`.
@@ -79,6 +79,40 @@ through. An empty list is plain `zero_any`. Values compare with `same_value()` (
 and a re-chunk take it; `resize()`, `assign()` and `clear()` keep it; `import_array()` and
 `import_chunk()` apply the target's (an unlisted constant is imported as elements).
 `compress_only_values()` returns it (empty: no restriction).
+
+**Example: a temperature field (`array_temp` in shrink_bench).** The benchmark's `array_temp`
+([bench_array.h](../examples/shrink_bench/bench_array.h)) is the case `CompressOnly` is made for.
+The field is mostly at the ambient temperature, with bands at 0 (no material), preheated bands and
+a melt zone. Each iteration, a front sweeps part of it at a uniform value that changes from one
+iteration to the next. Plain `zero_any` would register each front value as a new second value,
+held by the chunks the front left uniform, and materialise those chunks again at the next sweep:
+one identifier per iteration, until the type's capacity is reached. With the three known
+constants listed, those chunks stay materialised and register nothing:
+
+```cpp
+using shrink_array::CompressOnly;
+using shrink_array::zero_any::Array;
+
+Array<double> temp(n, CompressOnly{293.15, 773.15, 1673.15}); // ambient, preheat, melt
+
+const auto before = Array<double>::second_value_stats().handed_out;
+// ... the time loop writes temp[i] ...
+long materialised = 0;
+for (long i = 0; i < static_cast<long>(temp.size()); i += temp.chunk_size())
+{
+    materialised += temp.written(i); // false: compressed, to 0 or to a listed value
+}
+const auto registered = Array<double>::second_value_stats().handed_out - before;
+```
+
+`written(i)` tells whether the chunk holding element `i` holds a buffer. `second_value_stats()`
+counts per element type, over every `zero_any::Array<double>` and `pattern::Array<double>` of the
+program: `handed_out` is the number of identifiers handed out so far, `in_use()` those some chunk
+may still hold, `capacity` the limit, and `exhausted` the new values refused for lack of an
+identifier (their chunks stayed materialised). The benchmark prints both at the end of the run
+(`print_temp_report()` in [shrink_bench.cpp](../examples/shrink_bench/shrink_bench.cpp));
+`CHUNK_BENCH_COMPRESS_ONLY=0` builds `array_temp` without the list, on the same data, to compare
+([developer settings](developer_settings.md)).
 
 **`reclaim_second_values()`: a precondition over the whole type.** The other **(S)** operations
 concern one array; this one is static and frees second values for every `zero_any::Array<T>` and

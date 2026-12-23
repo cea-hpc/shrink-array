@@ -63,7 +63,7 @@ il invalide les proxys du tableau.
 | itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
 | compression **(S)** | `compress()` | une passe de compression complète, immédiate : les chunks en file, puis une relecture de tout le tableau pour les chunks constants qu'aucune écriture n'avait mis en file. Dans une région parallèle, `zero::Array` et `zero_any::Array` (chaque thread sur son propre tableau) : pas de relecture, les chunks que ce thread a mis en file. `zero_or_value::Array` : toute l'équipe l'appelle sur le même tableau, se partage la relecture, et laisse les chunks en file à la passe suivante ; aucun autre thread ne doit écrire dans le tableau tant que toute l'équipe n'en est pas revenue. Avec `CHUNK_PHASES=between`, il ne fait rien dans une région. `make_block_compression()` prend les chunks en file sans relecture, et est refusé dans une région. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) prend les chunks en file de tous les tableaux, sans relecture |
 | libérer les secondes valeurs **(S)** | `reclaim_second_values()` (statique) | libère les secondes valeurs qu'aucun chunk d'aucun `zero_any::Array<T>` ou `pattern::Array<T>` n'utilise plus, pour que leurs identifiants soient réutilisés ; renvoie leur nombre (`zero_any::Array` ; `pattern::Array`, dont les motifs inutilisés sont libérés aussi) ; un point séquentiel sur **tous** les tableaux du type, voir plus bas |
-| statistiques | `stats()`, `written_chunk_count()` | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) |
+| statistiques | `stats()`, `written_chunk_count()`, `written(i)` ; `second_value_stats()` (statique, `zero_any`) | pourcentage et nombre de chunks qui détiennent un tampon (avec `CHUNK_LOG=compress=info`, chaque tableau journalise aussi une ligne à sa destruction) ; `written(i)` : si le chunk de l'élément `i` en détient un ; `second_value_stats()` : les identifiants de secondes valeurs du type d'élément, voir l'exemple plus bas |
 | géométrie | `chunk_size()`, `rechunk_to(n)` **(S)** | `rechunk_to()` seulement dans les bibliothèques `_dyn` (sans effet dans les statiques) ; hors de toute région seulement : refusé dans une région, avec un avertissement |
 
 `zero_or_value` seulement : `set_second_value(v)` **(S)**, de préférence avant les écritures, et
@@ -82,6 +82,41 @@ une copie, une affectation par copie, un déplacement, `swap()` et un re-chunk l
 `resize()`, `assign()` et `clear()` la gardent ; `import_array()` et `import_chunk()` appliquent
 celle de la cible (une constante hors liste est importée en éléments). `compress_only_values()`
 la renvoie (vide : pas de restriction).
+
+**Exemple : un champ de température (`array_temp` de shrink_bench).** Le tableau `array_temp` du
+benchmark ([bench_array.h](../examples/shrink_bench/bench_array.h)) est le cas pour lequel
+`CompressOnly` est fait. Le champ est surtout à la température ambiante, avec des bandes à 0 (pas
+de matière), des bandes préchauffées et une zone de fusion. À chaque itération, un front en
+parcourt une partie à une valeur uniforme qui change d'une itération à l'autre. Un `zero_any` tel
+quel enregistrerait chaque valeur du front comme nouvelle seconde valeur, détenue par les chunks
+que le front a laissés uniformes, puis rematérialiserait ces chunks au passage suivant : un
+identifiant par itération, jusqu'à la capacité du type. Avec les trois constantes connues en
+liste, ces chunks restent matérialisés et n'enregistrent rien :
+
+```cpp
+using shrink_array::CompressOnly;
+using shrink_array::zero_any::Array;
+
+Array<double> temp(n, CompressOnly{293.15, 773.15, 1673.15}); // ambiante, préchauffe, fusion
+
+const auto before = Array<double>::second_value_stats().handed_out;
+// ... la boucle en temps écrit temp[i] ...
+long materialised = 0;
+for (long i = 0; i < static_cast<long>(temp.size()); i += temp.chunk_size())
+{
+    materialised += temp.written(i); // false : compressé, à 0 ou à une valeur de la liste
+}
+const auto registered = Array<double>::second_value_stats().handed_out - before;
+```
+
+`written(i)` dit si le chunk de l'élément `i` détient un tampon. `second_value_stats()` compte par
+type d'élément, sur tous les `zero_any::Array<double>` et `pattern::Array<double>` du programme :
+`handed_out` est le nombre d'identifiants distribués jusque-là, `in_use()` ceux qu'un chunk peut
+encore détenir, `capacity` la limite, et `exhausted` les nouvelles valeurs refusées faute
+d'identifiant (leurs chunks sont restés matérialisés). Le benchmark affiche les deux en fin de run
+(`print_temp_report()` dans [shrink_bench.cpp](../examples/shrink_bench/shrink_bench.cpp)) ;
+`CHUNK_BENCH_COMPRESS_ONLY=0` construit `array_temp` sans la liste, sur les mêmes données, pour
+comparer ([réglages développeur](reglages_developpeur_fr.md)).
 
 **`reclaim_second_values()` : une précondition sur tout le type.** Les autres opérations **(S)**
 concernent un tableau ; celle-ci est statique et libère les secondes valeurs de tous les
