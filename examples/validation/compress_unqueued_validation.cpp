@@ -32,6 +32,9 @@
 // chunks that thread queued are compressed there (zero, zero_any), but in a
 // build that never compresses inside a region; all of them by compress() after it.
 //
+// And an array shrunk into the middle of a chunk: what the buffer holds past the
+// new size must not keep that chunk materialised (zero scans the whole chunk).
+//
 // Every variant, every static size and dyn, at 1 and 8 threads. Exit status: 0
 // when every check holds, 1 otherwise.
 // ============================================================================
@@ -135,6 +138,41 @@ int run_unqueued(const char* type)
     return fails;
 }
 
+/// A shrink into the middle of a chunk: what its buffer holds past the new size must
+/// not keep the chunk materialised.
+template <typename T>
+int run_shrunk(const char* type)
+{
+    println(" {}, shrunk into the middle of a chunk:", type);
+    const T   uniform = uniform_value<T>();
+    const int sz      = static_cast<int>(Array<T>(1).chunk_size());
+    const int count   = 3 * sz;
+    const int shrunk  = sz + (sz / 2);
+    Array<T>  arr(count);
+    maybe_set_second_value(arr, uniform);
+    for (int i = 0; i < count; ++i)
+    {
+        arr[i] = static_cast<T>((i % 5) + 1);
+    }
+    run_empty_phase();
+    arr.resize(shrunk);
+    for (int i = 0; i < shrunk; ++i)
+    {
+        arr[i] = uniform;
+    }
+    run_empty_phase();
+    arr.compress();
+    int fails = check("uniform up to the new size, compress(): buffers", arr.written_chunk_count(), 0);
+    arr.resize(count);
+    long bad = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        bad += std::as_const(arr)[i] == (i < shrunk ? uniform : T{}) ? 0 : 1;
+    }
+    fails += check("regrown: wrong elements", bad, 0);
+    return fails;
+}
+
 /// Each thread of a region compresses its own array.
 int run_in_region()
 {
@@ -201,7 +239,8 @@ int run([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
 {
     Runtime::init(true);
     println("=== compress_unqueued_validation [variant = {}] ===", variant_name());
-    int fails = run_unqueued<double>("double") + run_unqueued<int>("int") + run_in_region();
+    int fails = run_unqueued<double>("double") + run_unqueued<int>("int") + run_shrunk<double>("double") +
+                run_shrunk<int>("int") + run_in_region();
     println("compress_unqueued_validation: {}", fails ? "FAILED" : "OK");
     return fails ? 1 : 0;
 }

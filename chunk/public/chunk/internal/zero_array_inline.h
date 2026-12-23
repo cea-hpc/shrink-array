@@ -16,10 +16,11 @@
 
 #pragma once
 
-#include <array>   // std::array (the residual's sample)
-#include <vector>  // std::vector
-#include <cstddef> // std::size_t
-#include <ostream> // std::ostream
+#include <algorithm> // std::fill_n (resize: the tail past the new size)
+#include <array>     // std::array (the residual's sample)
+#include <vector>    // std::vector
+#include <cstddef>   // std::size_t
+#include <ostream>   // std::ostream
 
 #include "chunk/internal/type_state_registry.h"         // ensure_manager, from create
 #include "chunk/zero_array.h"                           // zero::Array, the class these bodies belong to
@@ -460,6 +461,21 @@ void zero::Array<T, IntType>::resize(IntType newsz)
 
     // The regrown range [old_size, newsz) reads T{}, as std::vector's.
     this->reset_regrown_tail(old_size, newsz, old_chunk_count);
+
+    // A shrink into the middle of a chunk: the elements past the new size go back to
+    // zero in its buffer. The pass scans the whole chunk (a reuse list holds zeroed
+    // buffers): left as they were, they would keep the chunk materialised whatever
+    // its live elements hold. A sequential point for this array: its deferred ops are
+    // flushed, its candidates drained, its proxies invalidated.
+    if (newsz < old_size && newsz > 0)
+    {
+        const auto csz  = static_cast<IntType>(this->chunk_size());
+        const auto kept = static_cast<unsigned int>(newsz % csz);
+        if (auto& last = chunk_list_[chunk_count_ - 1]; kept != 0 && last.written())
+        {
+            std::fill_n(last.values_load() + kept, static_cast<unsigned int>(csz) - kept, T{});
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -395,6 +395,9 @@ the tag's checksum to the recipe.
 - `zero_or_value::Array::compress()` called by the team inside a region: a thread already back from the
   call and reading the array could get a value of another array. The buffers of the chunks it compressed
   were released without waiting for the readers, as the other passes do.
+- `zero::Array::resize()` to a smaller size ending inside a chunk: the elements past the new size go
+  back to zero in that chunk's buffer. They kept the chunk materialised when all its elements were zero
+  again (one buffer per array shrunk; the values read were right).
 - `zero_any::Array::reclaim_second_values()` out of memory: `std::bad_alloc` leaves the registry as it
   was. Identifiers were freed twice at the next call, and chunks then read the value of others.
 - A global `zero_any::Array` (or `pattern::Array`) filled after its construction reads its values during
