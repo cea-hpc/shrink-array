@@ -100,6 +100,7 @@
 #include "chunk/internal/chunk_size_policy.h"          // t_active_chunk_size / t_alloc_key, restored per released block
 #include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE, spin_wait_while
 #include "chunk/internal/def_force_inline.h"           // CHUNK_FORCE_INLINE (retry_after, retry, fold)
+#include "chunk/internal/immortal.h"                   // internal::reusable_thread_local (PassScope's batch)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::heavy_barrier / asymmetric_active
 
 
@@ -411,8 +412,8 @@ class PassScope
     /// @brief Per-thread, reused: a pass does not allocate its batch afresh.
     static std::vector<Deferred>& storage() noexcept
     {
-        thread_local std::vector<Deferred> batch;
-        return batch;
+        // Still usable from a static destructor: see internal::reusable_thread_local().
+        return internal::reusable_thread_local<std::vector<Deferred>, PassScope>();
     }
     bool owner_ = false;
 };

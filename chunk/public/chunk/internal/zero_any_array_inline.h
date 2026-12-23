@@ -34,7 +34,7 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
-#include "chunk/internal/phase_hooks.h"                 // compress_all
+#include "chunk/internal/phase_hooks.h"                 // compress_all, replay_deferred_writes
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
 #include "chunk/internal/chunk_size_predictor.h"        // report_size_prediction
@@ -597,6 +597,9 @@ void zero_any::ArrayImpl<Derived>::compress()
     }
     else
     {
+        // The writes still deferred first: a pass over a chunk whose last writes are not in
+        // its buffer yet takes it off the list, and for a motif nothing queues it again.
+        replay_deferred_writes();
         drain_candidates();
     }
     pmp::team(pmp::Options{}, [&](pmp::Team& team) { compress_unqueued(team); });

@@ -189,6 +189,7 @@ using shrink_array::compress_all;
 using shrink_array::finalize_parallel_phase;
 using shrink_array::finalize_parallel_phase_after_flush;
 using shrink_array::finalize_parallel_phase_only_flush;
+using shrink_array::replay_deferred_writes;
 
 // The variant's array: a using-declaration, since chunk_traits.h declares it
 // first, unexported.

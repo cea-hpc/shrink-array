@@ -119,6 +119,19 @@
  *             size() of a partial last chunk is a completion write; reclaim_motifs()
  *             inside a parallel region is refused and counted
  *             (MotifStats::refused_parallel).
+ *          Y  a global array compressed to motifs from a static destructor, after the
+ *             main thread's thread_local destructors: the pass's scratch containers
+ *             are still usable (in a child: the old code wrote into a freed buffer).
+ *             Then, where the forced deferrals are compiled in, every element written
+ *             again down the deferred path: its op and its context come from per-thread
+ *             pools, destroyed too (the old code ended on a signal). Then a bulk copy
+ *             (copy_range_mt: the thread's span buffer) and compress() inside a region
+ *             (the batch of buffers waiting for the readers): two more per-thread
+ *             objects the old code used after their destruction
+ *          Z  (where the forced deferrals are compiled in) compress() outside a region
+ *             while writes are still deferred: it replays them first, and every chunk
+ *             of a known motif is compressed (the old code scanned the buffers without
+ *             them, and left most of the chunks materialised for good)
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -128,10 +141,11 @@
  *          Usage: pattern_validation [chunks]
  */
 
-#include <algorithm> // std::copy (the motif chunks), std::fill (M)
+#include <algorithm> // std::copy (the motif chunks), std::fill (M), std::count (Y)
 #include <atomic>    // std::atomic (X: the region's results)
 #include <cstdint>   // std::uint64_t (the random values)
-#include <cstdio>    // std::fflush, stdout (W's child)
+#include <cstdio>    // std::fflush, stdout (W's child, Y's child)
+#include <print>     // std::println (Y's child, at exit)
 #include <string>    // std::string (W's child)
 #include <utility>   // std::as_const, std::move, std::pair (the motif writes)
 #include <vector>    // std::vector, the reference
@@ -148,6 +162,7 @@
 #include "chunk/internal/const_slot.h"   // ConstSlot::motif (X)
 #include "chunk/phases.h"                // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"    // arg_number (checked, not atoi)
+#include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (Y)
 #include "chunk/print.h"                 // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
@@ -1188,6 +1203,238 @@ static int raw_store_child(const std::string& how)
     return fails == 0 ? 0 : 1;
 }
 
+/// @brief Y: the global array the child fills, and what compresses it at exit.
+static pattern::Array<int, long> late_array; // NOLINT(cert-err58-cpp)
+
+/// @brief Y's value of element @p i at @p round: chunks of one motif, each at its own offset.
+static int late_value(long i, long csz, long round)
+{
+    return static_cast<int>((i % csz) * (i % csz) % 11 + (i / csz) * 100 + round * 1000);
+}
+
+/// @brief Y's bulk copy and passes inside a region, at @p round: copy_range_mt() borrows the
+///        calling thread's span buffer, and compress() inside a region parks the buffers
+///        it releases in the thread's batch until the readers have gone.
+/// @return The elements that do not read back.
+static long late_range_and_region(long elements, long csz, long round)
+{
+    std::vector<int> src(static_cast<std::size_t>(elements));
+    for (long i = 0; i < elements; ++i)
+    {
+        src[static_cast<std::size_t>(i)] = late_value(i, csz, round);
+    }
+    copy_range_mt(late_array, 0, static_cast<std::size_t>(elements), src.begin());
+    long bad = 0;
+    for (long i = 0; i < elements; ++i)
+    {
+        bad += std::as_const(late_array)[i] == src[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    // Twice: motif chunks, then one constant a chunk -- each pass releases every buffer.
+    for (long turn = 0; turn < 2; ++turn)
+    {
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp for schedule(static)
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = src[static_cast<std::size_t>(i)];
+            }
+#pragma omp master
+            late_array.compress();
+#pragma omp barrier
+#pragma omp for schedule(static)
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = static_cast<int>(i / csz + round + turn);
+            }
+#pragma omp master
+            late_array.compress();
+        }
+        end_phase<pattern::Array<int, long>>();
+    }
+    for (long i = 0; i < elements; ++i)
+    {
+        bad += std::as_const(late_array)[i] == static_cast<int>(i / csz + round + 1) ? 0 : 1;
+    }
+    return bad;
+}
+
+/// @brief Built before main() and after late_array: destroyed before it, and after the
+///        main thread's thread_local objects.
+struct LatePass
+{
+    long elements = 0; ///< elements of late_array; 0: not the child
+
+    ~LatePass()
+    {
+        if (elements == 0)
+        {
+            return;
+        }
+        const auto csz = static_cast<long>(late_array.chunk_size());
+        // The pass first, without a forced deferral (a CHUNK_FORCE_DEFER_EVERY build): a
+        // chunk with a deferred write is not compressed, and every chunk is counted below.
+        test_hooks::force_defer_every = 0;
+        // Blocks of the size of the pass's scratch buffer (a chunk's elements), taken now: one
+        // that this thread's thread_local destructors have just freed is handed out again here.
+        constexpr int                 sentinel = 0x5A5A5A5A;
+        std::vector<std::vector<int>> probes(256, std::vector<int>(static_cast<std::size_t>(csz), sentinel));
+        for (long i = 0; i < elements; ++i)
+        {
+            late_array[i] = late_value(i, csz, 1);
+        }
+        late_array.compress(); // the pass: find_motif()'s scratch, the candidate list
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(late_array)[i] == late_value(i, csz, 1) ? 0 : 1;
+        }
+        // A probe written by the pass: the pass wrote through a pointer to freed memory.
+        for (const auto& probe : probes)
+        {
+            bad += std::count(probe.begin(), probe.end(), sentinel) == csz ? 0 : 1;
+        }
+        std::println("late pass wrong: {}, materialised: {}", bad, static_cast<long>(late_array.written_chunk_count()));
+        std::fflush(stdout);
+        if constexpr (test_hooks::force_defer_compiled)
+        {
+            // Every write deferred: an op and a context each, from this thread's pools.
+            const auto before             = test_hooks::forced_deferrals.load();
+            test_hooks::force_defer_every = 1;
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = late_value(i, csz, 2);
+            }
+            test_hooks::force_defer_every = 0;
+            bad                           = test_hooks::forced_deferrals.load() == before ? 1 : 0;
+            for (long i = 0; i < elements; ++i)
+            {
+                bad += std::as_const(late_array)[i] == late_value(i, csz, 2) ? 0 : 1;
+            }
+            std::println("late deferred writes wrong: {}", bad);
+            std::fflush(stdout);
+        }
+        // Blocks of every small size, taken now: the freed span buffer and the freed batch
+        // are handed out again among them.
+        constexpr char                 mark = 0x5A;
+        std::vector<std::vector<char>> blocks;
+        for (std::size_t bytes = 16; bytes <= 8192; bytes += 16)
+        {
+            blocks.insert(blocks.end(), 4, std::vector<char>(bytes, mark));
+        }
+        bad = late_range_and_region(elements, csz, 5);
+        for (const auto& block : blocks)
+        {
+            bad += std::count(block.begin(), block.end(), mark) == static_cast<long>(block.size()) ? 0 : 1;
+        }
+        // The span buffer has a chunk's size: it may be one of the probes taken first.
+        for (const auto& probe : probes)
+        {
+            bad += std::count(probe.begin(), probe.end(), sentinel) == csz ? 0 : 1;
+        }
+        std::println("late range and region wrong: {}", bad);
+        std::fflush(stdout);
+    }
+
+    LatePass()                           = default;
+    LatePass(const LatePass&)            = delete;
+    LatePass& operator=(const LatePass&) = delete;
+    LatePass(LatePass&&)                 = delete;
+    LatePass& operator=(LatePass&&)      = delete;
+};
+static LatePass late_pass; // NOLINT(cert-err58-cpp)
+
+/// @brief Y, in the child: the array compressed to motifs once in main (this thread's scratch
+///        containers now exist), then again by LatePass.
+static int late_pass_child()
+{
+    const auto csz      = static_cast<long>(late_array.chunk_size());
+    const long elements = 40 * csz;
+    late_array.resize(elements);
+    for (long i = 0; i < elements; ++i)
+    {
+        late_array[i] = late_value(i, csz, 0);
+    }
+    late_array.compress();
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        // This thread's op and context pools now exist too: LatePass finds them destroyed.
+        pattern::Array<int> warm(csz);
+        test_hooks::force_defer_every = 1;
+        for (long i = 0; i < csz; ++i)
+        {
+            warm[i] = late_value(i, csz, 3);
+        }
+        test_hooks::force_defer_every = 0;
+        warm.compress();
+    }
+    // This thread's span buffer and batch now exist too.
+    if (late_range_and_region(elements, csz, 4) != 0)
+    {
+        return 1;
+    }
+    late_pass.elements = elements;
+    return 0;
+}
+
+/// @brief Z (see the file comment).
+static void pass_replays_deferred_writes()
+{
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        println("--- pattern::Array<int>  compress() with writes still deferred");
+        pattern::Array<int, long> arr;
+        const auto                csz      = static_cast<long>(arr.chunk_size());
+        const long                elements = 40 * csz;
+        arr.resize(elements);
+        const auto saved = test_hooks::force_defer_every;
+        // The motif registered first, every write on the normal path.
+        test_hooks::force_defer_every = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            arr[i] = late_value(i, csz, 0);
+        }
+        arr.compress();
+        // Then one write in three deferred, from serial code: nothing replays them before the pass.
+        const auto before             = test_hooks::forced_deferrals.load();
+        test_hooks::force_defer_every = 3;
+        for (long i = 0; i < elements; ++i)
+        {
+            arr[i] = late_value(i, csz, 1);
+        }
+        test_hooks::force_defer_every = saved;
+        expect_true("Z  writes were deferred", test_hooks::forced_deferrals.load() != before);
+        arr.compress();
+        expect_eq("Z  chunks left materialised", static_cast<long>(arr.written_chunk_count()), 0);
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(arr)[i] == late_value(i, csz, 1) ? 0 : 1;
+        }
+        expect_eq("Z  wrong values", bad, 0);
+    }
+}
+
+/// @brief Y (see the file comment).
+static void late_pass_survives(const char* self)
+{
+    println("--- pattern::Array<int>  a pass from a static destructor");
+    validation::ProcessOptions opt;
+    opt.no_core                           = true;
+    const validation::ProcessResult child = validation::run_self(self, {"--late-pass"}, opt);
+    expect_true("Y  the child ends normally", child.ok());
+    expect_true("Y  the late pass: values right, every chunk a motif",
+                child.output.contains("late pass wrong: 0, materialised: 0"));
+    if constexpr (test_hooks::force_defer_compiled)
+    {
+        expect_true("Y  the late deferred writes: values right",
+                    child.output.contains("late deferred writes wrong: 0"));
+    }
+    expect_true("Y  the late bulk copy and the late passes in a region: values right",
+                child.output.contains("late range and region wrong: 0"));
+}
+
 /// @brief W (see the file comment).
 static void raw_store_stopped(const char* self)
 {
@@ -1323,6 +1570,10 @@ int run(int argc, char** argv)
 {
     Runtime::init(true);
 
+    if (argc > 1 && std::string(argv[1]) == "--late-pass")
+    {
+        return late_pass_child();
+    }
     if (argc > 2 && std::string(argv[1]) == "--raw-store")
     {
         return raw_store_child(argv[2]);
@@ -1371,6 +1622,8 @@ int run(int argc, char** argv)
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
     motif_region_full<unsigned short>("unsigned short");
     pattern_contracts<int>("int");
+    pass_replays_deferred_writes();
+    late_pass_survives(argv[0]);
     if constexpr (build_config::any_check)
     {
         raw_store_stopped(argv[0]);

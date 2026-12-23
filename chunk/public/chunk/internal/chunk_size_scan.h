@@ -67,6 +67,7 @@
 #include <vector>  // std::vector
 
 #include "chunk/internal/in_t.h"            // InT<T>: the first value's snapshot
+#include "chunk/internal/immortal.h"        // internal::reusable_thread_local (motif_chunk_data's buffers)
 #include "chunk/internal/pmp_chunk.h"       // pmp::Team (the passes run in analyze()'s team)
 #include "chunk/internal/chunk_traits.h"    // has_motif_state_v (pattern::Array)
 #include "chunk/internal/relaxed_element.h" // load_element_relaxed (a motif chunk's offset)
@@ -94,9 +95,10 @@ template <typename Arr>
 {
     using ChunkT = Arr::ChunkType;
     using T      = Arr::value_type;
-    thread_local std::array<std::vector<T>, 2> buffers;
-    std::vector<T>&                            scratch = buffers[static_cast<std::size_t>(which)];
-    const T* const                             vals    = arr.chunk_list_[idx].values_load();
+    // Still usable from a static destructor: see internal::reusable_thread_local().
+    auto&           buffers = internal::reusable_thread_local<std::array<std::vector<T>, 2>, Arr>();
+    std::vector<T>& scratch = buffers[static_cast<std::size_t>(which)];
+    const T* const  vals    = arr.chunk_list_[idx].values_load();
     if (!ChunkT::is_motif_ptr(vals))
     {
         return vals;
