@@ -404,7 +404,7 @@ stay in the queue.
 
 A read (`ChunkBase::element_at`) loads `values`, then reads the element. A compression
 pass launched **inside** a parallel region (by a dangerous rank, or by a `compress()`
-called inside a region) steals and returns buffers while other threads are reading. The
+or a `Runtime::force_compression()` called inside a region) steals and returns buffers while other threads are reading. The
 writer/compressor handshake only waits for writers: a reader between its
 load and its read could read a buffer already returned and reused.
 

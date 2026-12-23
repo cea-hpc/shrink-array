@@ -45,6 +45,16 @@ This library's defects are mostly **rare races**. A change to a concurrent path 
 tested until it has run under ThreadSanitizer, at several thread counts, and many times: use
 `python/multi_launch_stress.py` (see `docs/example_multi_launch_stress.txt`).
 
+**Run ThreadSanitizer on the std backend** (`-DCHUNK_THREADS=std`, `compile_all_gnu.sh`'s
+`cmake-build-std-gnu-relwithdebinfo-thread-sanitizer`): it must report nothing. A TSan build on
+OpenMP with GCC is a known failure, not a defect: libgomp is not instrumented, so TSan does not see
+a team start, a barrier or a team end, and reports every value the main thread writes before a
+region and a worker reads in it, in the `cmake-build-omp-gnu-*-thread-sanitizer` builds (279 of the
+482 tests fail; 136 000 reports on a Turin node before 0.5.0, all with one side before a region or
+on a team that ended, none in the std build of the same sources). Its reports tell nothing: do not
+read them as races. TSan on OpenMP needs an instrumented runtime, LLVM's libomp with Archer
+(`libarcher.so`, shipped with LLVM), which this repository does not set up.
+
 The harnesses run at 1, 4 or 8 threads: on a big machine the library takes paths that such a
 run hardly ever reaches -- a compression `start()` giving up past its yield budget, writes
 deferred past the writer's wait, the per-rank tables beyond 64 ranks. Configure with

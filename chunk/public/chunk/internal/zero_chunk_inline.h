@@ -330,36 +330,6 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     }
 }
 
-// CHUNK_STATS: release counter is "pool" in threaded builds, "free" serially. No caller:
-// compress_to_constant() and compress_and_release() release the block and count it themselves.
-template <typename T>
-void zero::Chunk<T>::block_clear([[maybe_unused]] int thr_rank)
-{
-    if constexpr (chunk_config::stats)
-    {
-        inc_chunk_compress<Chunk<T>>();
-        add_chunk_bytes_freed<Chunk<T>>(chunk_buffer_bytes<Chunk<T>, T>(shrink_array::alloc_chunk_count()));
-        if constexpr (build_config::threaded)
-        {
-            inc_chunk_release_pool<Chunk<T>>();
-        }
-        else
-        {
-            inc_chunk_release_free<Chunk<T>>();
-        }
-    }
-
-    if constexpr (build_config::threaded)
-    {
-        Base::free_block_to_pool(thr_rank, values_);
-    }
-    else
-    {
-        Base::free_values();
-        derived().init_values_const_val();
-    }
-}
-
 template <typename T, typename Derived, bool Enabled>
 void zero::ChunkThreadPolicy<T, Derived, Enabled>::compress_to_constant(int thr_rank)
 {

@@ -791,17 +791,6 @@ class ChunkBase : public CRTPSupport<Derived>,
     T& operator()(int offset) const noexcept;
 
     // ========================================================================
-    // Block initialization
-    // ========================================================================
-
-    /// @brief Initialize the current chunk's memory block
-    void init_block() noexcept
-    {
-        T* const val = values_load();
-        init_block(val);
-    }
-
-    // ========================================================================
     // Chunk allocation with free block cache management
     // ========================================================================
 

@@ -38,6 +38,10 @@
 
 namespace shrink_array
 {
+namespace internal
+{
+class RechunkPhaseTrace;
+} // namespace internal
 
 /**
  * @brief Re-chunking support, present only when the geometry is a runtime value.
@@ -197,6 +201,18 @@ class RechunkSupport<Derived, true> : public RechunkHookDefaults<Derived>
     /// The refill of one re-chunk (array_chunk_rechunk_refill.h): nested, to share
     /// the access the arrays' friendship gives this mixin.
     class Refill;
+
+    /// @brief rechunk_to() of an array with no element: release the storage and reserve again at
+    ///        @p new_size (the capacity is kept); the geometry is put back to @p old_size on exit.
+    void rechunk_empty(unsigned int old_size, unsigned int new_size);
+
+    /// @brief Swap the storage, the sizes and the identity of *this and @p tmp (built at the new
+    ///        size), then let the variant take over its registry record. Does not touch the geometry.
+    void swap_storage_with(Derived& tmp, const InT<T>& state);
+
+    /// @brief The end of a re-chunk: free the old-size blocks tmp parked, sweep the old slabs, log the
+    ///        census, and retire @p old_key last.
+    void retire_old_geometry(unsigned int old_key, unsigned int old_size, internal::RechunkPhaseTrace& trace);
 
     /**
      * @brief Sweep the empty slabs of the geometry this array left: every rank's
