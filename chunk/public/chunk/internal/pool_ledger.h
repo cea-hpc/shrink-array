@@ -34,6 +34,7 @@
 // ============================================================================
 
 #include <array>   // std::array
+#include <atomic>  // std::atomic
 #include <cstddef> // std::size_t
 #include <cstdint> // std::uintptr_t (the aarch64 alignment probe)
 #include <cstdlib> // std::abort
@@ -285,20 +286,40 @@ inline ankerl::unordered_dense::map<const void*, BRec>& block_live()
     return *live;
 }
 
+/// @brief Whether release_chunk_pools() has run: set by it, read by the exit report.
+inline std::atomic<bool>& pools_released() noexcept
+{
+    static std::atomic<bool> released{false};
+    return released;
+}
+
+/// @brief Called by release_chunk_pools() once it has drained the reuse lists.
+inline void note_pools_released() noexcept
+{
+    if constexpr (pool_ledger_enabled)
+    {
+        pools_released().store(true, std::memory_order_relaxed);
+    }
+}
+
 /// @brief End-of-run report: every block still in the ledger, by (state, last site).
 // Enabled only when the ledger is on AND CHUNK_LOG sets ledger to info,
 // so it costs nothing otherwise. It separates the causes a
 // LeakSanitizer report cannot: a block left LIVE was allocated and never parked
 // nor released (its reference was dropped); a block left parked was parked but
-// not freed by the exit drain; a leaked block absent from the table was never
+// not freed by the exit drain (reported only once release_chunk_pools() has run: a
+// program that never calls it, which is allowed, leaves its reuse lists to the exit
+// and every parked block would show here); a leaked block absent from the table was never
 // seen by the ledger's hooks at all.
 inline void report_live_blocks() noexcept
 {
     if constexpr (pool_ledger_enabled)
     {
         const std::scoped_lock lk(mtx());
-        std::size_t            n_live   = 0;
-        std::size_t            n_parked = 0;
+        std::size_t            n_live      = 0;
+        std::size_t            n_parked    = 0;
+        std::size_t            n_undrained = 0;
+        const bool             drained     = pools_released().load(std::memory_order_relaxed);
         // (state, site) -> count ; a plain array of pairs keeps this free of
         // any extra container dependency.
         struct Row
@@ -313,6 +334,11 @@ inline void report_live_blocks() noexcept
         {
             if (rec.state == BState::free)
             {
+                continue;
+            }
+            if (rec.state == BState::parked && !drained)
+            {
+                ++n_undrained;
                 continue;
             }
             if (rec.state == BState::live)
@@ -348,7 +374,13 @@ inline void report_live_blocks() noexcept
                              rows[i].state == static_cast<int>(BState::live) ? "LIVE" : "PARKED", rows[i].count,
                              rows[i].site);
         }
-        if (n_live == 0 && n_parked == 0)
+        if (n_undrained != 0)
+        {
+            CHUNK_LOG_ALWAYS(
+                ledger, "report:   {} blocks still on reuse lists, not counted: release_chunk_pools() was not called",
+                n_undrained);
+        }
+        if (n_live == 0 && n_parked == 0 && n_undrained == 0)
         {
             CHUNK_LOG_ALWAYS(ledger, "report:   (none) -- any LSan leak comes from a path the ledger does not trace");
         }

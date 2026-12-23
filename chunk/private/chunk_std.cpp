@@ -26,6 +26,7 @@
 #include "chunk/internal/live_arrays.h"         // live_array_count: the teardown waits for the last array
 #include "chunk/internal/process_verbs.h"       // compress_now_and_trim_pools, defined here
 #include "chunk/internal/singleton.h"           // Singleton
+#include "chunk/internal/pool_ledger.h"         // pool_ledger::note_pools_released
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_IN_PARALLEL_REGION
 
 namespace shrink_array
@@ -201,9 +202,11 @@ void release_chunk_pools()
     if (internal::live_array_count() > 0)
     {
         ChunkPools::clear_all_reuse_lists(); // the parked buffers only
+        pool_ledger::note_pools_released();
         return;
     }
     ChunkPools::release_chunk_pools();
+    pool_ledger::note_pools_released();
 }
 
 /// @copydoc shrink_array::compress_now_and_trim_pools
