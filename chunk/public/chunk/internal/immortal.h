@@ -132,4 +132,46 @@ class LazyImmortal
     std::mutex        mutex_;
 };
 
+/// @brief A per-thread scratch container that stays usable after its thread's
+///        thread_local destructors have run.
+/// @details The main thread's thread_local objects are destroyed BEFORE the static
+///          objects: a global array compressed from a static destructor would reach a
+///          destroyed container, whose buffer is freed and whose pointers still name it.
+///          Here the thread_local is a pointer, which has no destructor and so outlives
+///          them; a second thread_local frees the container at thread exit and clears the
+///          pointer, so that a later call builds another (not freed: the process is
+///          exiting). Clearing the container in its own destructor would not do: the
+///          compiler may drop a store into an object whose lifetime ends (GCC's
+///          -flifetime-dse).
+/// @tparam T   The container.
+/// @tparam Tag Tells apart two containers of the same type.
+/// @return This thread's container.
+template <typename T, typename Tag>
+[[nodiscard]] T& reusable_thread_local()
+{
+    struct Owner
+    {
+        explicit Owner(T** slot_in) noexcept : slot(slot_in) {}
+        ~Owner()
+        {
+            delete *slot; // NOLINT(cppcoreguidelines-owning-memory)
+            *slot = nullptr;
+        }
+        Owner(const Owner&)            = delete;
+        Owner& operator=(const Owner&) = delete;
+        Owner(Owner&&)                 = delete;
+        Owner& operator=(Owner&&)      = delete;
+
+        T** slot; ///< The thread's pointer.
+    };
+    thread_local T* object = nullptr;
+    if (object == nullptr) [[unlikely]]
+    {
+        object = new T(); // NOLINT(cppcoreguidelines-owning-memory)
+        // Built once per thread: after its destruction the container above is not freed.
+        [[maybe_unused]] thread_local const Owner owner(&object);
+    }
+    return *object;
+}
+
 } // namespace shrink_array::internal

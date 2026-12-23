@@ -356,6 +356,13 @@ the tag's checksum to the recipe.
 - std backend in a ThreadSanitizer build: a dynamic loop could hang when `CHUNK_PMP_SPIN_US=0`. The
   threads waiting for the loop's slot now pause between two reads, so that TSan lets the thread that
   prepares it write. The other builds are unchanged.
+
+- `pattern`: a global array compressed from a static destructor (its own `compress()`, or a pass that
+  its writes start) wrote into a freed buffer: the pass's two per-thread scratch containers were
+  `thread_local` objects, which the main thread destroys before the static objects. They are now
+  reached through a pointer that outlives them (`internal::reusable_thread_local()`).
+  `pattern_validation`, case Y, fails on the previous code.
+
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.

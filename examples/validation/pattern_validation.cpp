@@ -119,6 +119,9 @@
  *             size() of a partial last chunk is a completion write; reclaim_motifs()
  *             inside a parallel region is refused and counted
  *             (MotifStats::refused_parallel).
+ *          Y  a global array compressed to motifs from a static destructor, after the
+ *             main thread's thread_local destructors: the pass's scratch containers
+ *             are still usable (in a child: the old code wrote into a freed buffer)
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -128,10 +131,10 @@
  *          Usage: pattern_validation [chunks]
  */
 
-#include <algorithm> // std::copy (the motif chunks), std::fill (M)
+#include <algorithm> // std::copy (the motif chunks), std::fill (M), std::count (Y)
 #include <atomic>    // std::atomic (X: the region's results)
 #include <cstdint>   // std::uint64_t (the random values)
-#include <cstdio>    // std::fflush, stdout (W's child)
+#include <cstdio>    // std::fflush, stdout (W's child), std::printf (Y's child, at exit)
 #include <string>    // std::string (W's child)
 #include <utility>   // std::as_const, std::move, std::pair (the motif writes)
 #include <vector>    // std::vector, the reference
@@ -1188,6 +1191,92 @@ static int raw_store_child(const std::string& how)
     return fails == 0 ? 0 : 1;
 }
 
+/// @brief Y: the global array the child fills, and what compresses it at exit.
+static pattern::Array<int, long> late_array; // NOLINT(cert-err58-cpp)
+
+/// @brief Y's value of element @p i at @p round: chunks of one motif, each at its own offset.
+static int late_value(long i, long csz, long round)
+{
+    return static_cast<int>((i % csz) * (i % csz) % 11 + (i / csz) * 100 + round * 1000);
+}
+
+/// @brief Built before main() and after late_array: destroyed before it, and after the
+///        main thread's thread_local objects.
+struct LatePass
+{
+    long elements = 0; ///< elements of late_array; 0: not the child
+
+    ~LatePass()
+    {
+        if (elements == 0)
+        {
+            return;
+        }
+        const auto csz = static_cast<long>(late_array.chunk_size());
+        // Blocks of the size of the pass's scratch buffer (a chunk's elements), taken now: one
+        // that this thread's thread_local destructors have just freed is handed out again here.
+        constexpr int                 sentinel = 0x5A5A5A5A;
+        std::vector<std::vector<int>> probes(256, std::vector<int>(static_cast<std::size_t>(csz), sentinel));
+        for (long i = 0; i < elements; ++i)
+        {
+            late_array[i] = late_value(i, csz, 1);
+        }
+        late_array.compress(); // the pass: find_motif()'s scratch, the candidate list
+        long bad = 0;
+        for (long i = 0; i < elements; ++i)
+        {
+            bad += std::as_const(late_array)[i] == late_value(i, csz, 1) ? 0 : 1;
+        }
+        // A probe written by the pass: the pass wrote through a pointer to freed memory.
+        for (const auto& probe : probes)
+        {
+            bad += std::count(probe.begin(), probe.end(), sentinel) == csz ? 0 : 1;
+        }
+        std::printf("late pass wrong: %ld, materialised: %ld\n", bad,
+                    static_cast<long>(late_array.written_chunk_count()));
+        std::fflush(stdout);
+    }
+
+    LatePass()                           = default;
+    LatePass(const LatePass&)            = delete;
+    LatePass& operator=(const LatePass&) = delete;
+    LatePass(LatePass&&)                 = delete;
+    LatePass& operator=(LatePass&&)      = delete;
+};
+static LatePass late_pass; // NOLINT(cert-err58-cpp)
+
+/// @brief Y, in the child: the array compressed to motifs once in main (this thread's scratch
+///        containers now exist), then again by LatePass.
+static int late_pass_child()
+{
+    const auto csz      = static_cast<long>(late_array.chunk_size());
+    const long elements = 40 * csz;
+    late_array.resize(elements);
+    for (long i = 0; i < elements; ++i)
+    {
+        late_array[i] = late_value(i, csz, 0);
+    }
+    late_array.compress();
+    late_pass.elements = elements;
+    return 0;
+}
+
+/// @brief Y (see the file comment).
+static void late_pass_survives(const char* self)
+{
+    println("--- pattern::Array<int>  a pass from a static destructor");
+    validation::ProcessOptions opt;
+    opt.no_core = true;
+    // The forced deferrals off (a CHUNK_FORCE_DEFER_EVERY build): a deferred write takes its
+    // context from a per-thread allocator, itself destroyed with the thread_local objects. A
+    // write is deferred only against another thread, which a static destructor does not have.
+    opt.env                               = {"CHUNK_TEST_FORCE_DEFER_EVERY=0"};
+    const validation::ProcessResult child = validation::run_self(self, {"--late-pass"}, opt);
+    expect_true("Y  the child ends normally", child.ok());
+    expect_true("Y  the late pass: values right, every chunk a motif",
+                child.output.find("late pass wrong: 0, materialised: 0") != std::string::npos);
+}
+
 /// @brief W (see the file comment).
 static void raw_store_stopped(const char* self)
 {
@@ -1323,6 +1412,10 @@ int run(int argc, char** argv)
 {
     Runtime::init(true);
 
+    if (argc > 1 && std::string(argv[1]) == "--late-pass")
+    {
+        return late_pass_child();
+    }
     if (argc > 2 && std::string(argv[1]) == "--raw-store")
     {
         return raw_store_child(argv[2]);
@@ -1371,6 +1464,7 @@ int run(int argc, char** argv)
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
     motif_region_full<unsigned short>("unsigned short");
     pattern_contracts<int>("int");
+    late_pass_survives(argv[0]);
     if constexpr (build_config::any_check)
     {
         raw_store_stopped(argv[0]);
