@@ -1239,7 +1239,11 @@ static long late_range_and_region(long elements, long csz, long round)
             {
                 late_array[i] = src[static_cast<std::size_t>(i)];
             }
-#pragma omp master
+#ifdef __NVCOMPILER // no `masked` in nvc++ 26.3: `master` is the same construct
+    #pragma omp master
+#else
+    #pragma omp masked
+#endif
             late_array.compress();
 #pragma omp barrier
 #pragma omp for schedule(static)
@@ -1247,7 +1251,11 @@ static long late_range_and_region(long elements, long csz, long round)
             {
                 late_array[i] = static_cast<int>(i / csz + round + turn);
             }
-#pragma omp master
+#ifdef __NVCOMPILER // no `masked` in nvc++ 26.3: `master` is the same construct
+    #pragma omp master
+#else
+    #pragma omp masked
+#endif
             late_array.compress();
         }
         end_phase<pattern::Array<int, long>>();
