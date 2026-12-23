@@ -45,6 +45,16 @@ Les défauts de cette bibliothèque sont surtout des **courses rares**. Une modi
 testée tant qu'elle n'a pas tourné sous ThreadSanitizer, à plusieurs nombres de threads, et de nombreuses fois : utiliser
 `python/multi_launch_stress.py` (voir `docs/example_multi_launch_stress.txt`).
 
+**Faire tourner ThreadSanitizer sur le backend std** (`-DCHUNK_THREADS=std`, le
+`cmake-build-std-gnu-relwithdebinfo-thread-sanitizer` de `compile_all_gnu.sh`) : il ne doit rien signaler. Un build TSan
+sur OpenMP avec GCC est un échec connu, pas un défaut : libgomp n'est pas instrumentée, donc TSan ne voit ni le
+démarrage d'une équipe, ni une barrière, ni la fin d'une équipe, et signale chaque valeur que le thread principal écrit
+avant une région et qu'un thread de l'équipe lit dedans, dans les builds `cmake-build-omp-gnu-*-thread-sanitizer` (279
+des 482 tests échouent ; 136 000 rapports sur un nœud Turin avant la 0.5.0, tous avec un côté avant une région ou sur
+une équipe terminée, aucun dans le build std des mêmes sources). Ses rapports ne disent rien : ne pas les lire comme des
+courses. TSan sur OpenMP demande un runtime instrumenté, la libomp de LLVM avec Archer (`libarcher.so`, livré avec
+LLVM), que ce dépôt ne met pas en place.
+
 Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, la bibliothèque
 prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui
 abandonne au-delà de son budget de *yields*, des écritures différées au-delà de l'attente de

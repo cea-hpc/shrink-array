@@ -250,16 +250,16 @@ inline void launch_team_tasks(int count, void (*task)(std::uint64_t), std::uint6
     const auto body = [task, arg] { task(arg); };
     if (oneapi::tbb::task_arena* const named = team_arena().load(std::memory_order_acquire); named != nullptr)
     {
-        enqueue_team_tree([named](auto&& t) { named->enqueue(std::forward<decltype(t)>(t)); }, count, body);
+        enqueue_team_tree([named]<typename F>(F&& t) { named->enqueue(std::forward<F>(t)); }, count, body);
         return;
     }
 #if TBB_INTERFACE_VERSION >= 12060
-    enqueue_team_tree([](auto&& t) { oneapi::tbb::this_task_arena::enqueue(std::forward<decltype(t)>(t)); }, count,
+    enqueue_team_tree([]<typename F>(F&& t) { oneapi::tbb::this_task_arena::enqueue(std::forward<F>(t)); }, count,
                       body);
 #else
     // No this_task_arena::enqueue before oneTBB 2021.6: an arena of TBB's default size.
     static oneapi::tbb::task_arena* const arena = new oneapi::tbb::task_arena(); // NOLINT: immortal, as the pool
-    enqueue_team_tree([](auto&& t) { arena->enqueue(std::forward<decltype(t)>(t)); }, count, body);
+    enqueue_team_tree([]<typename F>(F&& t) { arena->enqueue(std::forward<F>(t)); }, count, body);
 #endif
 }
 } // namespace internal

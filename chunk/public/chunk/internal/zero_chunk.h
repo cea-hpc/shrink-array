@@ -487,14 +487,6 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
     // compress(int thr_rank, unsigned n_elems) lives in ChunkThreadPolicy (needs a rank).
     constexpr static T zero{};
 
-    /**
-     * @brief Release this chunk's buffer and return to the compressed state.
-     * @param thr_rank owning thread's rank; unused serially
-     * @note The release counter differs by mode (pool vs free) -- see the
-     *       definition's comment.
-     */
-    void block_clear(this auto& self, int thr_rank);
-
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };
 

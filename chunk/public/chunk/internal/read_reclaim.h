@@ -22,9 +22,9 @@
  *
  * @par The hazard
  * A pure read (ChunkBase::element_at) loads a chunk's `values` pointer, then dereferences
- * it. A compression pass run inside a region (perform_compression, or compress() from a
- * region) CASes `values` to the constant and releases the old buffer. The write/compress
- * handshake waits for writers only: without this protocol a reader reads a released buffer
+ * it. A compression pass run inside a region (perform_compression, or compress() or
+ * Runtime::force_compression() from a region) CASes `values` to the constant and releases the old buffer. The
+ * write/compress handshake waits for writers only: without this protocol a reader reads a released buffer
  * (use-after-free, or a recycled block holding a value the chunk never held).
  *
  * @par The protocol
