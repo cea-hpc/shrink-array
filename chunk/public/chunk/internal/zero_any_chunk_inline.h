@@ -179,7 +179,8 @@ template <typename T, typename Derived>
 void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType* trigger_proxy)
 {
     // Geometry is pinned PER CHUNK, never once here (see @file): free_values() routes by the
-    // ambient thread_chunk_size().
+    // ambient thread_chunk_size(). The caller's ambient size is restored once the chunks are
+    // done, as zero and zero_or_value do: the last chunk's size may be another array's.
     auto& candidates = Manager::get_zero_any_candidates(thr);
 
     const auto sz = static_cast<int>(candidates.size());
@@ -234,6 +235,8 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
             }
         }
     }
+
+    [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
 
     CandidateTuples      compressible_to_first;
     CandidateValueTuples compressible_to_second;
@@ -326,6 +329,12 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     {
         // The chunks found equal to a registered motif plus an offset.
         Derived::compress_motif_candidates(thr);
+    }
+
+    // Back to the caller's geometry, before the trigger's own chunk is handled below.
+    if constexpr (build_config::chunk_dynamic)
+    {
+        shrink_array::set_thread_chunk_size(saved_sz);
     }
 
     queue_flag::release_candidates(
