@@ -148,7 +148,9 @@ the tag's checksum to the recipe.
   cannot run with forced deferrals (those a `CHUNK_FORCE_DEFER_EVERY` build runs with the hook
   off, and `range_counters_validation`) keep the give-ups only. `pool_accounting_validation`
   and `second_value_reclaim_validation` write whole chunks per thread: at 288 or 640 threads
-  a chunk split between ranks took a buffer twice, or was missed by the pass.
+  a chunk split between ranks took a buffer twice, or was missed by the pass. Its keyed-set
+  case accepts one round of buffers more after rounds of writes from rank 0 (the pass leaves a
+  buffer on the list of the rank whose share holds its chunk): flat over 20 rounds on GH200.
 
 ### Changed
 
