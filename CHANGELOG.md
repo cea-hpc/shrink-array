@@ -370,6 +370,13 @@ the tag's checksum to the recipe.
   `internal::reusable_thread_local()` too; the pools built after the thread's destructors are not
   freed. `pattern_validation`, case Y, writes that way where the test hooks are compiled in, and
   fails on the previous code.
+- Every variant: from a static destructor, `copy_range_mt()` / `transform_range_mt()` /
+  `transform_ranges_mt()` wrote the span's values into a freed buffer, and `compress()` or `resize()`
+  inside a parallel region appended the buffers it releases to a freed list: the thread's span
+  buffer (`range_ops.h`) and the batch of `read_reclaim::PassScope` were `thread_local` objects,
+  destroyed before the static objects. Both, and the two scratch buffers of the chunk-size analysis
+  of a `pattern` array, now go through `internal::reusable_thread_local()`. `pattern_validation`,
+  case Y, fails on the previous code for the first two; the third was not reproduced.
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.

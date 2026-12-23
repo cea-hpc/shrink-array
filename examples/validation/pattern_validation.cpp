@@ -124,7 +124,10 @@
  *             are still usable (in a child: the old code wrote into a freed buffer).
  *             Then, where the forced deferrals are compiled in, every element written
  *             again down the deferred path: its op and its context come from per-thread
- *             pools, destroyed too (the old code ended on a signal)
+ *             pools, destroyed too (the old code ended on a signal). Then a bulk copy
+ *             (copy_range_mt: the thread's span buffer) and compress() inside a region
+ *             (the batch of buffers waiting for the readers): two more per-thread
+ *             objects the old code used after their destruction
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -1204,6 +1207,54 @@ static int late_value(long i, long csz, long round)
     return static_cast<int>((i % csz) * (i % csz) % 11 + (i / csz) * 100 + round * 1000);
 }
 
+/// @brief Y's bulk copy and passes inside a region, at @p round: copy_range_mt() borrows the
+///        calling thread's span buffer, and compress() inside a region parks the buffers
+///        it releases in the thread's batch until the readers have gone.
+/// @return The elements that do not read back.
+static long late_range_and_region(long elements, long csz, long round)
+{
+    std::vector<int> src(static_cast<std::size_t>(elements));
+    for (long i = 0; i < elements; ++i)
+    {
+        src[static_cast<std::size_t>(i)] = late_value(i, csz, round);
+    }
+    copy_range_mt(late_array, 0, static_cast<std::size_t>(elements), src.begin());
+    long bad = 0;
+    for (long i = 0; i < elements; ++i)
+    {
+        bad += std::as_const(late_array)[i] == src[static_cast<std::size_t>(i)] ? 0 : 1;
+    }
+    // Twice: motif chunks, then one constant a chunk -- each pass releases every buffer.
+    for (long turn = 0; turn < 2; ++turn)
+    {
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp for schedule(static)
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = src[static_cast<std::size_t>(i)];
+            }
+#pragma omp master
+            late_array.compress();
+#pragma omp barrier
+#pragma omp for schedule(static)
+            for (long i = 0; i < elements; ++i)
+            {
+                late_array[i] = static_cast<int>(i / csz + round + turn);
+            }
+#pragma omp master
+            late_array.compress();
+        }
+        end_phase<pattern::Array<int, long>>();
+    }
+    for (long i = 0; i < elements; ++i)
+    {
+        bad += std::as_const(late_array)[i] == static_cast<int>(i / csz + round + 1) ? 0 : 1;
+    }
+    return bad;
+}
+
 /// @brief Built before main() and after late_array: destroyed before it, and after the
 ///        main thread's thread_local objects.
 struct LatePass
@@ -1260,6 +1311,26 @@ struct LatePass
             std::printf("late deferred writes wrong: %ld\n", bad);
             std::fflush(stdout);
         }
+        // Blocks of every small size, taken now: the freed span buffer and the freed batch
+        // are handed out again among them.
+        constexpr char                 mark = 0x5A;
+        std::vector<std::vector<char>> blocks;
+        for (std::size_t bytes = 16; bytes <= 8192; bytes += 16)
+        {
+            blocks.insert(blocks.end(), 4, std::vector<char>(bytes, mark));
+        }
+        bad = late_range_and_region(elements, csz, 5);
+        for (const auto& block : blocks)
+        {
+            bad += std::count(block.begin(), block.end(), mark) == static_cast<long>(block.size()) ? 0 : 1;
+        }
+        // The span buffer has a chunk's size: it may be one of the probes taken first.
+        for (const auto& probe : probes)
+        {
+            bad += std::count(probe.begin(), probe.end(), sentinel) == csz ? 0 : 1;
+        }
+        std::printf("late range and region wrong: %ld\n", bad);
+        std::fflush(stdout);
     }
 
     LatePass()                           = default;
@@ -1294,6 +1365,11 @@ static int late_pass_child()
         test_hooks::force_defer_every = 0;
         warm.compress();
     }
+    // This thread's span buffer and batch now exist too.
+    if (late_range_and_region(elements, csz, 4) != 0)
+    {
+        return 1;
+    }
     late_pass.elements = elements;
     return 0;
 }
@@ -1313,6 +1389,8 @@ static void late_pass_survives(const char* self)
         expect_true("Y  the late deferred writes: values right",
                     child.output.find("late deferred writes wrong: 0") != std::string::npos);
     }
+    expect_true("Y  the late bulk copy and the late passes in a region: values right",
+                child.output.find("late range and region wrong: 0") != std::string::npos);
 }
 
 /// @brief W (see the file comment).
