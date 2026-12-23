@@ -139,7 +139,7 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
         }
         try
         {
-            runs_.push_back(Run{begin, end - begin});
+            runs_.push_back(detail::Run{begin, end - begin});
         }
         catch (...)
         {
@@ -169,31 +169,11 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
     reclaim_syscalls().fetch_add(runs_.size() + inline_calls, std::memory_order_relaxed);
     reclaim_bytes().fetch_add(bytes, std::memory_order_relaxed);
 
-    advise_runs();
+    detail::advise_runs(runs_);
 
     items_.clear();
     runs_.clear();
     return slabs;
-}
-
-template <typename Slab>
-void EmptySlabSweep<Slab>::advise_runs() noexcept
-{
-    const auto n_runs = static_cast<long>(runs_.size());
-    // No nested team (the sweep is meant for a quiescent, serial point),
-    // and not for a handful of runs: a team costs more than it saves.
-    if (const int nthr = detail::reclaim_sweep_threads();
-        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
-    {
-        const Run* runs = runs_.data();
-        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
-                          [runs](long i) { ::madvise(detail::addr_ptr(runs[i].begin), runs[i].len, MADV_DONTNEED); });
-        return;
-    }
-    for (long i = 0; i < n_runs; ++i)
-    {
-        ::madvise(detail::addr_ptr(runs_[i].begin), runs_[i].len, MADV_DONTNEED);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -470,13 +450,8 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
     {
         return 0;
     }
-    struct Span
-    {
-        std::uintptr_t begin;
-        std::size_t    len;
-    };
-    std::vector<Span> spans;
-    std::size_t       slabs = 0;
+    std::vector<detail::Run> spans;
+    std::size_t              slabs = 0;
     // keep_bytes: an even share per rank, of the slabs not advised yet.
     std::size_t n_ranks = 0;
     for (const auto& [size, lists] : recycled_)
@@ -525,7 +500,7 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
                 }
                 try
                 {
-                    spans.push_back(Span{.begin = begin, .len = adv});
+                    spans.push_back(detail::Run{.begin = begin, .len = adv});
                 }
                 catch (...)
                 {
@@ -544,43 +519,13 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
             }
         }
     }
-    std::ranges::sort(spans, [](const Span& lhs, const Span& rhs) { return lhs.begin < rhs.begin; });
-    // Coalesced in place: spans[0, runs) become the runs.
-    std::size_t runs  = 0;
-    std::size_t bytes = 0;
-    for (std::size_t first = 0; first < spans.size();)
-    {
-        std::size_t last = first;
-        while (last + 1 < spans.size() && spans[last].begin + spans[last].len == spans[last + 1].begin)
-        {
-            ++last;
-        }
-        const std::uintptr_t begin = spans[first].begin;
-        const std::size_t    len   = spans[last].begin + spans[last].len - begin;
-        spans[runs++]              = Span{.begin = begin, .len = len};
-        bytes += len;
-        first = last + 1;
-    }
-    // Serial, or from a team of CHUNK_RECLAIM_THREADS as the slab sweep
-    // (EmptySlabSweep::advise_runs): still under the lock, which the team
-    // does not need, so no allocate() takes a slab mid-advise.
-    const auto n_runs = static_cast<long>(runs);
-    if (const int nthr = detail::reclaim_sweep_threads();
-        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
-    {
-        const Span* run = spans.data();
-        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
-                          [run](long i) { ::madvise(detail::addr_ptr(run[i].begin), run[i].len, MADV_DONTNEED); });
-    }
-    else
-    {
-        for (std::size_t i = 0; i < runs; ++i)
-        {
-            ::madvise(detail::addr_ptr(spans[i].begin), spans[i].len, MADV_DONTNEED);
-        }
-    }
+    std::ranges::sort(spans, [](const detail::Run& lhs, const detail::Run& rhs) { return lhs.begin < rhs.begin; });
+    const std::size_t bytes = detail::coalesce_runs(spans);
+    // Serial, or from a team of CHUNK_RECLAIM_THREADS as the slab sweep (EmptySlabSweep::flush): still under the
+    // lock, which the team does not need, so no allocate() takes a slab mid-advise.
+    detail::advise_runs(spans);
     reclaim_calls().fetch_add(slabs, std::memory_order_relaxed);
-    reclaim_syscalls().fetch_add(runs, std::memory_order_relaxed);
+    reclaim_syscalls().fetch_add(spans.size(), std::memory_order_relaxed);
     reclaim_bytes().fetch_add(bytes, std::memory_order_relaxed);
     recycled_advised_ += slabs;
     return slabs;

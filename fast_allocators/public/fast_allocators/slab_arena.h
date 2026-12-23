@@ -279,6 +279,57 @@ inline void* addr_ptr(std::uintptr_t addr) noexcept
     return std::bit_cast<void*>(addr);
 }
 
+/// @brief A byte range to advise away: @p len is a page multiple.
+struct Run
+{
+    std::uintptr_t begin; ///< first byte of the run
+    std::size_t    len;   ///< bytes, page multiple
+};
+
+/// @brief Merge, in place, the runs of @p spans (sorted by begin) that touch: [begin, begin + len) next to the next
+///        one's begin. @p spans keeps the merged runs at its front and is resized to them.
+/// @return Their total bytes.
+inline std::size_t coalesce_runs(std::vector<Run>& spans) noexcept
+{
+    std::size_t runs  = 0;
+    std::size_t bytes = 0;
+    for (std::size_t first = 0; first < spans.size();)
+    {
+        std::size_t last = first;
+        while (last + 1 < spans.size() && spans[last].begin + spans[last].len == spans[last + 1].begin)
+        {
+            ++last;
+        }
+        const std::uintptr_t begin = spans[first].begin;
+        const std::size_t    len   = spans[last].begin + spans[last].len - begin;
+        spans[runs++]              = Run{.begin = begin, .len = len};
+        bytes += len;
+        first = last + 1;
+    }
+    spans.resize(runs); // shrinking: no allocation
+    return bytes;
+}
+
+/// @brief madvise(MADV_DONTNEED) every run, serially or from a team of CHUNK_RECLAIM_THREADS threads.
+/// @details No nested team (the sweeps are meant for a quiescent, serial point), and not for a handful of runs: a
+///          team costs more than it saves. Callers hold their own lock; the team does not need it.
+inline void advise_runs(const std::vector<Run>& runs) noexcept
+{
+    const auto n_runs = static_cast<long>(runs.size());
+    if (const int nthr = reclaim_sweep_threads();
+        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
+    {
+        const Run* data = runs.data();
+        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
+                          [data](long i) { ::madvise(addr_ptr(data[i].begin), data[i].len, MADV_DONTNEED); });
+        return;
+    }
+    for (const Run& run : runs)
+    {
+        ::madvise(addr_ptr(run.begin), run.len, MADV_DONTNEED);
+    }
+}
+
 /// @brief The checks before a slab is advised away, without the syscall: how
 ///        many bytes of @p slab may be advised away, or 0 if none. Bumps the
 ///        reclaim_entered() / reclaim_skip_*() counters.
@@ -426,17 +477,8 @@ class EmptySlabSweep
         Slab*          slab;    ///< to set backptr_dropped
         bool           dropped; ///< already advised away, untouched since; set by flush()
     };
-    struct Run
-    {
-        std::uintptr_t begin; ///< first byte of the run
-        std::size_t    len;   ///< bytes, page multiple
-    };
-
-    /// @brief madvise every run of runs_, serially or from a team of the backend.
-    void advise_runs() noexcept;
-
-    std::vector<Item> items_;
-    std::vector<Run>  runs_;
+    std::vector<Item>        items_;
+    std::vector<detail::Run> runs_;
 };
 
 /**
