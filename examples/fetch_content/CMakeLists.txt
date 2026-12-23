@@ -15,7 +15,7 @@
 #
 #     FetchContent_Declare(shrink_array
 #         GIT_REPOSITORY https://github.com/cea-hpc/shrink-array.git
-#         GIT_TAG        v0.4.1)
+#         GIT_TAG        v0.5.0)
 #
 # It also checks what a consumer is owed: its own build type, flags and
 # targets are left alone (a `doc` target of its own, no test of the library

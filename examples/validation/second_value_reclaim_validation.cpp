@@ -116,19 +116,25 @@ static double constant(double base, long chunk_index)
 
 /// @brief Write chunk j of @p arr whole at constant(base, j) -- the chunks for which
 ///        @p only_even is false or j is even -- then the between-region pass.
+///        Each thread writes whole chunks: with more threads than chunks a chunk
+///        split between ranks is written by several at once, and the pass may miss
+///        such a chunk (a candidate marked by one rank while another still writes it).
 static void fill(Arr& arr, long nch, long chunk_sz, double base, bool only_even = false)
 {
-    const auto ni = static_cast<int>(nch * chunk_sz);
+    const auto n_chunks = static_cast<int>(nch);
 #pragma omp parallel
     {
         begin_phase();
 #pragma omp for schedule(static)
-        for (int i = 0; i < ni; ++i)
+        for (int chunk = 0; chunk < n_chunks; ++chunk)
         {
-            const long chunk_index = i / chunk_sz;
+            const long chunk_index = chunk;
             if (!only_even || chunk_index % 2 == 0)
             {
-                arr[i] = constant(base, chunk_index);
+                for (long i = chunk_index * chunk_sz; i < (chunk_index + 1) * chunk_sz; ++i)
+                {
+                    arr[i] = constant(base, chunk_index);
+                }
             }
         }
     }
