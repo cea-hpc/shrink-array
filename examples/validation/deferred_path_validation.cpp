@@ -994,6 +994,75 @@ int run_late_writes([[maybe_unused]] const char* tname, [[maybe_unused]] long co
     }
 }
 
+/// @brief Several threads iterate over one chunk that holds a deferred write, all at once:
+///        one applies it, the others find it applied.
+/// @details In a check build the iterator stops the program when an op is pending on the chunk
+///          it has entered: the count must be back to 0 once the queue is empty.
+template <typename T>
+int run_shared_iteration(const char* what)
+{
+    if constexpr (build_config::use_openmp && test_hooks::force_defer_compiled && test_hooks::read_delay_compiled)
+    {
+        constexpr int n_chunks = 2000;
+        Array<T>      arr(0);
+        const auto    chunk_size = static_cast<int>(arr.chunk_size());
+        arr.resize(n_chunks * chunk_size);
+        const Array<T>& view = arr;
+
+        const unsigned int every      = test_hooks::force_defer_every;
+        const unsigned int delay      = test_hooks::read_delay_every;
+        const unsigned int delay_us   = test_hooks::read_delay_us;
+        test_hooks::force_defer_every = 1U;
+        test_hooks::read_delay_every  = 1U;
+        test_hooks::read_delay_us     = 5U; // the thread that applied the write, its locks released
+        std::atomic<int> written{-1};
+        std::atomic<int> done{0};
+        long             bad = 0;
+#pragma omp parallel reduction(+ : bad)
+        {
+            begin_phase();
+            const int team                 = pmp::team_size();
+            test_hooks::read_delay_enabled = pmp::thread_rank() == 0;
+            for (int chunk = 0; chunk < n_chunks; ++chunk) // no barrier: one may drain the ops
+            {
+                const int first = chunk * chunk_size;
+                if (pmp::thread_rank() == 0)
+                {
+                    while (done.load(std::memory_order_acquire) < chunk * team)
+                    {
+                        std::this_thread::yield();
+                    }
+                    arr[first + 1] = static_cast<T>(1); // deferred
+                    written.store(chunk, std::memory_order_release);
+                }
+                while (written.load(std::memory_order_acquire) < chunk)
+                {
+                    std::this_thread::yield();
+                }
+                auto it = view.begin() + first;
+                for (int i = 0; i < 8; ++i, ++it)
+                {
+                    bad += static_cast<T>(*it) != static_cast<T>(i == 1 ? 1 : 0) ? 1 : 0;
+                }
+                done.fetch_add(1, std::memory_order_acq_rel);
+            }
+            test_hooks::read_delay_enabled = false;
+        }
+        end_phase();
+        test_hooks::force_defer_every = every;
+        test_hooks::read_delay_every  = delay;
+        test_hooks::read_delay_us     = delay_us;
+        println("[{}/{}] a chunk with a deferred write iterated by the whole team: {} bad {}", variant_name(), what,
+                bad, bad == 0 ? "OK" : "FAIL");
+        return bad == 0 ? 0 : 1;
+    }
+    else
+    {
+        static_cast<void>(what);
+        return 0;
+    }
+}
+
 /// @brief A thread's deferred write, then the chunk's constant over it by the same thread,
 ///        while another thread reads another element of the chunk: the read applies the
 ///        deferred write, and the constant must still land.
@@ -1255,6 +1324,9 @@ int run(int argc, char** argv)
     fails += run_late_writes<double>("double", count);
 
     fails += run_pending_owner();
+
+    fails += run_shared_iteration<int>("int");
+    fails += run_shared_iteration<double>("double");
 
     fails += run_constant_over_own_op<int>("int = 0", 0, [](auto& arr, int i) { arr[i] = 0; });
     fails += run_constant_over_own_op<bool>("bool = false", false, [](auto& arr, int i) { arr[i] = false; });

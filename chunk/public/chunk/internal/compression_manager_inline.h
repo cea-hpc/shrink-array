@@ -35,7 +35,7 @@
 #include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/read_reclaim.h"               // ReadSection (start()'s scan of the writers' chunks)
-#include "chunk/internal/test_hooks.h"                 // forced_start_giveup (start())
+#include "chunk/internal/test_hooks.h"                 // forced_start_giveup (start()), maybe_read_delay
 
 namespace shrink_array
 {
@@ -347,9 +347,6 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
 
     bool flushed_any = false;
 
-    // Ops drained for THIS chunk across all ranks, for pending_retire.
-    int64_t total_flushed_chunk = 0;
-
     // self_only: just our rank (stage 1 of wait_for_availability); otherwise every rank (stage 2).
     const int r_begin = self_only ? self_rank : 0;
     const int r_end   = self_only ? self_rank + 1 : max_thr;
@@ -405,7 +402,10 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
         if (flushed_here > 0)
         {
             dec_pending_ops(r, flushed_here);
-            total_flushed_chunk += flushed_here;
+            // Per-chunk counter: AFTER applying, with release (a reader that acquire-observes 0
+            // sees the writes), and under rank r's lock, as in flush_deferred(): another reader
+            // of the chunk that finds the queue empty then finds nothing pending either.
+            chunk->pending_retire(static_cast<int32_t>(flushed_here));
             flushed_any = true;
         }
 
@@ -431,16 +431,9 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::flush_chunk_all_ranks(C
         }
     }
 
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h): the locks are released
     Policy::end_flush();
     log.end();
-
-    // Per-chunk counter: subtract everything drained. Each op is drained exactly once
-    // (per-rank shard exclusion), so no underflow without a lock here. Release pairs with
-    // the reader's acquire load.
-    if (total_flushed_chunk > 0)
-    {
-        chunk->pending_retire(static_cast<int32_t>(total_flushed_chunk));
-    }
 
     return flushed_any;
 }
