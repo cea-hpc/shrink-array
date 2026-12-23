@@ -105,11 +105,7 @@ T* zero::Proxy<T>::perform_core_assignment(T* vals, InT<T> value) const noexcept
         }
     }
 
-    if constexpr (chunk_config::stats)
-    {
-        inc_chunk_write<ChunkType>(value);
-    }
-
+    // The write is counted once, by assign_impl() (CHUNK_STATS): the deferred path does not come here.
     if (const bool need_alloc = this->is_first_value(vals); need_alloc)
     {
         // Counter-mode state across the allocation; empty work otherwise.

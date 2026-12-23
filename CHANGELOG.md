@@ -382,6 +382,8 @@ the tag's checksum to the recipe.
   scanned the buffers without them: a chunk of a known motif was taken off the candidate list and
   stayed materialised until its next rewrite. Seen only with the forced deferrals of the test hooks,
   from serial code; the values were right. `pattern_validation`, case Z, fails on the previous code.
+- `zero`, `CHUNK_STATS` with OpenMP or std threads: an assignment that was not deferred was counted
+  twice in `write` (1000 assignments: 2000 writes; `zero_any` and `zero_or_value` counted 1000).
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.
