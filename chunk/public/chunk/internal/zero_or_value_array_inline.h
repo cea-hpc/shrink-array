@@ -717,8 +717,7 @@ bool zero_or_value::Array<T, IntType>::drain_before_audit()
     bool drained = false;
     if constexpr (chunk_config::not_use_compression_with_ompt)
     {
-        if (!chunk_config::aggressive_compression() && !CHUNK_PMP_IN_PARALLEL_REGION)
-        // run-time switch: chunk/config.h
+        if (!CHUNK_PMP_IN_PARALLEL_REGION) // an explicit call: in aggressive mode too
         {
             if (const auto& type_registry = shrink_array::Singleton<shrink_array::TypeStateRegistry>::get_ref();
                 type_registry.has_candidates())
@@ -733,7 +732,7 @@ bool zero_or_value::Array<T, IntType>::drain_before_audit()
         // OMPT builds: queued candidates fold at the end of the next region, and serial
         // code has none to come. Drain this array's own candidates; drain_candidates()
         // opens no region (LLVM OpenMP runtime bug, noted at compress()).
-        if (!chunk_config::aggressive_compression() && !CHUNK_PMP_IN_PARALLEL_REGION)
+        if (!CHUNK_PMP_IN_PARALLEL_REGION)
         {
             this->drain_candidates();
             drained = true;

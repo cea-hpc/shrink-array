@@ -117,7 +117,8 @@ extern void finalize_parallel_phase();
  * @brief Compress every queued chunk of every array, from **outside** any parallel region,
  *        while no thread writes. Does nothing inside a region.
  *
- * The same as finalize_parallel_phase(), in every build. Without compression inside the
+ * The same as finalize_parallel_phase(), in every build, and its pass in aggressive mode
+ * too (`chunk_config::aggressive_compression()`). Without compression inside the
  * regions (`chunk_config::embedded_compression` false) nor at their end
  * (`chunk_config::compress_at_region_end` false), the only call a program may need,
  * regularly (once per time step for instance); otherwise it only compresses at once what

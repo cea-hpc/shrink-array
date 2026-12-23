@@ -367,6 +367,9 @@ the tag's checksum to the recipe.
   all went to the reuse list of the thread that destroyed it, where the other threads never look:
   they allocated anew at every round. They now go to the thread that will ask for them, at once
   outside a region (OpenMP builds), at the next phase end otherwise. The same for `resize()`.
+- `CHUNK_AGGRESSIVE_COMPRESSION=1`: `compress_all()`, and `zero_or_value::Array::compress()` outside
+  a region, compress the queued chunks as documented. They left them, as the end of a phase does in
+  this mode; the two other variants' `compress()` did not.
 - `ctest` in a `CHUNK_FORCE_DEFER_EVERY=N` build: 40 tests failed with no wrong behaviour of the
   library. The switch defers writes of the sequential code too, which no compression pass does, and
   these tests check what that postpones (a count of buffers, a raw export, a fold by `compress()`).

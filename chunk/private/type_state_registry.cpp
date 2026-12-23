@@ -298,6 +298,25 @@ void finalize_parallel_phase()
 void compress_all()
 {
     finalize_parallel_phase();
+    // The pass a phase end leaves out in aggressive mode: asked for here.
+    if constexpr (chunk_config::is_shrink_enabled)
+    {
+        if (chunk_config::aggressive_compression() && pmp::active_level() == 0)
+        {
+            const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
+            if constexpr (build_config::threaded)
+            {
+                if (type_registry.has_candidates())
+                {
+                    type_registry.run_compress_pass(true);
+                }
+            }
+            else
+            {
+                type_registry.force_compress_all();
+            }
+        }
+    }
 }
 
 bool finalize_barrier_phase()
