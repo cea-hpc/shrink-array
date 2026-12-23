@@ -51,40 +51,32 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
  * @brief The heavy side of the asymmetric handshake: process-wide, not per
  *        proxy type, because membarrier() registration is per process.
  *
- * @details membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) makes every CPU that
- *          is running a thread of this process execute a full memory barrier
- *          (an IPI, or the barrier a context switch implies) and returns only
- *          once all have. Cost: some tens of microseconds at 64 threads, paid
- *          on the rare side only; chunk_config::asymmetric_dekker explains the
- *          trade, Runtime::chunk_stats() counts the calls (gate start / flush /
- *          driver).
+ * @details membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) makes every CPU running
+ *          a thread of this process execute a full memory barrier (an IPI, or a
+ *          context switch) and returns once all have. Cost: some tens of
+ *          microseconds at 64 threads, on the rare side only; see
+ *          chunk_config::asymmetric_dekker. Runtime::chunk_stats() counts the
+ *          calls (gate start / flush / driver).
  *
- *          The expedited command must be registered once, before use;
- *          register_membarrier() does so from the policy's ensure_initialized(),
- *          i.e. from the first array's constructor of each element type --
- *          before any parallel write -- and runs its body once per process,
- *          however many policies reach it at once. A failed registration
- *          (kernel < 4.14, seccomp, not Linux) leaves membarrier_ready false
- *          and every announce below keeps its symmetric shape, so the
- *          protocol is never weaker than the symmetric one, only faster when
- *          it can be.
+ *          register_membarrier() registers the command once per process, from the
+ *          policy's ensure_initialized(), before any parallel write. A failed
+ *          registration (kernel < 4.14, seccomp, not Linux) leaves
+ *          membarrier_ready false and every announce keeps its symmetric shape:
+ *          never weaker than the symmetric protocol.
  */
 
 namespace dekker
 {
-/// @brief True once membarrier() is registered and heavy_barrier() may rely on it.
-/// Written once per process, before the parallel regions, by register_membarrier();
-/// atomic so the readers need no other ordering (a relaxed load is a plain
-/// load on every target). Alone on its line (IsolatedAtomic): read on the
-/// heavy side, never next to a counter.
+/// @brief True once membarrier() is registered: the asymmetric shape is allowed.
+///        Written once per process, before the parallel regions, by
+///        register_membarrier(). Alone on its line (IsolatedAtomic), never next to a
+///        counter.
 inline IsolatedAtomic<bool> membarrier_ready{false};
 
-/// @brief The shape of the CURRENT phase: true = asymmetric (membarrier
-///        registered, and choose_next_phase_protocol() kept it). Read by
-///        every announce; written only where no thread writes -- at the
-///        registration, before the parallel writes, and between two phases --
-///        so a phase never sees it change. Alone on its line (IsolatedAtomic):
-///        every write reads it, so no counter written during a phase may share it.
+/// @brief The shape of the CURRENT phase: true = asymmetric. Read by every
+///        announce; written only where no thread writes (registration, between
+///        two phases), so a phase never sees it change. Alone on its line
+///        (IsolatedAtomic): no counter written during a phase may share it.
 inline IsolatedAtomic<bool> asymmetric_mode{false};
 
 /// @brief Which shape the run may use (CHUNK_DEKKER): `auto` (the default)
@@ -97,8 +89,8 @@ enum class ProtocolChoice : std::uint8_t
 };
 
 /// @brief The run's CHUNK_DEKKER setting, read once: `auto`, `asymmetric` or
-///        `symmetric`; unset, empty or `0` is `auto` (the rule of
-///        docs/environment_variables.md), any other value too, with a warning.
+///        `symmetric`; unset, empty or `0` is `auto`
+///        (docs/environment_variables.md), any other value too, with a warning.
 [[nodiscard]] inline ProtocolChoice protocol_choice() noexcept
 {
     static const ProtocolChoice choice = []
@@ -124,11 +116,9 @@ enum class ProtocolChoice : std::uint8_t
 }
 
 /// @brief This phase's cost of the rare side: heavy_barrier() calls, and the
-///        summed duration of the membarrier() calls issued for them (one
-///        issuer at a time: the time the phase spent in a chain of them).
-///        choose_next_phase_protocol() takes them with exchange(0): a count
-///        added during the choice lands in the next phase, it is not lost.
-///        Written during a phase: each alone on its line (IsolatedAtomic).
+///        summed duration of their membarrier() calls (one issuer at a time).
+///        choose_next_phase_protocol() takes them with exchange(0), so a count
+///        added meanwhile lands in the next phase. Each alone on its line.
 inline IsolatedAtomic<std::uint64_t> phase_heavy_requests{0};
 inline IsolatedAtomic<std::uint64_t> phase_membarrier_ns{0};
 /// @brief Phases run symmetric by choose_next_phase_protocol(), for
@@ -136,30 +126,25 @@ inline IsolatedAtomic<std::uint64_t> phase_membarrier_ns{0};
 inline std::atomic<std::uint64_t> symmetric_phases{0};
 /// @brief Phases ended with the choice made.
 inline std::atomic<std::uint64_t> chosen_phases{0};
-/// @brief Start of the current phase, for its share in membarrier() calls:
-///        the registration, then each phase end. Written single-threaded.
+/// @brief Start of the current phase (the registration, then each phase end).
+///        Written single-threaded.
 inline std::chrono::steady_clock::time_point phase_start{};
 
 /// @brief Bodies of register_membarrier() run: 1 once the first array of the
-///        process is built, whatever the number of policies (element types)
-///        that reach it, and from however many threads at once.
-///        membarrier_init_validation checks it.
+///        process is built, however many policies and threads reach it
+///        (membarrier_init_validation).
 inline std::atomic<unsigned> registrations{0};
 
 /// @brief Register MEMBARRIER_CMD_PRIVATE_EXPEDITED for this process.
-/// @return true if heavy_barrier() will use it.
-/// @details Once per PROCESS, not per caller: every policy (one per element
-///          type) calls it from its own once-only ensure_initialized(), and
-///          the first arrays of two element types may be built on two
-///          threads at once. The body is a function-local static's
-///          initialiser, so it runs once and the other callers wait for it
-///          (and see its stores); a second body would write phase_start
-///          under the first and could rewrite asymmetric_mode under a phase
-///          another thread had already started. A failed registration is
-///          not retried either. The body runs in every threaded build (only
-///          the syscall depends on chunk_config::asymmetric_dekker), so
-///          `registrations` counts it everywhere: membarrier_init_validation
-///          checks the 1.
+/// @return true if it is registered; heavy_barrier() uses it in an asymmetric phase.
+/// @details Once per PROCESS, not per caller: every policy (one per element type)
+///          calls it, possibly from two threads at once. The body is a
+///          function-local static's initialiser, so the other callers wait and
+///          see its stores; a second body would write phase_start under the first
+///          and could rewrite asymmetric_mode under a phase already started. A
+///          failed registration is not retried. The body runs in every threaded
+///          build (only the syscall depends on chunk_config::asymmetric_dekker),
+///          so membarrier_init_validation checks `registrations` == 1 everywhere.
 inline bool register_membarrier() noexcept
 {
     static const bool registered = []() noexcept
@@ -180,9 +165,9 @@ inline bool register_membarrier() noexcept
     return registered;
 }
 
-/// @brief Combining of concurrent heavy barriers: tickets handed out to the
-///        membarrier() calls, in issue order (one issuer at a time). Written
-///        during a phase, as the two below: each alone on its line.
+/// @brief Combining of concurrent heavy barriers: tickets of the membarrier()
+///        calls, in issue order (one issuer at a time). Each of the three
+///        counters is alone on its line.
 inline IsolatedAtomic<std::uint64_t> membarrier_started{0};
 /// @brief The ticket of the last membarrier() that has returned.
 inline IsolatedAtomic<std::uint64_t> membarrier_done{0};
@@ -195,11 +180,10 @@ inline void issue_membarrier() noexcept
 {
 #if defined(__linux__) && defined(SYS_membarrier)
     const auto t0 = std::chrono::steady_clock::now();
-    // The writers announce with a compiler barrier only: this call is the
-    // whole of their ordering. Registered, it does not fail (membarrier(2):
-    // EPERM only unregistered); if it does anyway -- a seccomp filter
-    // installed after the registration -- the handshake no longer holds, and
-    // a pass could free the buffer a writer is in. Stop, every build.
+    // The writers announce with a compiler barrier only: this call is the whole
+    // of their ordering. Registered, it does not fail (membarrier(2)); if it
+    // does anyway (a seccomp filter installed later), a pass could free the
+    // buffer a writer is in. Stop, in every build.
     if (::syscall(SYS_membarrier, membarrier_cmd_private_expedited, 0, 0) != 0) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) failed after its registration "
@@ -212,27 +196,24 @@ inline void issue_membarrier() noexcept
 }
 
 /**
- * @brief The rare side's barrier: a seq_cst fence, and -- asymmetric
- *        protocol, membarrier registered -- a barrier on every other thread
- *        of the process too.
- * @details The fence stays in both shapes: it is what the symmetric proof
- *          needs, and under the asymmetric one it orders this thread's own
- *          announce before the syscall, which membarrier(2) requires of the
- *          caller anyway.
+ * @brief The rare side's barrier: a seq_cst fence, and -- asymmetric protocol,
+ *        membarrier registered -- a barrier on every other thread of the process.
+ * @details The fence stays in both shapes: the symmetric proof needs it, and
+ *          membarrier(2) requires the caller's announce to be ordered before the
+ *          syscall.
  *
  *          COMBINED: the caller needs a membarrier() that STARTS after its
  *          announce, not one of its own. It takes the ticket count after its
- *          fence; any membarrier whose ticket is above it was issued after
- *          that load (the tickets are a seq_cst RMW, the issuer's syscall
- *          follows it), so it orders every running thread after the caller's
- *          announce, and its return -- published by membarrier_done, acquired
- *          here -- orders their earlier stores before the caller's next loads.
- *          That is the guarantee of a call of its own (the sequence counters
- *          of expedited RCU, the same argument). One thread issues at a time;
- *          the others wait for a ticket that covers them, or issue it.
- *          Without it, at 256 threads on GH200 the kernel serialised the
- *          concurrent calls of the bulk-init passes: ~35 000 calls at 17 ms
- *          each, 1 000 s of system time, 2 s more in init (December 2026).
+ *          fence; a membarrier with a ticket above it was issued after that load
+ *          (seq_cst RMW, then the syscall), so it orders every running thread
+ *          after the caller's announce, and its return -- published by
+ *          membarrier_done, acquired here -- orders their earlier stores before
+ *          the caller's next loads (the argument of expedited RCU's sequence
+ *          counters). One thread issues at a time; the others wait for a ticket
+ *          that covers them, or issue it. Without combining, at 256 threads on
+ *          GH200 the kernel serialised the concurrent calls of the bulk-init
+ *          passes: ~35 000 calls at 17 ms each, 1 000 s of system time, 2 s more
+ *          in init.
  */
 inline void heavy_barrier() noexcept
 {
@@ -240,8 +221,8 @@ inline void heavy_barrier() noexcept
     if constexpr (chunk_config::asymmetric_dekker)
     {
 #if defined(__linux__) && defined(SYS_membarrier)
-        // Counted in both shapes: a symmetric phase still tells
-        // choose_next_phase_protocol() what the asymmetric one would cost.
+        // Counted in both shapes: a symmetric phase still informs
+        // choose_next_phase_protocol().
         phase_heavy_requests.fetch_add(1, std::memory_order_relaxed);
         if (asymmetric_mode.load(std::memory_order_relaxed)) [[likely]]
         {
@@ -317,30 +298,26 @@ struct ChoiceGuard
 /**
  * @brief Between two phases: the shape of the next one, from the cost of the
  *        rare side in the phase just ended.
- * @details The asymmetric shape trades a fence on every write for a
- *          membarrier() on the rare side. That pays while the rare side stays
- *          rare; a phase that compresses densely -- the bulk fills, whose
- *          per-rank candidate lists are short at high thread counts -- issues
- *          them back to back, and each costs more with every CPU it
- *          interrupts (265 us at 256 threads on GH200, combined). When the
- *          chain of membarrier() calls took more than switch_to_symmetric of
- *          the phase, the next phase runs symmetric; once a symmetric phase's
- *          calls, at the cost last measured, would take less than
- *          back_to_asymmetric, the next runs asymmetric again.
+ * @details The asymmetric shape trades a fence on every write for a membarrier()
+ *          on the rare side. That pays while the rare side stays rare; a phase
+ *          that compresses densely (bulk fills, short per-rank candidate lists
+ *          at high thread counts) issues them back to back, each costing more
+ *          with every CPU interrupted (265 us at 256 threads on GH200,
+ *          combined). When the membarrier() calls took more than
+ *          switch_to_symmetric of the phase, the next phase runs symmetric; once
+ *          a symmetric phase's calls, at the cost last measured, would take less
+ *          than back_to_asymmetric, the next runs asymmetric again.
  *
- *          SAFE ONLY WHERE NO THREAD WRITES OR READS through the handshake:
- *          both sides of a phase must use one shape. The phase ends of the
- *          OpenMP contract are such points: the application's team has
- *          joined and the end-of-phase passes have not started; the forks of
- *          their regions, and of the next phase's, publish the new value.
- *          Those passes run in the new shape and count towards the next
- *          phase. Elsewhere the shape stays what it was. Single-threaded: the
- *          state below is the caller's alone. That contract carries the
- *          protocol, not only the statistics: a choice made while a phase
- *          runs could change asymmetric_mode under its writers, and
- *          phase_start and ns_per_request are plain variables. The counters
- *          are taken with exchange(0) and lose nothing either way. Check
- *          builds stop on two callers at once (ChoiceGuard); the callers
+ *          SAFE ONLY WHERE NO THREAD WRITES OR READS through the handshake: both
+ *          sides of a phase must use one shape. The phase ends of the OpenMP
+ *          contract are such points: the application's team has joined, the
+ *          end-of-phase passes have not started, and the forks of their regions
+ *          and of the next phase's publish the new value. Those passes run in the
+ *          new shape and count towards the next phase. Single-threaded: a choice
+ *          made while a phase runs could change asymmetric_mode under its
+ *          writers, and phase_start and ns_per_request are plain variables. The
+ *          counters are taken with exchange(0) and lose nothing either way.
+ *          Check builds stop on two callers at once (ChoiceGuard); the callers
  *          (type_state_registry.cpp) run it with no team active.
  */
 inline void choose_next_phase_protocol() noexcept
@@ -454,59 +431,56 @@ inline void choose_next_phase_protocol() noexcept
 } // namespace dekker
 
 /**
- * @brief Dekker handshake between element writers and compression/flush passes.
+ * @brief Dekker handshakes between element writers, compression passes and flushes.
  *
- * @details A compression pass, or a cross-rank flush, must not run while another
- *          thread is inside a write critical section: it would move or free the
- *          buffer that writer is about to touch. There is no lock on the write
- *          path -- it is the hot path -- so the two sides synchronise with a
- *          Dekker-style handshake instead:
+ * @details A compression pass must not steal a chunk while another thread is inside a
+ *          write critical section on it: it would free the buffer that writer is about
+ *          to touch; nor while a flush replays writes. The write path is hot and has no
+ *          lock; the sides use Dekker-style handshakes:
  *
- *          - the writer announces itself (announce_write()) and then checks
- *            whether any flush is in progress;
- *          - the flusher announces itself (announce_flush()) and then checks
- *            whether any writer is active (any_thread_writing()).
+ *          - the writer announces itself (announce_write()), then checks the chunk's
+ *            steal mark (CompressionManager::must_defer_write());
+ *          - the compressor marks its chunks and counts itself in, issues
+ *            dekker::heavy_barrier(), then waits until no writer is on a marked chunk
+ *            (any_thread_writing_on_marked());
+ *          - the flusher announces itself (announce_flush()), then waits out the
+ *            compressors that may steal; the compressor, once it may, looks for
+ *            flushers (any_thread_flushing()) and backs off.
  *
- *          A Dekker needs a full barrier between each side's announce and its
- *          look at the other side: a plain store plus an acquire load lets both
- *          sides miss each other and proceed together, even on x86. Where that
- *          barrier sits is the protocol's shape (chunk_config::asymmetric_dekker):
- *          symmetric, a seq_cst fence on both sides; asymmetric, nothing but a
+ *          Each side needs a full barrier between its announce and its look at
+ *          the other: a plain store plus an acquire load lets both proceed, even
+ *          on x86. Symmetric shape: a seq_cst fence on both sides; asymmetric: a
  *          compiler barrier on the writer side and a membarrier() on the rare
- *          side, which runs the barrier on every CPU of the process.
- *          announce_write() and announce_flush() exist precisely so that no call
- *          site can announce without its ordering -- see announce_write() for
- *          both proofs, and docs/synchronisation_dekker_fr.md.
+ *          side (chunk_config::asymmetric_dekker). announce_write() and
+ *          announce_flush() exist so that no call site can announce without its
+ *          ordering; see announce_write() for both proofs, and
+ *          docs/synchronisation_dekker_fr.md.
  *
- *          This class owns ONLY the write/flush handshake state. The
+ *          This class owns only the writers' flags and the count of flushes. The
  *          compressors' own counts (hard_inflight_, stealing_inflight_) live in
  *          CompressionManager.
  *
- *          The whole policy exists only in threaded builds (build_config::threaded:
- *          every backend but serial); the serial build gets the empty
- *          specialisation below, since a single thread cannot race with itself.
+ *          It exists only in threaded builds (build_config::threaded); the serial
+ *          build gets the empty specialisation below.
  *
- * @tparam ProxyT    proxy type the policy is instantiated for -- it keys the static
- *                 state, giving one independent handshake per (variant, T)
+ * @tparam ProxyT    proxy type: it keys the static state, one independent
+ *                 handshake per (variant, T)
  * @tparam Enabled build_config::threaded; never pass it explicitly
  */
 template <typename ProxyT, bool Enabled = build_config::threaded>
 class WriteCompressSyncPolicy
 {
   public:
-    /// @brief One writer flag, padded to its own cache line: the chunk the
+    /// @brief One writer flag per thread, on its own cache line: the chunk the
     ///        rank is writing, or nullptr.
-    /// @details Per-thread, not a shared counter: a counter written on every
-    ///          write is a cache-line storm. The write side pays only for its
-    ///          own line; the scan cost goes to the rare reader,
-    ///          any_thread_writing().
+    /// @details Per thread, not a shared counter, which every write would turn
+    ///          into a cache-line storm; the scan cost goes to the rare reader,
+    ///          any_thread_writing_on_marked().
     ///
-    ///          A pointer rather than a bool (same store, same line): the
-    ///          compressor's writer window becomes "no writer on a chunk I
-    ///          MARKED" (any_thread_writing_on_marked) instead of "no writer
-    ///          anywhere", which at high thread counts makes the compressor wait
-    ///          very often. "Non-null" keeps the flag's other meaning, an enqueue
-    ///          in progress on this rank, for the flushers (is_thread_writing).
+    ///          A pointer rather than a bool: the compressor's writer window
+    ///          waits for "no writer on a marked chunk", not "no writer anywhere",
+    ///          which at high thread counts waits very often. enqueue_tag() marks an
+    ///          enqueue in progress on this rank.
     struct alignas(128) WritingFlag
     {
         std::atomic<const void*> v{nullptr}; ///< The chunk being written, or nullptr.
@@ -537,15 +511,13 @@ class WriteCompressSyncPolicy
      * @brief Writer-side Dekker announce: raise the flag, then order it before
      *        the caller's look at the other side.
      *
-     * @details Packaged as one verb so that no call site can announce without
-     *          the ordering. Two shapes, chosen by chunk_config::asymmetric_dekker
-     *          and dekker::asymmetric_active():
+     * @details Two shapes, chosen by chunk_config::asymmetric_dekker and
+     *          dekker::asymmetric_active():
      *
      *          ASYMMETRIC (the fast one): a RELAXED store of our flag and a
-     *          compiler barrier (atomic_signal_fence). No CPU fence at all: on
-     *          AArch64 this is `str` followed by the caller's plain `ldr`s. The
-     *          CPU may make the store visible after the load -- that is exactly
-     *          what a Dekker forbids, and here the OTHER side repairs it. The
+     *          compiler barrier (atomic_signal_fence), no CPU fence. The CPU may
+     *          make the store visible after the caller's load -- exactly
+     *          what a Dekker forbids, and here the other side repairs it. The
      *          compressor / flusher announces itself with a seq_cst RMW, then
      *          calls dekker::heavy_barrier(): membarrier() runs a full barrier
      *          on every CPU executing one of our threads, at some instant of
@@ -585,15 +557,14 @@ class WriteCompressSyncPolicy
     [[gnu::always_inline]] static void announce_write(int thr, const void* chunk) noexcept;
 
     /**
-     * @brief What a deferred enqueue publishes in its writer flag: non-null, so
-     *        the flushers see the enqueue (is_thread_writing), but no chunk, so
-     *        the compressor's window (any_thread_writing_on_marked) does not
-     *        wait for it.
+     * @brief What a deferred enqueue publishes in its writer flag: non-null
+     *        (is_thread_writing), but no chunk, so the compressor's window
+     *        (any_thread_writing_on_marked) does not wait.
      * @details An enqueue runs because the chunk is marked: with the chunk's
-     *          address in the flag, a pass parked in start() waited for the very
-     *          writers its mark had sent to the slow path, on its yield budget.
-     *          The enqueue touches no buffer of the chunk (only the deferred
-     *          maps and the pending counter, which the passes do not touch):
+     *          address in the flag, a pass parked in start() would wait, on its yield
+     *          budget, for the writers its own mark sent to the slow path.
+     *          The enqueue touches no buffer of the chunk (only the deferred maps
+     *          and the pending counter, untouched by the passes):
      *          formal/writer_compressor.c lowers the flag before the capture.
      */
     [[nodiscard]] static const void* enqueue_tag() noexcept
@@ -622,11 +593,11 @@ class WriteCompressSyncPolicy
      * @param max_thr number of ranks to scan
      * @return true as soon as one rank's flag points to a chunk whose
      *         steal_mark_ is set
-     * @note The compressor's writer window with the per-chunk marks
-     *       (CompressionManager::start()): the writers of unmarked chunks are
-     *       not in its way and are not waited for -- nor steered away. The
-     *       pointer read here is a live chunk: a rank clears its flag before
-     *       its write returns, and chunks die outside parallel regions only.
+     * @note The compressor's writer window (CompressionManager::start()): writers of
+     *       unmarked chunks are neither waited for nor steered away. The pointer read is
+     *       a live chunk: a rank clears its flag before its write returns, and an array
+     *       torn down inside a region waits for the caller's read section before it frees
+     *       its chunks (ArrayChunkCore::await_chunk_readers()).
      */
     template <typename ChunkT>
     static bool any_thread_writing_on_marked(int max_thr) noexcept;
@@ -635,8 +606,8 @@ class WriteCompressSyncPolicy
      * @brief Is rank @p thr currently inside its write critical section?
      * @param thr rank to test
      * @return true while that rank is writing
-     * @note Used by flush_chunk_all_ranks() to wait for one specific rank's map
-     *       to go quiescent before scanning it cross-thread.
+     * @note For the write engine's any_check assertions, on the caller's own flag.
+     *       A flusher takes the rank's lock instead (CompressionManager::enqueue_lock()).
      */
     static bool is_thread_writing(int thr) noexcept
     {
@@ -644,12 +615,12 @@ class WriteCompressSyncPolicy
     }
 
     /**
-     * @brief seq_cst flavour of is_thread_writing(), for self-diagnostics only.
+     * @brief seq_cst flavour of is_thread_writing(), for the any_check Dekker
+     *        assertions.
      * @param thr rank to test -- in practice the caller's own
      * @return true while that rank is writing
-     * @note Exists for the any_check Dekker assertions: a thread verifying its
-     *       OWN flag must participate in the same total order S as the announce
-     *       it just performed, which the acquire-load form does not guarantee.
+     * @note A thread verifying its OWN flag must be in the same total order S as
+     *       the announce it just performed, which an acquire load does not give.
      */
     static bool is_thread_writing_seq(int thr) noexcept
     {
@@ -664,8 +635,7 @@ class WriteCompressSyncPolicy
      * @param chunk the chunk
      * @return true while that rank's flag is @p chunk's address
      * @note For a thread reading its OWN flag (wait_before_materialise()): a
-     *       relaxed load returns what this thread stored, in program order;
-     *       no other thread writes a rank's flag.
+     *       relaxed load suffices, no other thread writes a rank's flag.
      */
     template <typename ChunkT>
     static bool is_thread_writing_on(int thr, const ChunkT* chunk) noexcept
@@ -676,10 +646,9 @@ class WriteCompressSyncPolicy
     /**
      * @brief Flusher-side Dekker announce: enter the section, then the heavy
      *        barrier.
-     * @details The rare side: seq_cst increment, then dekker::heavy_barrier()
-     *          -- a seq_cst fence, plus membarrier() under the asymmetric
-     *          protocol -- before scanning the writer flags. See
-     *          announce_write() for both arguments; this is their other half.
+     * @details The rare side: seq_cst increment, then dekker::heavy_barrier(),
+     *          before the wait for the compressors that may steal. See
+     *          announce_write() for the argument.
      */
     static void announce_flush() noexcept
     {
@@ -689,9 +658,8 @@ class WriteCompressSyncPolicy
 
     /**
      * @brief Leave a flush critical section.
-     * @details Release ordering publishes "this flush is done". An atomic RMW
-     *          rather than a store, so concurrent begin/end from different
-     *          threads can never lose an update.
+     * @details Release publishes "this flush is done". An RMW, not a store, so
+     *          concurrent begin/end cannot lose an update.
      */
     static void end_flush() noexcept
     {
@@ -702,9 +670,8 @@ class WriteCompressSyncPolicy
      * @brief Is ANY thread currently inside a flush critical section?
      * @param max_thr unused -- kept for symmetry with any_thread_writing()
      * @return true while at least one flush is in progress
-     * @note O(1) counter load. seq_cst so it joins the Dekker total order with
-     *       begin_flush()'s increment; the writer has already done its own
-     *       seq_cst store and fence before reaching here.
+     * @note O(1) counter load. seq_cst to join the Dekker total order with
+     *       begin_flush()'s increment.
      */
     static bool any_thread_flushing([[maybe_unused]] int max_thr) noexcept
     {
@@ -715,8 +682,8 @@ class WriteCompressSyncPolicy
      * @brief Is ANY rank currently inside a write critical section?
      * @param max_thr number of ranks to scan
      * @return true as soon as one raised flag is found
-     * @note O(max_thr). Acceptable because only the rare flush/compress side
-     *       calls it; the hot write path never does.
+     * @note O(max_thr). The window of a compressor without the per-chunk marks, which
+     *       every threaded build has (chunk_config::use_chunk_steal_mark).
      */
     static bool any_thread_writing(int max_thr) noexcept;
 
@@ -743,18 +710,15 @@ class WriteCompressSyncPolicy
 
     /**
      * @brief Enter a flush critical section.
-     * @details While any flush is in progress, compressors calling start() back
-     *          off and return false, giving the flush exclusive write access.
-     *          The increment is seq_cst: it is the flush side's place in the
-     *          Dekker total order that start() depends on.
+     * @details While any flush is in progress, start() returns false: no compressor
+     *          steals under the replay. The increment is seq_cst: the flush side's
+     *          place in the Dekker total order start() depends on.
      * @post Must be paired with end_flush().
-     * @warning Like begin_write(), this is not an announce: use announce_flush()
-     *          when the caller then inspects the writer flags.
+     * @warning Like begin_write(), this is not an announce: use announce_flush().
      */
     static void begin_flush() noexcept
     {
-        // seq_cst: Dekker handshake with the deferred-enqueue path
-        // (to_be_queued_for_deferred_processing) and start().
+        // seq_cst: Dekker handshake with CompressionManager::start().
         num_thread_flushing.fetch_add(1, std::memory_order_seq_cst);
     }
 
@@ -764,15 +728,11 @@ class WriteCompressSyncPolicy
 
     /// @brief Number of threads currently inside a flush critical section
     ///        (begin_flush()/end_flush()).
-    /// @details A counter, not a per-thread flag array: the only query is "is
-    ///          ANY thread flushing?". The asymmetry with per_thread_writing is
-    ///          deliberate: this is written only on the RARE flush path, and it
-    ///          makes the HOT reader any_thread_flushing() (every deferred
-    ///          enqueue, start()) one O(1) load instead of an O(max_thr) scan,
-    ///          which was a significant share of the enqueue cost at high
-    ///          thread counts. IsolatedAtomic, not alignas(128) on the
-    ///          variable: that aligned its start only, and the llvm build put
-    ///          dekker::asymmetric_mode, read by every write, on its line.
+    /// @details A counter, not a per-thread flag array: the only query is "is ANY
+    ///          thread flushing?", asked by every pass (start(), block_pass_precheck.h):
+    ///          one load instead of an O(max_thr) scan. IsolatedAtomic, not alignas(128)
+    ///          on the variable: that aligns its start only, and the compiler may put
+    ///          dekker::asymmetric_mode, read by every write, on its line (isolated.h).
     static inline IsolatedAtomic<int> num_thread_flushing{0};
 };
 

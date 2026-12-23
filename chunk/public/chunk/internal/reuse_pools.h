@@ -35,10 +35,11 @@
 #include <unordered_map> // std::unordered_map
 #include <vector>        // std::vector
 
-#include "chunk/internal/zero_chunk_def.h"     // ChunkDef::min_parked_buffers
-#include "chunk/internal/zero_any_chunk_def.h" // zero_any::ChunkDef: the reuse budget constants
-#include "chunk/internal/pmp_chunk.h"          // pmp::Team (drain_reuse_list_for_size_team)
-#include "chunk/internal/immortal.h"           // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/zero_chunk_def.h"        // ChunkDef::min_parked_buffers
+#include "chunk/internal/zero_any_chunk_def.h"    // zero_any::ChunkDef: the reuse budget constants
+#include "chunk/internal/pmp_chunk.h"             // pmp::Team (drain_reuse_list_for_size_team)
+#include "chunk/internal/parallel_storage_init.h" // MappedAllocator
+#include "chunk/internal/immortal.h"              // Immortal / LazyImmortal: statics safe for global arrays
 
 namespace shrink_array
 {
@@ -58,19 +59,12 @@ struct TeardownRepeat
  * @brief The buffer reuse pools of one (variant, element type), shared by
  *        all its arrays: a base of TypeState, static state only.
  *
- * @details Chunk buffers released by a compression or a teardown are parked
- *          here for the next materialisation instead of going back to the
- *          allocator, per rank. In dynamic builds they are keyed BY GEOMETRY
- *          (reuse_lists_by_size_), because a buffer physically sized
- *          for one geometry must never be popped at another -- see
- *          get_reuse_list_for_size(); the arrays with their own slab
- *          affinity have their own lists (reuse_lists_keyed_). The
- *          pools also hold the reuse budgets, the drains of a re-chunk, the
- *          trims, and the hand-off buffers of the teardown
- *          (TypeStateParallelImpl::clear_reuse_list_*).
- *
- *          The members reached through TypeState only -- by its bodies
- *          and its policies, which it befriends -- are protected.
+ * @details Chunk buffers released by a compression or a teardown are parked here,
+ *          per rank, for the next materialisation. In dynamic builds they are
+ *          keyed BY GEOMETRY (a buffer sized for one geometry must never be popped
+ *          at another, see get_reuse_list_for_size()); arrays with their own slab
+ *          affinity have their own lists (reuse_lists_keyed_). Members reached
+ *          through TypeState only are protected.
  *
  * @tparam ChunkT chunk variant template (zero, zero_or_value or zero_any)
  * @tparam T      stored element type
@@ -78,10 +72,15 @@ struct TeardownRepeat
 template <template <typename> class ChunkT, typename T>
 class ReusePools
 {
+  public:
+    /// @brief One rank's parked buffers of one geometry. Large ones are mapped: a list that has
+    ///        held a whole array's buffers gives its room back (rehome_parked()).
+    using ReuseList = std::vector<T*, MappedAllocator<T*>>;
+
   protected:
     struct alignas(128) PerThreadFreeList
     {
-        std::vector<T*> list;
+        ReuseList list;
     };
 
     /// @brief Per-key reuse budget (sequential: at array creation / rechunk),
@@ -107,12 +106,8 @@ class ReusePools
     /// @brief Divisor of the proportional reuse budget: a rank parks up to
     ///        chunks / (this * threads) buffers
     ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
-    /// @details The chunks counted are all the chunks created, compressed
-    ///          ones included: at 99 % compression this parks about twice the
-    ///          buffers actually materialised. Halved or doubled, and with the
-    ///          floors removed or set to 4 MiB per rank, it changed neither time
-    ///          nor memory (Milan, three variants at dyn, 64 threads, October
-    ///          2026): the former CHUNK_REUSE_SHARE_DIV and CHUNK_REUSE_FLOOR_KB.
+    /// @details The chunks counted include compressed ones. Halved or doubled it
+    ///          changed neither time nor memory.
     [[nodiscard]] static constexpr long reuse_share_div() noexcept
     {
         return static_cast<long>(zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse);
@@ -157,26 +152,21 @@ class ReusePools
     /**
      * @brief Bytes parked in this type's reuse pools, every rank, geometry and
      *        key included (printed with CHUNK_STATS).
-     *
-     * @details Live memory no other CHUNK_STATS counter reports (`list bytes`
-     *          counts reuse EVENTS). Old-geometry buffers left here are the usual
-     *          gap between a re-chunked array and one born at the new geometry.
+     * @details Live memory no other CHUNK_STATS counter reports. Old-geometry buffers
+     *          left here are the usual gap between a re-chunked array and a new one.
      */
     [[nodiscard]] static std::size_t reuse_pool_bytes() noexcept;
 
     /**
      * @brief Return the reuse pools' excess to the allocator, keeping a margin.
      *
-     * @details The pools never shrink on their own: a list stays at its
-     *          high-water mark, which can be most of the process footprint.
-     *          @p keep_per_thread is a cap per thread AND per geometry, not a
-     *          target: a shorter list is left alone, nothing is pre-allocated.
+     * @details The pools never shrink on their own. @p keep_per_thread is a cap per
+     *          thread AND per geometry: nothing is pre-allocated.
      *
      *          Fast allocator: the parked buffers go back to their slabs
-     *          (release_parked_buffers()), then every slab left empty is given
-     *          back to the system (sweep_empty_slabs()) -- the fast allocator's
-     *          malloc_trim. Outside a parallel region only (a no-op inside):
-     *          the slab chains are touched with no lock.
+     *          (release_parked_buffers()), then empty slabs are given back to the
+     *          system (sweep_empty_slabs()). A no-op inside a parallel region: the
+     *          slab chains are touched with no lock.
      *
      * @param keep_per_thread buffers to keep in each (geometry, rank) list
      * @return bytes returned to the allocator
@@ -200,11 +190,9 @@ class ReusePools
     /**
      * @brief Fast allocator: give each rank's parked buffers past the first
      *        @p keep_per_thread back to the slab they came from.
-     * @details Each buffer goes to the allocator instance its slab names
-     *          (owner), whatever rank parked it: the drain's routing
-     *          (drain_free_rank), done serially. A buffer no slab claims stays
-     *          parked. Serial, outside any parallel region: the owners' slab
-     *          chains are modified with no lock.
+     * @details Each buffer goes to the allocator instance its slab names (owner),
+     *          whatever rank parked it; a buffer no slab claims stays parked. Serial,
+     *          outside any parallel region: the chains are modified with no lock.
      * @return The bytes given back.
      */
     static std::size_t release_parked_buffers([[maybe_unused]] std::size_t keep_per_thread) noexcept;
@@ -214,21 +202,39 @@ class ReusePools
      *        this type that hold no block -- every rank, the shared pool
      *        (key 0) and every keyed set, at every registered geometry, into
      *        ONE sweep.
-     * @details Freed buffers return to their slab, and a slab is only given
-     *          back by a sweep: without one, the memory of a compression stays
-     *          resident until the next re-chunk or destruction. Serial, at a
-     *          quiescent point (no allocation or free in flight): an empty slab
-     *          must BE empty (fast_alloc::EmptySlabSweep). A no-op inside a
-     *          parallel region, and in a build without OpenMP.
+     * @details A slab is only given back by a sweep. Serial, at a quiescent point (an
+     *          empty slab must BE empty, fast_alloc::EmptySlabSweep). A no-op inside a
+     *          parallel region, and in a serial build.
      * @return Number of slabs handed to the sweep.
      */
     static std::size_t sweep_empty_slabs() noexcept;
 
+  public:
+    /**
+     * @brief Put the parked buffers back where their next allocation looks for them.
+     * @details A rank pops its own list only: buffers piled up on one rank's list (an array
+     *          destroyed under `omp single`) are never reused by the others, which allocate anew.
+     *          Fast allocator: a buffer goes to the list of the rank that owns its slab; one of an
+     *          array with its own allocator set, found on the shared list, goes back to its slab,
+     *          as no array would pop it there. std-alloc: nobody owns a buffer, what a list
+     *          holds over the mean goes to those under it.
+     * @pre Sequential point: no thread allocates, writes or destroys.
+     */
+    static void rehome_parked() noexcept;
+
+    /// @brief Count @p blocks more buffers parked away from their owner's list, and ask for a
+    ///        rehome_parked() at the next phase end once there are more than the reuse budget.
+    static void note_misplaced(long blocks) noexcept;
+
+  protected:
     /// @brief Map key of reuse_lists_keyed_: (@p key << 32) | @p size.
     static constexpr std::uint64_t keyed_index(unsigned int key, unsigned int size) noexcept
     {
         return (static_cast<std::uint64_t>(key) << 32U) | size;
     }
+
+    /// Buffers parked away from their owner's list since the last rehome_parked().
+    static inline constinit std::atomic<long> misplaced_{0};
 
     // Atomic: set on the cold path (under its lock), read when a buffer is parked.
     static inline constinit std::atomic<int> max_parked_buffers{0};
@@ -237,33 +243,26 @@ class ReusePools
 
     static inline constinit internal::Immortal<std::vector<PerThreadFreeList>> reuse_lists_storage_{};
     static std::vector<PerThreadFreeList>& reuse_list; // defined below the class (nvc++)
-    // Multi-size: a separate reuse free-list per (size, thread); a reused block
-    // must match the active chunk size. Written only at register_chunk_size
-    // (sequential); read per-alloc/free.
-    //
-    // Declared in EVERY build (empty in static ones) so accessors can select with
-    // `if constexpr`: a discarded branch still name-looks up members of the
-    // current instantiation, so they must exist.
+    // A free-list per (size, thread): a reused block must match the active chunk size.
+    // Written only at register_chunk_size (sequential). Declared in EVERY build (empty
+    // in static ones): `if constexpr` still looks the names up.
     static inline constinit internal::LazyImmortal<std::map<unsigned int, std::vector<PerThreadFreeList>>>
         reuse_lists_by_size_;
-    /// @brief Reuse lists of the arrays with their own slab affinity: per-rank
-    ///        lists per (affinity key, size), key != 0 (key 0 stays on
-    ///        reuse_lists_by_size_ / reuse_list).
-    ///        Invariant: list (thr, K, size) only holds blocks of K's slabs -- a
-    ///        foreign-rank block parks under ITS key (slab->owner_key) -- so
-    ///        nothing has to be filtered at pop.
+    /// @brief Reuse lists of the arrays with their own slab affinity, per (affinity
+    ///        key, size), key != 0. Invariant: list (thr, K, size) only holds blocks
+    ///        of K's slabs (a foreign-rank block parks under ITS slab->owner_key), so
+    ///        nothing is filtered at pop.
     static inline constinit internal::LazyImmortal<std::map<std::uint64_t, std::vector<PerThreadFreeList>>>
         reuse_lists_keyed_;
 
     /**
      * @brief Teardown hand-off buffer: pointers cleared for release, by rank.
      *
-     * @details STATIC on purpose: the teardown phases run on different threads
-     *          of one region, so a bucket screened by one thread must be visible
-     *          to the one that frees it. Live during teardown only.
+     * @details STATIC on purpose: the teardown phases run on different threads of one
+     *          region. Live during teardown only.
      */
-    static inline constinit internal::Immortal<std::vector<std::vector<T*>>> teardown_to_free_storage_{};
-    static std::vector<std::vector<T*>>& teardown_to_free_; // defined below the class (nvc++)
+    static inline constinit internal::Immortal<std::vector<ReuseList>> teardown_to_free_storage_{};
+    static std::vector<ReuseList>& teardown_to_free_; // defined below the class (nvc++)
 
     /**
      * @brief Cross-bucket repeats found by clear_reuse_list_dedup(), one
@@ -289,11 +288,6 @@ class ReusePools
     {
         return reuse_lists_keyed_->size();
     }
-    /// @brief Maximum number of buffers a thread keeps parked for reuse.
-    [[nodiscard]] static int get_max_parked_buffers() noexcept
-    {
-        return max_parked_buffers.load(std::memory_order_relaxed);
-    }
     /// @brief Reuse budget of the list (thr, key): the array's own share per rank,
     ///        set by set_max_parked_buffers(key, ...); key 0 and unknown keys get
     ///        the global budget.
@@ -303,14 +297,12 @@ class ReusePools
      * @brief Resolve the reuse list of (@p thr_rank, @p key) at the ambient
      *        geometry ONCE, or report that no slot exists.
      *
-     * @details Hot-path form of get_reuse_list_size(thr_rank, key) then
-     *          get_reuse_list(thr_rank, key), which repeat the map
-     *          lookups. Same resolution order:
+     * @details Hot-path form of get_reuse_list(), with one map lookup, that tells a slot
+     *          never sized apart. Resolution order:
      *          - keyed list (key != 0, registered, thr_rank in range);
      *          - per-size list (dynamic builds, registered, thr_rank in range);
      *          - legacy store (thr_rank in range);
-     *          - otherwise nullptr -- the slot was never sized (see
-     *            get_reuse_list_size(int) for why that happens).
+     *          - otherwise nullptr (slot never sized).
      *
      * @param thr_rank owning thread's rank
      * @param key      affinity key (0 = the rank's shared pool)
@@ -318,21 +310,12 @@ class ReusePools
      * @note The pointer is valid until the next registration, resize or
      *       teardown of the reuse stores -- use it immediately, never cache it.
      */
-    [[nodiscard]] static std::vector<T*>* find_reuse_list(int thr_rank, unsigned int key) noexcept;
+    [[nodiscard]] static ReuseList* find_reuse_list(int thr_rank, unsigned int key) noexcept;
 
     /// @brief Reuse list of (thr_rank, key) at the ambient geometry. Key 0 is
     ///        get_reuse_list(thr_rank); an unregistered key falls back
     ///        to the shared pool rather than indexing blindly.
-    static std::vector<T*>& get_reuse_list(int thr_rank, unsigned int key) noexcept;
-    /// @brief Number of blocks parked in rank @p thr_rank's reuse list for
-    ///        @p key at the ambient geometry (0 when no slot exists).
-    [[nodiscard]] static size_t get_reuse_list_size(int thr_rank, unsigned int key) noexcept
-    {
-        const auto* const list = find_reuse_list(thr_rank, key);
-        return list != nullptr ? list->size() : 0;
-    }
-    /// @brief Number of buffers currently parked for @p thr_rank at the ambient geometry.
-    [[nodiscard]] static size_t get_reuse_list_size(int thr_rank) noexcept;
+    static ReuseList& get_reuse_list(int thr_rank, unsigned int key) noexcept;
     /// @brief The whole legacy (unsized) per-thread reuse list container.
     static std::vector<PerThreadFreeList>& get_reuse_list() noexcept
     {
@@ -346,7 +329,7 @@ class ReusePools
      * @warning Correct only when the ambient size is the buffer's own geometry.
      *          At teardown or recycle, use get_reuse_list_for_size().
      */
-    static std::vector<T*>& get_reuse_list(int thr_rank) noexcept;
+    static ReuseList& get_reuse_list(int thr_rank) noexcept;
 
     /// @brief How many ranks get_reuse_list(int) can address at the ambient
     ///        geometry: its per-size lists when that size has them, the legacy
@@ -358,8 +341,7 @@ class ReusePools
      * @brief Reuse list for an EXPLICIT geometry, ignoring the ambient size.
      *
      * @details A buffer must be parked in, and popped from, the list for ITS OWN
-     *          geometry: a size-A buffer parked while the ambient size is B would
-     *          later be popped at B, and init_block()'s memset would overrun it.
+     *          geometry, or init_block()'s memset would overrun it.
      *
      * @param thr_rank owning thread's rank
      * @param sz       the buffer's real geometry
@@ -368,21 +350,26 @@ class ReusePools
      * @note Callers that know the buffer's real geometry -- teardown, recycle --
      *       must use this rather than get_reuse_list().
      */
-    static std::vector<T*>& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
+    static ReuseList& get_reuse_list_for_size([[maybe_unused]] int thr_rank, [[maybe_unused]] unsigned int sz);
+    /// @brief The list of allocator set @p key at geometry @p sz: where find_reuse_list()
+    ///        looks for an array that owns that set. Key 0, or a set not registered:
+    ///        get_reuse_list_for_size(thr_rank, sz).
+    static ReuseList& get_reuse_list_for_size(int thr_rank, unsigned int sz, unsigned int key);
 
     /**
-     * @brief Empty the by-geometry reuse list for @p size, across all threads
-     *        (dynamic builds; a no-op otherwise).
+     * @brief Empty the per-size and the keyed reuse lists of @p size, across all
+     *        threads (dynamic builds; a no-op otherwise).
      *
-     * @details Called by rechunk_to() (all variants) before allocating at a new
-     *          geometry. Std-alloc: each buffer is svfree'd (parked in the
+     * @details Called by rechunk_to() (all variants) for the new size before allocating
+     *          at it and for the old size at the end, and by the destruction of an array
+     *          with its own allocator set. Std-alloc: each buffer is svfree'd (parked in the
      *          ledger, hence DISCARD). Fast-alloc: each is returned to its OWNING
      *          rank's slab (free_elem_pow2() is only safe on an owned block);
      *          blocks with no known owner stay parked.
      *
-     * @param size geometry whose reuse list is drained
-     * @warning Only the per-size lists are drained. Do not fall back to the
-     *          legacy list: a serial build never sizes it (out of bounds).
+     * @param size geometry whose reuse lists are drained
+     * @warning The legacy list is not drained. Do not fall back to it: a serial
+     *          build never sizes it (out of bounds).
      *          Teardown drains it in clear_reuse_list().
      */
     static void drain_reuse_list_for_size([[maybe_unused]] unsigned int size) noexcept;
@@ -396,7 +383,8 @@ class ReusePools
      *        parked. Touches rank @p rank's list and row only.
      * @param per_thr the per-rank lists of parked blocks; rank @p rank's is
      *        sorted, and keeps only the blocks no slab claims.
-     * @param n_thr team size: owning ranks outside [0, n_thr) are not sorted.
+     * @param n_thr number of per-rank lists: owning ranks outside [0, n_thr) are not
+     *        sorted.
      * @param rank the sorting rank; out of [0, @p n_thr) does nothing.
      * @param geometry the allocator whose slab_of() finds each block's slab
      *        and owner.
@@ -415,8 +403,9 @@ class ReusePools
     /**
      * @brief Drain pass 2 for one rank: free column @p rank of @p bucket into
      *        rank @p rank's own allocator instances -- the only mutation of a
-     *        slab chain, always by the rank that owns it.
-     * @param n_thr team size: the rows of @p bucket read.
+     *        slab chain, by one thread per column (that rank, or the one thread
+     *        that serves the ranks no team member holds).
+     * @param n_thr number of per-rank lists: the rows of @p bucket read.
      * @param rank the owning rank, whose column is freed; out of [0, @p n_thr)
      *        does nothing.
      * @param geometry the allocator whose slab_of() finds each block's slab;
@@ -432,13 +421,9 @@ class ReusePools
 
     /// @brief The serial drain's owner buckets, kept from one call to the
     ///        next with their capacity, as the team drain keeps its own.
-    /// @details Built per call they cost, at 256 threads, a 65,536-cell matrix
-    ///          whose header array (~1.5 MB) is above glibc's mmap threshold:
-    ///          fresh pages zeroed, then munmap'ed (a TLB shootdown to every
-    ///          CPU), and cells grown and freed: up to ~590 k page faults over the
-    ///          re-chunks of a Turin zero_any run, almost half of theirs. A
-    ///          caller that finds it taken (two std threads tearing down arrays
-    ///          of one type at once) builds its own, as before.
+    /// @details Built per call they cost, at 256 threads, hundreds of thousands of
+    ///          page faults (the header array is above glibc's mmap threshold). A
+    ///          caller that finds it taken builds its own.
     struct SerialDrainScratch
     {
         std::mutex   mtx;
@@ -454,11 +439,9 @@ class ReusePools
         DrainBuckets                                 bucket;
         std::vector<std::vector<PerThreadFreeList>*> sets;
         void*                                        geometry = nullptr;
-        /// Per rank, sized like @c bucket: held = a team member is this rank
-        /// (it sorts and frees its own row and column); dirty = column r got
-        /// blocks in the current set. The single-thread tails visit only
-        /// unheld, dirty ranks: the matrix is capacity x capacity whatever the
-        /// team, and walking it all on one thread costs milliseconds per slice.
+        /// Per rank: held = a team member is this rank (it sorts and frees its own row and
+        /// column); dirty = column r got blocks in the current set. The single-thread tails
+        /// visit only unheld, dirty ranks: the matrix is capacity x capacity.
         std::unique_ptr<std::atomic<unsigned char>[]> held;
         std::unique_ptr<std::atomic<unsigned char>[]> dirty;
         std::size_t                                   n_flags = 0;
@@ -469,15 +452,13 @@ class ReusePools
      *        of the team must call it, at the same point (it shares work and
      *        meets barriers on @p team).
      *
-     * @details Same owner-routed drain and ownership discipline, but inside the
-     *          caller's region (the serial drain opens two regions per list set,
-     *          and runs on one thread under OMPT), with the bucket matrix
-     *          allocated once per re-chunk. Used at the zero refill's slice
-     *          boundaries (rechunk_refill), where the serial drain cost several ms
-     *          each. Ranks no team member holds are swept by one thread.
+     * @details Same owner-routed drain as the serial one, inside the caller's region
+     *          and with the bucket matrix allocated once per re-chunk. Used at the
+     *          refill's slice boundaries (rechunk_refill()). Ranks no team member
+     *          holds are swept by one thread.
      * @pre A quiescent point for the lists of @p size: no thread parks into
      *      them or pops from them meanwhile (the refill's slice barrier).
-     *      Fast-alloc OpenMP dynamic builds; a no-op otherwise.
+     *      Fast-alloc threaded dynamic builds; a no-op otherwise.
      * @param team the team running the drain (the refill's)
      * @param size the geometry whose reuse lists are drained
      * @param scratch    scratch kept across calls (the bucket matrix, the flags)
@@ -492,7 +473,7 @@ template <template <typename> class ChunkT, typename T>
 std::vector<typename ReusePools<ChunkT, T>::PerThreadFreeList>& ReusePools<ChunkT, T>::reuse_list =
     ReusePools<ChunkT, T>::reuse_lists_storage_.value;
 template <template <typename> class ChunkT, typename T>
-std::vector<std::vector<T*>>& ReusePools<ChunkT, T>::teardown_to_free_ =
+std::vector<typename ReusePools<ChunkT, T>::ReuseList>& ReusePools<ChunkT, T>::teardown_to_free_ =
     ReusePools<ChunkT, T>::teardown_to_free_storage_.value;
 template <template <typename> class ChunkT, typename T>
 std::vector<std::vector<internal::TeardownRepeat<T>>>& ReusePools<ChunkT, T>::teardown_repeats_ =

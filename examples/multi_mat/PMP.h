@@ -33,7 +33,7 @@
  * @brief The share of @p n iterations of thread @p trank among
  *        @p n_max_tasks, as a half-open range.
  * @details The first `n % n_max_tasks` threads take one more iteration.
- *          Fewer iterations than threads: thread 0 takes them all.
+ *          No more iterations than threads: thread 0 takes them all.
  * @param trank        Rank of the calling thread.
  * @param n_max_tasks Size of the team.
  * @param n           Iteration count.

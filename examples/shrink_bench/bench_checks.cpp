@@ -21,7 +21,7 @@
 #include <string>  // std::string, std::to_string
 #include <print>   // std::println
 
-#include "bench_config.h" // the CONSTEXPR macro, empty since the check/perf merge
+#include "bench_config.h" // the CONSTEXPR macro
 #include "bench_phases.h" // bench_check_all (defined here), BenchIoFlags
 #include "bench_io.h"     // write_binary_file, read_check_binary_file
 #include "bench_utils.h"  // calculate_checksum
@@ -72,11 +72,10 @@ void bench_check_all(BenchArrays& bench_arr, Int idx, const BenchIoFlags& io)
         {
             write_binary_file(filename, arr, checksum, special_writing, no_compress, checksum_only);
         }
-        // io_res == 2 is unreachable without a shrink build (get_io_mode returns
-        // 1, never 2), so this is dead code there -- but it now COMPILES there:
-        // read_check_binary_file is a template whose chunk-only parts are
-        // `if constexpr`-guarded on a dependent object, so they are not
-        // instantiated for a std::vector. That is what retired the directive.
+        // Without a shrink build, io_res == 2 comes from the INPUT_DATA prompt only
+        // (get_io_mode() returns 1). It compiles there: the chunk-only parts of the
+        // read_check_binary_file template are `if constexpr`-guarded on a dependent
+        // object, not instantiated for a std::vector.
         else if (io_res == 2)
         {
             read_check_binary_file(kk, array_name, filename, arr, checksum, no_compress, read_trace, write_trace);

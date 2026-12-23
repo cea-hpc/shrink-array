@@ -43,8 +43,8 @@
  *          otherwise. Never an orphaned `omp for`: an array built by each
  *          thread of a team would get 1/N of its chunks initialised, and one
  *          built under `omp single` would block on a barrier. use_own_team() is
- *          the library's only threshold rule (do not pass local literals instead),
- *          and for_each_chunk_in() is for_each_chunk() with a per-thread state (the
+ *          their threshold rule (do not pass local literals instead), and
+ *          for_each_chunk_in() is for_each_chunk() with a per-thread state (the
  *          release of a shrinking resize).
  */
 
@@ -58,20 +58,20 @@
 #include <sys/mman.h>  // mmap, munmap, madvise: the large per-chunk vectors
 #include <unistd.h>    // sysconf(_SC_PAGESIZE)
 
-#include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_MAX_THREADS / CHUNK_PMP_IN_PARALLEL_REGION, pmp loops
-#include "chunk/config.h"             // build_config::threaded
+#include "chunk/internal/pmp_chunk.h"  // CHUNK_PMP_MAX_THREADS / CHUNK_PMP_IN_PARALLEL_REGION, pmp loops
+#include "chunk/config.h"              // build_config::threaded
+#include "chunk/internal/test_hooks.h" // forced_alloc_failure
 
 namespace shrink_array
 {
 namespace internal
 {
-/// @brief From this many bytes, NoInitAllocator maps the storage itself.
+/// @brief From this many bytes, MappedAllocator maps the storage itself.
 /// @details glibc serves an allocation below its mmap threshold from its heap,
 ///          and that threshold grows (up to 32 MiB) each time a mapped block is
-///          freed: after a re-chunk freed one list, the next lists of up to
-///          32 MiB went to the heap, and the heap kept them resident once freed
-///          (zero_any_dyn at --divisor 10: ~580 MB still resident at the end of
-///          the run that a fixed glibc threshold gave back). Mapped here, a
+///          freed: once a re-chunk has freed one list, the next lists of up to
+///          32 MiB would go to the heap, which keeps them resident once freed
+///          (~580 MB at the end of a zero_any_dyn run). Mapped here, a
 ///          per-chunk vector's pages always return to the system when it is
 ///          freed. Below this size the heap's retention is negligible and a
 ///          mapping per vector not worth it.
@@ -102,17 +102,12 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept;
 } // namespace internal
 
 /**
- * @brief std::allocator whose argument-less construct() does nothing.
- * @details A default-inserted element is left unconstructed, for the thread
- *          that will use it (ArrayChunkCore::construct_chunk, make_filled,
- *          resize_filled). Copies and moves still construct.
- *
- *          Contract: every element a growing resize() or a vector(n) adds is
- *          constructed before any other use.
+ * @brief std::allocator, large blocks mapped: their pages return to the system when they are
+ *        freed, where the heap would keep them resident (internal::mapped_min_bytes).
  * @tparam T the element type
  */
 template <typename T>
-struct NoInitAllocator : std::allocator<T>
+struct MappedAllocator : std::allocator<T>
 {
     using value_type = T; ///< Element type.
 
@@ -167,6 +162,50 @@ struct NoInitAllocator : std::allocator<T>
         internal::release_mapped(ptr, internal::mapped_length(n * sizeof(T)));
     }
 
+    MappedAllocator() noexcept = default;
+    /// @brief Rebinding copy (allocator requirements).
+    template <typename U>
+    MappedAllocator(const MappedAllocator<U>& /*other*/) noexcept // NOLINT(google-explicit-constructor)
+    {
+    }
+};
+
+/**
+ * @brief std::allocator whose argument-less construct() does nothing.
+ * @details A default-inserted element is left unconstructed, for the thread
+ *          that will use it (ArrayChunkCore::construct_chunk, make_filled,
+ *          resize_filled). Copies and moves still construct.
+ *
+ *          Contract: every element a growing resize() or a vector(n) adds is
+ *          constructed before any other use.
+ * @tparam T the element type
+ */
+template <typename T>
+struct NoInitAllocator : MappedAllocator<T>
+{
+    using value_type = T; ///< Element type.
+
+    /// @brief MappedAllocator's storage for @p n elements.
+    /// @details The pages are not touched here: the first write -- the caller's
+    ///          init loop -- places them (NUMA), as glibc's own large blocks.
+    /// @throws std::bad_alloc when the mapping fails.
+    [[nodiscard]] T* allocate(std::size_t n)
+    {
+        if (test_hooks::forced_alloc_failure()) [[unlikely]] // TEST KNOB (test_hooks.h)
+        {
+            throw std::bad_alloc{};
+        }
+        return MappedAllocator<T>::allocate(n);
+    }
+
+#if defined(__cpp_lib_allocate_at_least)
+    /// @brief As MappedAllocator's, through allocate() above.
+    [[nodiscard]] std::allocation_result<T*, std::size_t> allocate_at_least(std::size_t n)
+    {
+        return {allocate(n), n};
+    }
+#endif
+
     NoInitAllocator() noexcept = default;
     /// @brief Rebinding copy (allocator requirements).
     template <typename U>
@@ -204,7 +243,7 @@ static_assert(sizeof(NoInitVector<char>) == sizeof(std::vector<char>));
 inline constexpr std::size_t first_touch_min_bytes = std::size_t{2} << 20U;
 
 /// @brief Chunk count from which a per-chunk init takes a team of its own:
-///        below it, a team's start-up costs more. THE library threshold.
+///        below it, a team's start-up costs more.
 inline constexpr int parallel_init_min_chunks = 500;
 
 /// @brief May this call open a team of its own? Outside a parallel region,

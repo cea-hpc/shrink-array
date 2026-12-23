@@ -93,9 +93,9 @@ namespace shrink_array::internal
  * @brief Where the refill's slices spend their time, summed over the
  *        slices of the re-chunk in progress (ms).
  *
- * @details Filled under rechunk_trace_on() only, by the master between or
- *          outside the slice regions; reset by RechunkPhaseTrace at the start
- *          of each re-chunk and printed by it at the end.
+ * @details Filled under rechunk_trace_on() only, by one thread at a time: outside
+ *          the slice region, or in a `single` of its team; reset by
+ *          RechunkPhaseTrace at the start of each re-chunk and printed by it at the end.
  *
  *          Instants on steady_clock (one system-wide counter), relative to the
  *          master just before the region:

@@ -60,10 +60,9 @@ class TypeState;
 namespace zero_any
 {
 
-// ─── Concurrent (threaded) chunk operations extracted from zero_any ─────────
-// CRTP policy base with the lock-free CAS operations of threaded builds only: zero_any inherits it
-// through the threaded specialisation of zero_any::ChunkThreadPolicy, so in a serial build the methods do not
-// exist. Reaches zero_any's bases via self() (Base = SecondValueChunkBase, Holder = SecondValueRegistry).
+// ─── Threaded-only lock-free CAS operations of zero_any ─────────────────────
+// Inherited through the threaded specialisation of zero_any::ChunkThreadPolicy;
+// reaches zero_any's bases via self().
 /// @brief zero_any's lock-free CAS operations on `values` (threaded builds only).
 template <typename T, typename Derived>
 class ChunkConcurrentOps
@@ -105,8 +104,7 @@ class ChunkConcurrentOps
     }
 };
 
-// Read-side counterpart of zero_any::ChunkConcurrentOps: lock-free classification of `values`. Needed in
-// every build, so mixed into zero_any UNCONDITIONALLY (not gated on threaded).
+// Lock-free classification of `values`. Needed in every build, mixed in UNCONDITIONALLY.
 /// @brief zero_any's lock-free reads of its constant state (first_value / second_value / written), every build.
 template <typename T, typename Derived>
 class ChunkStateQueries
@@ -120,10 +118,9 @@ class ChunkStateQueries
     [[nodiscard]] bool is_second_value(this const Derived& self) noexcept;
 
     /// @brief is_second_value() asked of a pointer the caller already loaded.
-    /// @details element_at() must test and read the SAME load: asking the chunk
-    ///          loads `values` a second time, and a compressor claiming it in
-    ///          between swaps that pointer for a region identifier, which the
-    ///          read then indexes as a buffer.
+    /// @details element_at() must test and read the SAME load: a compressor claiming
+    ///          the chunk in between swaps the pointer for a region identifier, which
+    ///          the read would index as a buffer.
     [[nodiscard]] static bool is_second_value_ptr_of(const T* ptr) noexcept;
 
     /**
@@ -131,9 +128,7 @@ class ChunkStateQueries
      *        read from the registry, for a pointer the caller already loaded.
      *
      * @pre @p ptr satisfies is_second_value_ptr_of().
-     * @details Used by ChunkBase::element_at(). Must NOT dereference @p ptr (it names
-     *          an identifier, not a buffer): id_of_ptr() is arithmetic, value_of_id()
-     *          one load of the value table.
+     * @details Must NOT dereference @p ptr (it names an identifier, not a buffer).
      */
     [[nodiscard]] static T second_value_from_ptr(const T* ptr) noexcept;
 
@@ -176,12 +171,9 @@ class ChunkStateQueries
 /**
  * @brief zero_any's threaded-only surface: per-thread materialisation and clearing.
  *
- * @details A serial build has no thread ranks, no CAS window and no in-flight
- *          compression to wait out, so it materialises and clears a chunk
- *          differently; each specialisation below declares exactly the verbs
- *          its mode has -- the technique of ChunkThreadPolicy / zero_or_value::ChunkThreadPolicy.
- *          The threaded specialisation also carries the CAS operations
- *          (zero_any::ChunkConcurrentOps).
+ * @details A serial build has no thread ranks, CAS window nor in-flight
+ *          compression, so each specialisation declares exactly the verbs of its
+ *          mode. The threaded one also carries zero_any::ChunkConcurrentOps.
  *
  *          Sits between zero_any and SecondValueChunkBase in the inheritance chain.
  *
@@ -356,11 +348,8 @@ class ChunkThreadPolicy<T, Derived, false> : public SecondValueChunkBase<T, Deri
  * @brief The body of zero_any::Chunk, shared by the zero_any family
  *        (chunk_traits.h): a member's chunk class derives from
  *        ChunkImpl<T, itself>.
- * @details Everything that names the chunk type names Derived: the candidate
- *          lists, the manager (ChunkTraits<Derived>::ManagerType) and the proxy
- *          (Base::ProxyType) are per chunk type, so a member gets its own.
- *          zero_any::Chunk<T> derives from ChunkImpl<T, Chunk<T>> and adds
- *          nothing.
+ *        Everything that names the chunk type names Derived, so each member has
+ *        its own candidate lists, manager and proxy.
  * @tparam T       Element type.
  * @tparam Derived The member's chunk class.
  */
@@ -458,24 +447,20 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
         *const_slot = const_slot_of(const_index);
     }
 
-    /**
-     * @brief Initialize values depending on constant type
-     * @param const_slot Pointer to constant type indicator
-     */
-    /// @param second_value_slot The chunk's second-value slot: the array to
-    ///        point at when the type says second_value is found by value in the
-    ///        registry (there is no per-chunk copy of it). May be null when
-    ///        the type is first_value.
+    /// @brief Point `values` at the constant the chunk's type slot names.
+    /// @param const_slot The chunk's type slot.
+    /// @param second_value_slot The chunk's second-value slot: when the type is
+    ///        second_value, the shared slot is found in the registry by this value.
+    ///        May be null when the type is first_value.
     void init_values_const_val(const ConstSlot* const_slot, SecondValueRef<T> second_value_slot) noexcept;
 
     /// @brief Get reference to the chunk manager (static access)
     /// @return Reference to the Manager static instance
-    ///
     static auto& get_manager() noexcept
     {
-        // Do not use a function-local static (lazy Meyers singleton): its first init can
-        // happen from compress() inside an OpenMP region and deadlock threads on
-        // __cxa_guard_acquire. The inline static member is built before any thread.
+        // Not a function-local static: its first init could happen inside an OpenMP region
+        // and deadlock on __cxa_guard_acquire. A LazyImmortal: built at the first access, under
+        // its own mutex (immortal.h).
         return *s_manager_;
     }
 
@@ -538,10 +523,9 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
 
     static void compress_rank_queue(int thr, bool apply);
 
-    // Chunk geometry is PER ENTRY in dynamic builds: every queued tuple carries the owning
-    // array's chunk size (field <3>, from push_candidate). The scan bounds come from
-    // that field. Do not add a `= static_chunk_size` default: it would scan only the first
-    // static_chunk_size values of a wider chunk, declare it constant and destroy the rest.
+    // Chunk geometry is PER ENTRY in dynamic builds (field <3> of the queued tuple). Do
+    // not add a `= static_chunk_size` default: it would scan a wider chunk partially,
+    // declare it constant and destroy the rest.
     static void classify_rank_candidates(int                   thr,
                                          CandidateTuples&      compressible_to_first,
                                          CandidateValueTuples& compressible_to_second,
@@ -558,8 +542,8 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     static inline constinit internal::LazyImmortal<Manager> s_manager_;
 };
 
-/// @brief Chunk of values compressible to the first constant or to a second constant shared through the
-///        SecondValueRegistry registry, detected automatically. All of it is ChunkImpl's, shared by the
+/// @brief Chunk of values compressible to the first constant or to a second constant shared through
+///        SecondValueRegistry, detected automatically. All of it is ChunkImpl's, shared by the
 ///        zero_any family.
 /// @tparam T Element type.
 template <typename T>

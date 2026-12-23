@@ -20,7 +20,7 @@
  * @file test_hooks.h
  * @brief TEST HOOKS: widen the windows the validation harnesses are about.
  *
- * @details Four hooks, each a run-time value that is 0 -- off -- until a
+ * @details Five hooks, each a run-time value that is 0 -- off -- until a
  *          harness, or validation_driver.cpp from the environment (the
  *          `stress` tests), sets it:
  *          - force_defer_every: one write in N of every thread takes the
@@ -35,7 +35,10 @@
  *          - start_giveup_every: one compression start() in N of every
  *            thread gives up as if its writer window never opened -- the
  *            branch a busy machine takes past CHUNK_COMPRESS_MAX_YIELDS, which
- *            a run at 8 threads hardly ever reaches.
+ *            a run at 8 threads hardly ever reaches;
+ *          - fail_alloc_in: the N-th allocation of a per-chunk table, or of a
+ *            re-chunk's read buffer, or step of a second value's registration, from now fails,
+ *            once (alloc_failure_validation).
  *
  *          They are COMPILED in only where the harnesses are built
  *          (CHUNK_TEST_HOOKS, defined for the whole tree by the top-level
@@ -51,6 +54,7 @@
 
 #include <atomic> // std::atomic, std::memory_order_relaxed
 #include <chrono> // std::chrono::steady_clock, std::chrono::microseconds
+#include <new>    // std::bad_alloc
 
 #include "chunk/config.h"             // build_config::force_defer_every, build_config::threaded
 #include "chunk/internal/cpu_pause.h" // CHUNK_CPU_PAUSE
@@ -80,8 +84,8 @@ inline constexpr bool compiled = false;
 
 // ── Write side: forced deferrals ─────────────────────────────────────────────
 
-/// @brief The forced-deferral hook is compiled in: threaded builds only, the
-///        deferred path does not exist without them.
+/// @brief The forced-deferral hook is compiled in: only where a pass may run next to
+///        the writes (chunk_config::concurrent_passes), the one case that defers them.
 inline constexpr bool force_defer_compiled =
     chunk_config::concurrent_passes && (compiled || build_config::force_defer_every > 0);
 
@@ -208,6 +212,42 @@ inline bool forced_start_giveup() noexcept
     return false;
 }
 
+// ── Allocation failure ───────────────────────────────────────────────────────
+
+/// @brief The allocation-failure hook is compiled in.
+inline constexpr bool fail_alloc_compiled = compiled;
+
+/// @brief The N-th allocation of a per-chunk table (NoInitAllocator), of a re-chunk's
+///        read buffer or of a second-value reclaim from now fails, and the count goes back to 0 (off).
+inline std::atomic<unsigned> fail_alloc_in{0};
+
+/// @brief Must this allocation fail? Always false when the hook is not compiled in.
+inline bool forced_alloc_failure() noexcept
+{
+    if constexpr (fail_alloc_compiled)
+    {
+        // A loop, not a fetch_sub: the threads of a team may count down together, never below 0.
+        unsigned left = fail_alloc_in.load(std::memory_order_relaxed);
+        while (left != 0)
+        {
+            if (fail_alloc_in.compare_exchange_weak(left, left - 1, std::memory_order_relaxed))
+            {
+                return left == 1;
+            }
+        }
+    }
+    return false;
+}
+
+/// @brief Throw std::bad_alloc if this allocation must fail: ahead of a standard container's.
+inline void maybe_fail_alloc()
+{
+    if (forced_alloc_failure()) [[unlikely]]
+    {
+        throw std::bad_alloc();
+    }
+}
+
 /// @brief The forced-deferral decision for one write: 0 = take the normal
 ///        path, 1 = defer at check #1, 2 = defer at check #2 (alternating).
 ///        Always 0 when the hook is not compiled in or force_defer_every is 0.
@@ -223,7 +263,7 @@ inline int forced_deferral() noexcept
         thread_local unsigned count = 0;
         if (++count >= every) [[unlikely]]
         {
-            thread_local bool odd = false; // thread_local: keeps its state across calls
+            thread_local bool odd = false;
             count                 = 0;
             odd                   = !odd;
             forced_deferrals.fetch_add(1, std::memory_order_relaxed);

@@ -20,28 +20,27 @@
 // ============================================================================
 // ChunkSizeScan — the passes of ChunkSizeAdvisor::analyze() over one array.
 // ----------------------------------------------------------------------------
-// analyze() (chunk_size_advisor.h, whose header comment gives the model) asks
-// one question per candidate chunk size C: how many windows of C elements
-// would stay compressed. This class answers it with counts, and knows nothing
-// of bytes: analyze() turns them into the report's rows.
+// analyze() (chunk_size_advisor.h, whose header comment gives the model) asks,
+// per candidate chunk size C, how many windows of C elements would stay
+// compressed. This class answers with counts; analyze() turns them into bytes.
 //
-// The window model. At a candidate size C the array is cut into windows
-// [w*C, (w+1)*C) of the current extent L = nc * S (the last one shorter). A
-// window stays compressed iff it holds one compressible value -- read from
-// the CURRENT chunks it overlaps:
-//   * inside a run of constant chunks of one (kind, key): compressed,
-//     counted exactly per run without reading data (inside());
+// The window model. At size C the array is cut into windows [w*C, (w+1)*C) of
+// the current extent L = nc * S (the last one shorter). A window stays
+// compressed iff it holds one compressible value, read from the CURRENT chunks
+// it overlaps:
+//   * inside a run of constant chunks of one (kind, key): compressed, counted
+//     per run without reading data (inside());
 //   * covering a whole materialised chunk: materialised;
-//   * overlapping a materialised chunk only in part: ambiguous, settled
-//     by reading the data of a sample of the materialised chunks (found(),
-//     out of scanned() chunks read among materialised()).
+//   * overlapping a materialised chunk only in part: ambiguous, settled by
+//     reading the data of a sample of the materialised chunks (found(), out of
+//     scanned() chunks read among materialised()).
 // When S divides C there is no ambiguous window: the row is exact.
 //
-// An ambiguous window is attributed to ONE owner, its first chunk
-// materialised and overlapped in part, so sampling counts it once; analyze()
-// scales the count by materialised() / scanned().
+// An ambiguous window has ONE owner, its first chunk materialised and overlapped
+// in part, so sampling counts it once; analyze() scales by
+// materialised() / scanned().
 //
-// The passes, in run()'s order, one member function each:
+// The passes, in run()'s order:
 //   size_parts      the work units (PARTS, contiguous runs of chunks)
 //   count_runs      per part: the constant runs and the materialised count
 //   merge_parts     serial: the runs across part boundaries, the sampling stride
@@ -50,18 +49,16 @@
 //   forecast_motifs pattern::Array only: the motif windows per candidate
 //
 // No per-chunk scratch array: each pass re-classifies the chunks it reads
-// (classify() is pure-read, so concurrent reads are race-free; analyze() runs
-// at a quiescent serial point, so a region here is safe). Storing the
-// classification (9 B per chunk, faulted in at every call) costs far more
-// than classifying twice.
+// (classify() is pure-read, so concurrent reads are race-free; analyze() runs at
+// a quiescent serial point, so a region here is safe). Storing the
+// classification (9 B per chunk, faulted in at every call) costs far more than
+// classifying twice.
 //
 // A part counts the runs inside it and leaves its first and last ones to the
-// serial merge -- the same runs as a sequential walk; part p starts from the
-// materialised count of the parts before it, so it picks exactly the
-// sequential walk's chunks (every stride-th), concatenated in part order. The
-// counts are identical whatever the team: the report is byte-identical. Parts
-// are indexed by the loop, never by a thread rank, so a serial build runs the
-// same code in order.
+// serial merge; part p starts from the materialised count of the parts before
+// it, so it picks exactly the sequential walk's chunks (every stride-th). The
+// counts, hence the report, are identical whatever the team. Parts are indexed
+// by the loop, never by a thread rank, so a serial build runs the same code.
 // ============================================================================
 
 #include <array>   // std::array (motif_chunk_data's buffers)
@@ -87,11 +84,10 @@ namespace internal
 {
 /**
  * @brief The data of chunk @p idx of @p arr, a member with the motif state
- *        (pattern::Array): its buffer; for a motif chunk, its motif plus its
- *        offset, written into this thread's scratch buffer @p which (0 or 1:
- *        the analysis holds two chunks' data at once).
- * @details For ChunkSizeScan, at a quiescent point: the slot is stable. Called
- *          from discarded branches for the other variants.
+ *        (pattern::Array): its buffer; for a motif chunk, motif plus offset,
+ *        written into this thread's scratch buffer @p which (0 or 1: the
+ *        analysis holds two chunks' data at once).
+ * @details For ChunkSizeScan, at a quiescent point: the slot is stable.
  */
 template <typename Arr>
 [[nodiscard]] const Arr::value_type* motif_chunk_data(const Arr& arr, int64_t idx, int which)
@@ -115,9 +111,8 @@ template <typename Arr>
     return scratch.data();
 }
 
-/// @brief The counting passes of ChunkSizeAdvisor::analyze() over @p Arr (see
-///        the file comment): per candidate size, the windows that would stay
-///        compressed. Built on a non-empty array at a quiescent point; run()
+/// @brief The counting passes of ChunkSizeAdvisor::analyze() over @p Arr (see the
+///        file comment). Built on a non-empty array at a quiescent point; run()
 ///        once, then read the counts.
 /// @tparam Arr zero::Array, zero_or_value::Array, zero_any::Array or
 ///         pattern::Array: the only per-variant parts are classify() and
@@ -130,9 +125,8 @@ class ChunkSizeScan
     using ChunkT  = Arr::ChunkType;               ///< the chunk type
     using Options = ChunkSizeAdvisor<T>::Options; ///< analyze()'s options
 
-    /// @brief classify()'s kinds. A motif chunk (pattern::Array) has a kind of
-    ///        its own; for the other variants, which have none, kind_motif is
-    ///        kind_mat and every test on it folds away.
+    /// @brief classify()'s kinds. Only pattern::Array has motif chunks; elsewhere
+    ///        kind_motif is kind_mat and every test on it folds away.
     static constexpr int kind_none         = -1;
     static constexpr int kind_first_value  = 0;                                        ///< the first constant
     static constexpr int kind_second_value = 1;                                        ///< a second constant
@@ -216,20 +210,19 @@ class ChunkSizeScan
 
     // ── Candidates and classification ─────────────────────────────────────
 
-    /// @brief The sizes analyze() evaluates from @p chunk_sz, as the header
-    ///        comment of chunk_size_advisor.h lists them. Never above
-    ///        const_buffer_size: rechunk_to would refuse it.
+    /// @brief The sizes analyze() evaluates from @p chunk_sz (listed in
+    ///        chunk_size_advisor.h). Never above const_buffer_size: rechunk_to
+    ///        would refuse it.
     [[nodiscard]] static std::vector<uint32_t> candidate_sizes(uint32_t chunk_sz, const Options& opt);
 
-    /// @brief The key zero_or_value gives its second-value chunks: the array-level
-    ///        second-value index, fetched once (0 for bool / Bit, which have
-    ///        one second value and no index; -1 for the other variants).
+    /// @brief zero_or_value's key for its second-value chunks: the array-level
+    ///        second-value index, fetched once (0 for bool / Bit, which have no
+    ///        index; -1 for the other variants).
     [[nodiscard]] static int second_value_index(const Arr& arr);
 
-    /// @brief Would a uniform run of @p elem be storable as a constant?
-    ///        (classify() asks whether a chunk already is one.) zero:
-    ///        first_value only. zero_or_value: also the array's second
-    ///        value, when designated. zero_any: any value.
+    /// @brief Would a uniform run of @p elem be storable as a constant? zero:
+    ///        first_value only. zero_or_value: also the array's second value,
+    ///        when designated. zero_any: any value.
     [[nodiscard]] bool compressible_value(const T& elem) const;
 
     /// @brief @p chunk's kind; two kind_second_value chunks merge iff same @p key
@@ -255,13 +248,12 @@ class ChunkSizeScan
     ///        and the last, left to merge_parts(); its materialised count.
     void scan_part(int64_t part, std::vector<int64_t>& inside_loc);
 
-    /// @brief Every thread of @p team: scan_part() over the parts, then its
-    ///        counts added to the shared ones. No barrier at the end.
+    /// @brief Every thread of @p team: scan_part() over the parts, counts added. No barrier at the end.
     void count_runs(pmp::Team& team);
 
-    /// @brief The runs across part boundaries; the materialised total, the
-    ///        sampling stride, and each part's starting rank among the
-    ///        materialised chunks (exclusive prefix sum, in place). In a `single`.
+    /// @brief The runs across part boundaries; the materialised total, the stride,
+    ///        and each part's starting rank among the materialised chunks
+    ///        (exclusive prefix sum, in place). In a `single`.
     void merge_parts();
 
     // ── Sampling ──────────────────────────────────────────────────────────
@@ -273,8 +265,7 @@ class ChunkSizeScan
     /// @brief The parts' picks, concatenated in part order. In a `single`.
     void gather_picks();
 
-    /// @brief Every thread of @p team: scan_pick() over the picked chunks,
-    ///        then its counts added to the shared ones.
+    /// @brief Every thread of @p team: scan_pick() over the picked chunks, counts added.
     void count_ambiguous(pmp::Team& team);
 
     /// @brief Element @p index of a materialised buffer.

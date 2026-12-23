@@ -17,23 +17,23 @@
 #pragma once
 
 #include <concepts>    // std::assignable_from
-#include <functional>  // std::plus, std::minus, std::multiplies, std::divides
+#include <functional>  // std::plus, std::minus
 #include <ostream>     // std::ostream
 #include <utility>     // std::pair
 #include <type_traits> // std::is_convertible_v
 #include <vector>      // std::vector
 
-#include "chunk/internal/pointer_map_linear.h" // linear scan shared with zero_or_value::PointerMap
-#include "chunk/config.h"                      // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
-#include "chunk/internal/array_chunk_for.h"    // ArrayKey (the registry keys)
-#include "chunk/internal/chunk_size_policy.h"  // set_thread_chunk_size, set_thread_alloc_key
-#include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment, IsCleanCompoundOp, ElementAddable, ElementModulable
+#include "chunk/internal/pointer_map_base.h"  // the hash map shared with zero_or_value::PointerMap
+#include "chunk/config.h"                     // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
+#include "chunk/internal/array_chunk_for.h"   // ArrayKey (the registry keys)
+#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_thread_alloc_key
+#include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment, IsCleanCompoundOp, ElementAddable
 #include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/conditional_counter.h" // CounterValueT — resync_n_val_eq_zero
-#include "chunk/internal/def_force_inline.h"    // CHUNK_FORCE_INLINE
-#include "chunk/internal/proxy_base.h"          // ProxyBase
-#include "chunk/internal/read_reclaim.h"        // read_reclaim::ReadSection
+#include "chunk/internal/conditional_counter.h"         // CounterValueT — resync_n_val_eq_zero
+#include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE
+#include "chunk/internal/proxy_base.h"                  // ProxyBase
+#include "chunk/internal/read_reclaim.h"                // read_reclaim::ReadSection
 #include "chunk/internal/chunk_stats.h" // inc_chunk_read<> (a dependent call the include tools cannot attribute)
 #include "chunk/internal/immortal.h"    // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/same_value.h"  // same_value
@@ -57,7 +57,7 @@ namespace zero
  * @tparam T Element type this registry is keyed on.
  */
 template <typename T>
-class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<Chunk<T>>, int>>>
+class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, int>
 {
   public:
     /// @brief The key: the array's identity.
@@ -71,7 +71,7 @@ class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<C
     void insert(Key key, int array_id)
     {
         const internal::RegistryWriteLock registry_lock(internal::registry_mutex());
-        vec_.emplace_back(key, array_id);
+        entries_.insert_or_assign(key, array_id);
     }
 
     /**
@@ -83,9 +83,8 @@ class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<C
     [[nodiscard]] int get_array_id(Key key) const noexcept;
 
     /**
-     * @brief Swap the table numbers registered for two existing keys.
-     * @details The name the zero / zero_any re-chunk hooks call; zero_or_value calls
-     *          swap_entries(). Same operation.
+     * @brief Swap the table numbers registered for two existing keys (the name the
+     *        zero / zero_any re-chunk hooks call; zero_or_value calls swap_entries()).
      * @param key_a First key (an array address).
      * @param key_b Second key.
      * @return false if either key is absent (nothing is changed).
@@ -96,16 +95,11 @@ class PointerMap : public PointerMapLinear<int, std::vector<std::pair<ArrayKey<C
     }
 
     // erase(), swap_entries(), exists(), size() and for_each_key() come from
-    // PointerMapLinear.
+    // PointerMapBase.
 
   private:
-    /// What a key maps to: its table number.
-    using ArrayInfo = int;
-
-    // Storage: a std::vector (zero_or_value::PointerMap uses a std::deque, see there).
-    using Linear = PointerMapLinear<ArrayInfo, std::vector<std::pair<Key, ArrayInfo>>>;
     /// Brings the base's storage back into this class's scope (dependent base).
-    using Linear::vec_;
+    using PointerMapBase<ArrayKey<Chunk<T>>, int>::entries_;
 };
 
 /**
@@ -145,21 +139,16 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
     }
 
     /**
-     * @brief Check whether this thread's compression-candidate list has
-     *        grown past the "dangerous" size threshold, and if so, flag it
-     *        (CompressionManagerType::mark_list_dangerous_for_thread()) so
-     *        other machinery reacts (e.g. prioritising a drain).
+     * @brief Flag thread @p thr_rank's compression-candidate list as dangerous
+     *        when it has grown past the size threshold.
      * @param thr_rank Thread whose candidate list to check.
      */
     void trigger_compression_if_needed(int thr_rank) noexcept;
 
     /**
-     * @brief Decide whether NOW is a good time to run a compression pass
-     *        for this thread, and if so, trigger it.
-     * @details Checks the candidate-list size against the trigger
-     *          threshold; if crossed, flushes this rank's deferred ops, then
-     *          runs Chunk<T>::make_block_compression() on its list. Clears the
-     *          rank's dangerous flag either way.
+     * @brief Run a compression pass on this thread's candidate list if it crossed
+     *        the trigger threshold, after flushing this rank's deferred ops.
+     *        Clears the rank's dangerous flag either way.
      */
     void perform_compression(this const Derived& self) noexcept;
 
@@ -200,8 +189,8 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      *        that holds the chunk's values pointer: the race check reads
      *        through @p vals instead of reloading it.
      * @param vals Loaded inside the write session (or the replay), after the
-     *        materialisation if there was one -- no compressor can change it
-     *        until the session ends, and no writer either once it is not the
+     *        materialisation if there was one: no compressor can change it
+     *        until the session ends, nor a writer once it is not the
      *        constant (see Proxy::assign_impl).
      * @param old_value Value before the write.
      * @param new_value Value after the write.
@@ -213,15 +202,6 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
     {
         self.mark_for_compression_core(old_value, new_value, new_value, vals);
     }
-
-    /**
-     * @brief Async-context version of the table-number lookup: resolves
-     *        which array a given chunk pointer belongs to.
-     * @param ctx The async context, which holds the table number captured at enqueue.
-     * @param ptr The array the context was enqueued from.
-     * @return The table number @p ptr belongs to.
-     */
-    [[nodiscard]] static int get_array_id_async(auto* ctx, [[maybe_unused]] ArrayKey<Chunk<T>> ptr) noexcept;
 
     /**
      * @brief Async-context counterpart of execute_inplace_operation().
@@ -250,8 +230,7 @@ class ProxyFastCompPolicy : public ProxyBase<Derived, T, Chunk<T>>
      * @param chunk_index The chunk's index within that table.
      *
      * @warning Do not remove in favour of the ProxyBase one it hides: the base
-     *          stores with memory_order_release, this one seq_cst (plain
-     *          assignment). Dropping it would weaken zero's ordering of the flag.
+     *          stores with memory_order_release, this one seq_cst.
      */
     static void clear_candidate_flag(int array_id, int chunk_index) noexcept
     {
@@ -351,12 +330,9 @@ class ProxyFastCompPolicy<Derived, T, false> : public ProxyBase<Derived, T, Chun
 
     /**
      * @brief Counter-mode: called when the per-chunk zero-counter reaches
-     *        the chunk size (every element is now zero) -- compresses the
-     *        chunk once the buffer confirms it.
-     * @details Counter mode == !use_fast_block_compression, hence this
-     *          specialisation. The counter only sees the writes of the proxy:
-     *          a raw store (arr(i) = v after alloc_chunk()) leaves it high, and
-     *          compressing on its word alone loses that value. So the buffer is
+     *        the chunk size; compresses the chunk once the buffer confirms it.
+     * @details The counter only sees the writes of the proxy: a raw store
+     *          (arr(i) = v after alloc_chunk()) leaves it high, so the buffer is
      *          counted first; when it disagrees, the pending write is stored and
      *          the counter re-stated instead.
      * @param pending the caller has not stored its zero yet (it returns right
@@ -381,8 +357,8 @@ class ProxyFastCompPolicy<Derived, T, false> : public ProxyBase<Derived, T, Chun
  */
 
 template <typename T>
-// no move assignment on purpose -- assigning a proxy
-// WRITES the element (see its operator=); a defaulted move would rebind it instead.
+// No move assignment on purpose: assigning a proxy WRITES the element (see its operator=);
+// a defaulted move would rebind it instead.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_block_compression>
 {
@@ -414,17 +390,6 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     using Base::candidate_flag_; ///< Per-chunk compression flag pointer
     using Base::candidate_flags; ///< Global compression tracking array
 
-    /// @brief Functor wrapping operator% for apply_compound_operation().
-    struct modulo
-    {
-        /// @brief Apply operator% to the two operands.
-        /// @return lhs % rhs.
-        static constexpr T operator()(InT<T> lhs, InT<T> rhs) noexcept
-        {
-            return lhs % rhs;
-        }
-    };
-
   private:
     using Manager = TypeState<Chunk, T>;
 
@@ -432,8 +397,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     using Base::values_;
 
     using Base::elem_offset_;
-    /// Reference to the associated chunk.
-    ///
+
     using Base::chunk_; ///< owning chunk
 
     using Base::array_id_; ///< array index for this array
@@ -470,19 +434,6 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      *        active chunk size for this array first in dynamic builds.
      */
     void create_value() const noexcept;
-
-    /**
-     * @brief Materialise the owning chunk only if `need_alloc` is true (the
-     *        chunk is currently compressed).
-     * @param need_alloc Whether materialisation is actually needed.
-     */
-    void create_value(bool need_alloc) const noexcept
-    {
-        if (need_alloc)
-        {
-            create_value();
-        }
-    }
 
     /**
      * @brief Run `write_fn` under the write-synchronisation protocol,
@@ -541,15 +492,12 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      * @return true if @p value, as stored (converted to T), is zero and the
      *         chunk is already compressed.
      * @note Never while the chunk has a deferred op pending (pending_any()):
-     *       that op, older than this write in program order, would replay
-     *       AFTER it -- the engine's WAW guard retires it first, and this
-     *       early-out sits before the engine. Constant-false serially.
+     *       that older op would replay AFTER this write; the engine's WAW guard
+     *       retires it first, and this early-out sits before the engine.
+     *       pending_any() before the state: see ProxyBase::is_first_value_equal_to().
      */
     template <typename U>
-    [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept
-    {
-        return same_value(static_cast<T>(value), zero) && is_constant() && !chunk_.pending_any();
-    }
+    [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept;
 
     /**
      * @brief Core of operator=(): writes @p value, with an early-out when the chunk
@@ -566,8 +514,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
 
     /**
      * @brief Run a write on this element, materialising the chunk if needed and
-     *        maintaining the counter-mode bookkeeping (non-OMP path; async
-     *        counterpart: ProxyFastCompPolicy::execute_simple_operation_async).
+     *        maintaining the counter-mode bookkeeping. Its replay:
+     *        ProxyFastCompPolicy::execute_simple_operation_async.
      * @tparam Lambda Callable performing the actual write.
      * @param operation The write to perform.
      */
@@ -578,18 +526,20 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      * @brief Shared implementation behind operator/=, operator*=, and
      *        operator%=.
      * @details First pulls any foreign deferred write (chunk.reader_sync()).
-     *          Counter mode: skipped when the value is zero (the result stays
-     *          zero), else execute_arithmetic_compound_operation() then the
-     *          counter update. Deferred/OMP builds: Base::apply_atomic_op(),
-     *          unless the value is zero AND no deferred queue is active for this
-     *          thread.
+     *          Counter mode: skipped when the value is zero and the operation keeps
+     *          it (0 / 0 and 0 * inf do not: written as an assignment), else
+     *          execute_arithmetic_compound_operation() then the counter update.
+     *          Threaded builds: Base::apply_atomic_op(), unless the value is zero,
+     *          the operation keeps it AND no deferred op pends on the chunk.
+     *          Called by ProxyBase's operator*=, operator/= and operator%=, in
+     *          the argument order of the other variants.
      * @tparam U Type of the operand.
      * @tparam BinaryOp Binary operator to apply (divides/multiplies/modulo).
-     * @param operand Operand to combine with the current value.
      * @param op The operator to apply.
+     * @param operand Operand to combine with the current value.
      */
     template <typename U, typename BinaryOp>
-    void apply_compound_operation(InT<U> operand, BinaryOp op); // InT: see assign_impl
+    void apply_compound_operation(BinaryOp op, InT<U> operand); // InT: see assign_impl
 
   public:
     using CHUNK_INHERIT_CTOR_TYPENAME FastCompPolicy::ProxyFastCompPolicy;
@@ -646,13 +596,9 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     /**
      * @brief Re-state the owning chunk's zero count after a BULK fill that did
      *        not go through this write path.
-     *
-     * @details n_val_eq_zero_ is maintained per write, and manage_full_zero()
-     *          fires on `n_val_eq_zero_ == chunk_size` exactly. A direct store
-     *          into the buffer leaves the counter wrong, and a later write can
-     *          then compress a chunk that is not all zero. The counter is in a
-     *          private base of Chunk<T> befriending only this proxy, hence the
-     *          verb here. Caller: RechunkSupport::rechunk_refill()'s raw-fill; a
+     * @details A direct store into the buffer leaves n_val_eq_zero_ wrong, and a
+     *          later write could then compress a chunk that is not all zero.
+     *          Callers: the range ops' resync_counters() and manage_full_zero(); a
      *          no-op when counters are compiled out.
      *
      * @param n_zeros number of zero cells over the chunk's FULL chunk_size()
@@ -736,132 +682,13 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
     }
 
     /**
-     * @brief Divide this element by @p operand in place.
-     * @tparam U Type of the operand.
-     * @param operand Divisor. Integer element: check builds stop on operand == 0
-     *        (internal::check_integer_divisor); a floating one gives inf/NaN.
-     * @return This proxy. Converting it to T reads the resulting value,
-     *         synchronised (operator T() -> read_pure()); discarding it,
-     *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
-    template <typename U>
-        requires IsCleanCompoundOp<T, U> && ElementDivisible<T>
-    Proxy operator/=(const U& operand) noexcept
-    {
-        internal::check_integer_divisor<T>(operand, "/=");
-        if constexpr (std::is_integral_v<T> && std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
-        {
-            if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
-            {
-                *this = static_cast<T>(static_cast<T>(*this) / divisor);
-                return *this;
-            }
-        }
-        apply_compound_operation<U>(operand, std::divides<>());
-        return *this;
-    }
-
-    /**
-     * @brief Divide -- an operand that is not clean (e.g. int /= double): converted
-     *        to T first, as ProxyBase::operator+= does, on every path.
-     *        An integer element divided by 0.5 is divided by 0 (check builds stop).
-     * @tparam U Type of the operand.
-     * @param operand Operand, converted to T.
-     * @return This proxy (see the clean overload).*/
-    template <typename U>
-        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementDivisible<T>
-    [[deprecated("HPC WARNING: Type mismatch in /=: the operand is converted to the element type first.")]]
-    Proxy operator/=(const U& operand) noexcept
-    {
-        return this->operator/=(static_cast<T>(operand));
-    }
-
-    /**
-     * @brief Multiply this element by @p operand in place.
-     * @tparam U Type of the operand.
-     * @param operand Multiplier.
-     * @return This proxy. Converting it to T reads the resulting value,
-     *         synchronised (operator T() -> read_pure()); discarding it,
-     *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
-    template <typename U>
-        requires IsCleanCompoundOp<T, U> && ElementMultipliable<T>
-    Proxy operator*=(const U& operand) noexcept
-    {
-        apply_compound_operation<U>(operand, std::multiplies<>());
-        return *this;
-    }
-
-    /**
-     * @brief Multiply -- an operand that is not clean (e.g. int *= double): converted
-     *        to T first, as ProxyBase::operator+= does, on every path.
-     * @tparam U Type of the operand.
-     * @param operand Operand, converted to T.
-     * @return This proxy (see the clean overload).*/
-    template <typename U>
-        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementMultipliable<T>
-    [[deprecated("HPC WARNING: Type mismatch in *=: the operand is converted to the element type first.")]]
-    Proxy operator*=(const U& operand) noexcept
-    {
-        return this->operator*=(static_cast<T>(operand));
-    }
-
-    /**
-     * @brief Compute this element modulo @p operand in place. Integral T only; a
-     *        no-op passthrough (the element unchanged) for non-integral T.
-     * @tparam U Type of the operand.
-     * @param operand Modulus. Check builds stop on operand == 0
-     *        (internal::check_integer_divisor).
-     * @return This proxy. Converting it to T reads the resulting value,
-     *         synchronised (operator T() -> read_pure()); discarding it,
-     *         as `a[i] += x;` does, keeps the operation fully deferrable.*/
-    template <typename U>
-        requires IsCleanCompoundOp<T, U> && ElementModulable<T>
-    Proxy operator%=(const U& operand) noexcept
-    {
-        if constexpr (std::is_integral_v<T>)
-        {
-            internal::check_integer_divisor<T>(operand, "%=");
-            if constexpr (std::is_integral_v<BaseT<U>> && !std::is_same_v<T, BaseT<U>>)
-            {
-                if (const BaseT<U> divisor = operand; internal::divisor_outside_element<T>(divisor)) [[unlikely]]
-                {
-                    *this = static_cast<T>(static_cast<T>(*this) % divisor);
-                    return *this;
-                }
-            }
-            apply_compound_operation<U>(operand, typename Base::modulo{});
-            return *this;
-        }
-        else
-        {
-            return *this;
-        }
-    }
-
-    /**
-     * @brief Modulo -- an operand that is not clean (e.g. int %= long): converted
-     *        to T first, as ProxyBase::operator+= does, on every path.
-     * @tparam U Type of the operand.
-     * @param operand Operand, converted to T.
-     * @return This proxy (see the clean overload).*/
-    template <typename U>
-        requires(!IsCleanCompoundOp<T, U>) && std::is_convertible_v<U, T> && ElementModulable<T>
-    [[deprecated("HPC WARNING: Type mismatch in %=: the operand is converted to the element type first.")]]
-    Proxy operator%=(const U& operand) noexcept
-    {
-        return this->operator%=(static_cast<T>(operand));
-    }
-
-    /**
      * @brief Implicit read conversion: returns the element's current value.
      *
      * @details The write entry does not flush, so a read must pull any deferred
-     *          write queued for this offset: a plain values[elem_offset] could return a
-     *          superseded value. zero_or_value::Proxy / zero_any::Proxy inherit ProxyBase::operator T()
-     *          (read_pure()).
-     *
-     *          Same pre-filter as ArrayChunkBase::sync_chunk(): the dirty bit is
-     *          set by the deferred-enqueue path, so a clear bit means the fast
-     *          read stands. Folds to constant false in serial builds.
+     *          write queued for this offset. zero_or_value::Proxy / zero_any::Proxy
+     *          inherit ProxyBase::operator T() (read_pure()). Same pre-filter as
+     *          ArrayChunkBase::sync_chunk(): a clear dirty bit means the fast read
+     *          stands (constant false in serial builds).
      */
     // NOLINTNEXTLINE(google-explicit-constructor): a proxy reads as its value
     operator T() const noexcept;

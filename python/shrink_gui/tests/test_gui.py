@@ -573,6 +573,21 @@ def test_branch_list_and_switch(gui, site, tmp_path):
     assert w.branch.currentData() == "dev" and not w.bswitch.isEnabled()
     w.branch.setCurrentIndex(w.branch.findData("origin/feature"))
     assert w.bswitch.isEnabled()
+
+    # the periodic fetch: a push, then a pull made in a terminal, show in the
+    # row, and the branch being chosen in the list stays chosen
+    git(up, "checkout", "-q", "dev")
+    (up / "f").write_text("2\n")
+    git(up, "commit", "-qam", "two")
+    git(up, "push", "-q", "origin", "dev")
+    assert pump(lambda: not w.git_busy)
+    w.watch_git()
+    assert pump(lambda: "<b>1</b> en retard" in w.git_state.text()), w.git_state.text()
+    git(site.home / "c", "pull", "-q")
+    assert pump(lambda: not w.git_busy)
+    w.watch_git()
+    assert pump(lambda: "en retard" not in w.git_state.text()), w.git_state.text()
+    assert w.branch.currentData() == "origin/feature" and w.bswitch.isEnabled()
     w.bswitch.click()
     want = git(up, "rev-parse", "feature")
     assert pump(lambda: getattr(w, "inti_git", {}).get("branch") == "feature")

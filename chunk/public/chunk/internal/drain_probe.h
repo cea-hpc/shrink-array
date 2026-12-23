@@ -33,6 +33,7 @@
 #include <atomic>           // std::atomic (fetch_max), std::memory_order_relaxed
 #include <initializer_list> // the slot list of reset()
 
+
 namespace shrink_array::internal
 {
 /// @brief One boundary's drain, shared by its team.

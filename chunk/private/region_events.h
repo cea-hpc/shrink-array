@@ -65,11 +65,11 @@ inline void thread_ends() noexcept
 
 /**
  * @brief A thread starts its part of a region: seeds its rank cache and arms the phase guard.
- * @return false if the arrays have no rank for it: in a second ACTIVE level, or past the thread
- *         capacity. It may run code that never touches them (a threaded BLAS, a solver's inner
- *         team): seeding its rank would stop the program (chunk_pmp_library_rank,
- *         chunk_pmp_checked_rank). Its first access to an array stops it, in get_thr_rank_fast(),
- *         with the same message.
+ * @return false while suspended, or if the arrays have no rank for the thread: in a second
+ *         active level, or past the thread capacity. It may run code that never touches them (a
+ *         threaded BLAS, a solver's inner team): seeding its rank would stop the program
+ *         (chunk_pmp_library_rank, chunk_pmp_checked_rank). Its first access to an array stops
+ *         it, in get_thr_rank_fast(), with the same message.
  */
 inline bool thread_begins()
 {
@@ -104,14 +104,13 @@ inline bool thread_begins()
 /**
  * @brief Hand the fast_allocators per-thread free batches back to the ladder.
  *
- * @details Inside a region SizeClassLadder::try_free_block parks
- *          freed blocks in a per-thread batch that is flushed only when it
- *          overflows (4 MiB or 10000 blocks, per ladder): without this, up to
- *          that much per thread stays out of every free list after the region.
+ * @details Inside a region SizeClassLadder::try_free_block parks freed blocks in a per-thread
+ *          batch that is flushed only when it overflows (4 MiB or 10000 blocks): without this,
+ *          up to that much per thread stays out of every free list after the region.
  *
- *          Outside any ACTIVE region only (the outermost region end): the
- *          flush takes no lock, so no rank may be freeing meanwhile. A nested
- *          region's end leaves its batches to the enclosing one's.
+ *          Outside any active region only (the outermost region end): the flush takes no lock,
+ *          so no rank may be freeing meanwhile. A nested region's end leaves its batches to the
+ *          enclosing one's.
  */
 inline void flush_allocator_free_batches()
 {
@@ -128,14 +127,12 @@ inline void flush_allocator_free_batches()
  * @pre Not suspended.
  *
  * Applies the deferred writes, compresses the candidates of the region, then flushes the
- * allocator's free batches -- AFTER the pass, whose frees are batched too.
+ * allocator's free batches -- after the pass, whose frees are batched too.
  *
- * Nothing during the chunk-level rechunk rebuild. The rebuild drives the deferred write path
- * inside its own parallel region: flushing those half-applied ops here corrupts grow regions
- * spanning several old chunks (rechunk_to flushes them afterwards, at a quiescent point).
- * Compressing its new chunks here re-materialises an all-second_value chunk spanning the
- * old-chunk boundary at the OLD geometry, and every element past old_size reads back
- * first_value; rechunk_to compresses them itself, at the new geometry.
+ * During a re-chunk's rebuild, the free batches alone. The rebuild drives the write path inside
+ * its own parallel regions: applying its deferred ops or compressing its new chunks here, half
+ * written, corrupts the chunks that span several old ones. rechunk_to() flushes after the
+ * refill, and the next phase end compresses the candidates it left.
  */
 inline void region_ends()
 {
@@ -143,21 +140,30 @@ inline void region_ends()
     {
         return;
     }
-    churn::note_phase_end(); // one compression phase (churn_counters.h)
     if (!g_in_rechunk_rebuild.load(std::memory_order_acquire))
     {
         ending = true;
+        // One compression phase (churn_counters.h), counted by finalize_parallel_phase() below in
+        // the builds whose programs make the phase calls.
+        churn::g_counted_at_region_end.store(false, std::memory_order_relaxed);
+        if constexpr (!build_config::needs_explicit_phases)
+        {
+            churn::note_phase_end();
+        }
         // Without OMPT the phase guard counts the phases in finalize_parallel_phase(): always.
         if (build_config::phases_by_call || (chunk_config::is_shrink_enabled && g_need_flush_deferred))
         {
             finalize_parallel_phase();
         }
+        churn::g_counted_at_region_end.store(true, std::memory_order_relaxed);
         if constexpr (chunk_config::is_shrink_enabled)
         {
             // No `omp barrier`: the team has joined, the region's implicit barrier made its
-            // writes visible.
+            // writes visible. Not in aggressive mode, as in finalize_parallel_phase(): all
+            // compression then happens during the regions (false without embedded compression,
+            // where this pass is the only one).
             const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
-            if (type_registry.has_candidates())
+            if (!chunk_config::aggressive_compression() && type_registry.has_candidates())
             {
                 type_registry.run_compress_pass(true);
             }

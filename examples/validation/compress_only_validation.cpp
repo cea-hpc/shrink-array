@@ -33,13 +33,15 @@
  *               source's list and leaves the source none;
  *            C  import_array() of an unfiltered array's state applies the
  *               target's list: an unlisted constant is imported as elements;
- *            D  (CHUNK_DYNAMIC) the list survives a re-chunk to 2S, and the
+ *            D  (dyn builds) the list survives a re-chunk to 2S, and the
  *               refill and the next pass apply it at the new geometry;
  *            E  fill_range, copy_range and their _mt forms, a whole chunk at
  *               a time over compressed chunks: a chunk takes a constant by
  *               its state alone only if the list holds the value.
  *
- *          Usage: compress_only_validation [chunks]
+ *          zero_any only, default static size and dyn, at 1 and 8 threads.
+ *          Usage: compress_only_validation [chunks]. Exit status: 0 when every
+ *          check holds, 1 otherwise.
  */
 
 #include <array>   // std::array (the value cycle)
@@ -92,8 +94,10 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
-    // Where the regions are observed (OMPT, automatic_phases), their ends fold the queued chunks: the range writes of
-    // section E, made outside any, need the explicit pass as the other backends do.
+    validation::pass_of_aggressive_mode();
+    // Where the library observes the regions (build_config::observes_regions), their ends fold the
+    // queued chunks: the range writes of section E made outside any region need the explicit pass,
+    // as they do without OpenMP.
     if constexpr (!build_config::use_openmp || build_config::observes_regions)
     {
         Arr::make_block_compression();

@@ -58,11 +58,9 @@ namespace zero_or_value
 {
 
 template <typename T, typename Derived>
-// second_value_ and second_index_ have default initialisers although each is written before its first
-// read -- both by set_info_on_chunk() and set_info_second_value_idx(...), second_value_ alone
-// by set_second_value() -- from the array's record (the armed mirror, else load_array_info()):
-// the proxy is copied out of ArrayChunkBase::element_proxy() before that, and copying an
-// indeterminate value is undefined (GCC 16: -Wmaybe-uninitialized at ElementRef's constructor).
+// second_value_ and second_index_ have default initialisers although each is written before its
+// first read: the proxy is copied out of ArrayChunkBase::element_proxy() before that, and copying
+// an indeterminate value is undefined (GCC 16: -Wmaybe-uninitialized at ElementRef's constructor).
 class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
 {
   public:
@@ -74,9 +72,7 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     using Base::Base;
 
     /**
-     * @brief Initialize second_value and index without full metadata load
-     * @details Lighter-weight alternative to set_info_on_chunk() when array/chunk info
-     *          is not immediately needed.
+     * @brief Initialize second_value and index without the full metadata load
      * @post second_value and second_index are valid; array_id unchanged
      */
 
@@ -91,13 +87,10 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     void set_info_second_value_idx_from_key(ArrayKey<Chunk<T>> key);
 
     /**
-     * @brief Load all compression metadata from global map
-     * @details Retrieves (second_value, second_index, array_id) record from array_registry
-     *          using ptr_on_array as key. Also initializes compression flag pointer.
+     * @brief Load all compression metadata, ptr_on_array being the key; also binds the flag pointer.
      * @pre ptr_on_array must point to valid array
      * @post second_value, second_index, array_id, and candidate_flag_ are valid
-     * @note The bool specialisation is not a no-op either: second_value/second_index are
-     *       fixed, but array_id is per array (see its set_info_second_value_idx()).
+     * @note Not a no-op for bool either: array_id is per array.
      */
 
     void set_info_on_chunk(this Derived& self);
@@ -145,11 +138,9 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
     /**
      * @brief This array's array_id, for the per-write refresh (zero_or_value::Proxy::set_array_id()):
      *        from the armed mirror when there is one, from array_info otherwise.
-     * @details Not read back from array_info when armed: set_info_second_value_idx()
-     *          has just copied the 16-byte record there with one q-register store,
-     *          and a narrower load of it cannot be forwarded on AArch64 (Neoverse)
-     *          -- the write then waits for the store to reach the cache. Same
-     *          hazard as in set_info_on_chunk().
+     * @details Not read back from array_info when armed: the 16-byte record has just been stored
+     *          there with one q-register store, and a narrower load of it cannot be forwarded on
+     *          AArch64 (Neoverse), so the write would wait for the cache.
      */
     [[nodiscard]] int armed_array_id(this const Derived& self)
     {
@@ -160,45 +151,36 @@ class ProxySpec : public SecondValueProxyBase<Derived, T, Chunk<T>>
         return self.unarmed_array_id();
     }
 
-    /// @brief armed_array_id()'s unarmed path, out of line: inlined, the compiler
-    ///        turns the branch into a select that loads array_info.array_id on
-    ///        every write anyway (and waits for the store again).
+    /// @brief armed_array_id()'s unarmed path, out of line: inlined, the branch becomes a select
+    ///        that loads array_info.array_id on every write (and waits for the store again).
     [[gnu::noinline, gnu::cold]] int unarmed_array_id() const noexcept
     {
         return array_info_.array_id;
     }
 
     /**
-     * @brief The owning array's second value (zero_or_value::Array::set_second_value),
-     *        cached from its registry record.
-     * @details A chunk whose elements all equal it compresses to that value's shared
-     *          read-only block.
+     * @brief The owning array's second value (zero_or_value::Array::set_second_value). A chunk
+     *        whose elements all equal it compresses to that value's shared read-only block.
      */
     T second_value_{};
 
     /**
-     * @brief The owning array's second-value index: its block in
-     *        ChunkSpec<T>::second_value_buffers, shared by every array that declares
-     *        the same value.
+     * @brief The second value's block in ChunkSpec<T>::second_value_buffers, shared by every
+     *        array that declares the same value.
      */
-
     int second_index_ = 0;
 
     /**
-     * @brief Cached compression metadata tuple
-     * @details Contains (second_value, second_index, array_id) to avoid repeated lookups.
-     *          Populated by load_array_info().
+     * @brief Cached (second_value, second_index, array_id), populated by load_array_info()
      */
     ArrayInfo array_info_; ///< Compression metadata associated with this proxy.
 
   private:
-    /// @brief The (second_value, second_index, array_id) record: from the armed mirror when
-    ///        there is one, from the registry otherwise. Under any_check the
-    ///        two are compared (model: zero_any::Proxy::set_array_id).
+    /// @brief The (second_value, second_index, array_id) record: from the armed mirror when there
+    ///        is one, from the registry otherwise. any_check compares the two.
     [[nodiscard]] ArrayInfo load_array_info(this const Derived& self);
-    /// @brief The armed mirror (checked under any_check), or nullptr. The
-    ///        per-write refreshes read the fields through it, not through
-    ///        load_array_info()'s copy: see set_info_on_chunk().
+    /// @brief The armed mirror (checked under any_check), or nullptr. The per-write refreshes
+    ///        read through it, not through load_array_info()'s copy: see set_info_on_chunk().
     [[nodiscard]] const ArrayInfo* armed_array_info(this const Derived& self);
 
     /// Owning array's registry mirror; nullptr until armed.
@@ -231,13 +213,11 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
     ///        set_info_second_value_idx() below for why this is NOT a no-op.
     void set_info_on_chunk(this Derived& self);
 
-    // Must NOT be a no-op: bool's second_value (true) and second_index (0) are fixed, but array_id is
-    // per array. With a second bool array (rechunk's tmp) a default array_id 0 indexes the wrong
-    // compression flag array (heap overflow) and queues candidates rechunk_drop_candidates(tmp)
-    // cannot remove. Only array_id is consumed.
+    // Must NOT be a no-op: bool's second_value and second_index are fixed, but array_id is per
+    // array. With a second bool array (rechunk's tmp), a default array_id 0 indexes the wrong flag
+    // array (heap overflow) and queues candidates rechunk_drop_candidates(tmp) cannot remove.
     /**
-     * @brief Resolve this proxy's real per-array array_id from the global
-     *        metadata map (second_value/second_index stay their constexpr values).
+     * @brief Resolve this proxy's per-array array_id from the global metadata map.
      * @post array_info's array_id is valid for this proxy's own array.
      */
     void set_info_second_value_idx(this Derived& self)
@@ -246,9 +226,7 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
     }
 
     /**
-     * @brief Like set_info_second_value_idx(), but resolves array_id for an
-     *        explicitly given array pointer rather than this proxy's own
-     *        ptr_on_array.
+     * @brief Like set_info_second_value_idx(), for an explicitly given array pointer.
      * @param key Array pointer to resolve array_id for.
      */
     void set_info_second_value_idx_from_key(this Derived& self, ArrayKey<Chunk<T>> key)
@@ -272,11 +250,8 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
     /**
      * @brief This array's array_id, for the per-write refresh (zero_or_value::Proxy::set_array_id()):
      *        from the armed mirror when there is one, from array_info otherwise.
-     * @details Not read back from array_info when armed: set_info_second_value_idx()
-     *          has just copied the 16-byte record there with one q-register store,
-     *          and a narrower load of it cannot be forwarded on AArch64 (Neoverse)
-     *          -- the write then waits for the store to reach the cache. Same
-     *          hazard as in set_info_on_chunk().
+     * @details Out of the mirror to avoid a store-forwarding stall on AArch64 (see the non-bool
+     *          zero_or_value::ProxySpec::armed_array_id()).
      */
     [[nodiscard]] int armed_array_id(this const Derived& self)
     {
@@ -287,18 +262,14 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
         return self.unarmed_array_id();
     }
 
-    /// @brief armed_array_id()'s unarmed path, out of line: inlined, the compiler
-    ///        turns the branch into a select that loads array_info.array_id on
-    ///        every write anyway (and waits for the store again).
+    /// @brief armed_array_id()'s unarmed path, out of line (see the non-bool specialisation).
     [[gnu::noinline, gnu::cold]] int unarmed_array_id() const noexcept
     {
         return array_info_.array_id;
     }
 
     /**
-     * @brief Cached compression metadata tuple
-     * @details Contains (second_value, second_index, array_id) to avoid repeated lookups.
-     *          Populated by load_array_info().
+     * @brief Cached (second_value, second_index, array_id), populated by load_array_info()
      */
     ArrayInfo array_info_; ///< Compression metadata associated with this proxy.
 
@@ -316,8 +287,7 @@ class ProxySpec<T, Derived> : public SecondValueProxyBase<Derived, T, Chunk<T>>
 };
 
 /**
- * @brief Policy to handle Fast Block Compression specific logic for zero_or_value::Proxy.
- * Encapsulates per-thread list management and trigger logic.
+ * @brief Fast Block Compression logic of zero_or_value::Proxy: per-thread lists and triggers.
  */
 template <typename Derived, typename T, typename ChunkT, bool Enabled>
 class ProxyFastCompPolicy : public ProxySpec<T, Derived>
@@ -346,21 +316,18 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     using ProxySpec<T, Derived>::ProxySpec;
 
     /**
-     * @brief Check if compression should be triggered for current thread
-     * @details Examines compression list size and activates slow-path if threshold exceeded.
-     *          Activates slow-path mode to prevent concurrent fast-path access during compression.
-     * @param thr_rank Calling thread's rank (whose list is examined).
-     * @post May activate slow-path mode if compression is needed
-     * @note Thread safety: Sets atomic slow-path flag visible to all threads
+     * @brief After a write: flag the rank's candidate list as dangerous when one of the calling
+     *        thread's pushes took a list past the threshold (note_candidate_pushed()).
+     * @param thr_rank Calling thread's rank.
+     * @post The rank's next write, once applied, may drive perform_compression().
      */
     void trigger_compression_if_needed(this Derived& self, int thr_rank) noexcept;
 
     /**
-     * @brief A candidate was just queued on the calling thread's list @p vec
-     *        (ProxyBase's add paths): note it when the list is now past the
-     *        threshold, for trigger_compression_if_needed() to raise the
-     *        rank's flag after this write, as its own test did.
-     * @param vec The candidate list just pushed to.
+     * @brief A candidate was just queued on the calling thread's list @p vec, or a pass over it
+     *        has just returned: note it when the list is past the threshold, for
+     *        trigger_compression_if_needed().
+     * @param vec The candidate list.
      */
     static void note_candidate_pushed(const auto& vec) noexcept
     {
@@ -376,10 +343,9 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     void perform_compression(this Derived& self) noexcept;
 
     /**
-     * @brief Async-context counterpart of execute_inplace_operation():
-     *        materialise the chunk referenced by `ctx` if it is at either
-     *        constant, run `operation` on the reloaded values pointer, then
-     *        mark for compression based on the old/new values.
+     * @brief Async-context counterpart of execute_inplace_operation(): materialise the chunk of
+     *        `ctx` if it is at either constant, run `operation` on the reloaded values pointer,
+     *        then mark for compression based on the old/new values.
      * @tparam Lambda Callable performing the actual in-place modification.
      * @param ctx Async write context.
      * @param operation The operation to run.
@@ -388,18 +354,16 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     void execute_inplace_operation_async(auto* ctx, Lambda operation) const;
 
   private:
-    /// @brief The calling thread pushed a candidate that took its list past
-    ///        the threshold, not yet turned into the rank's dangerous flag
-    ///        (note_candidate_pushed / trigger_compression_if_needed). A
-    ///        thread's lists only grow by its own pushes.
+    /// @brief A list of the calling thread is past the threshold, not yet turned into the rank's
+    ///        dangerous flag. Set by the push that took it there (a thread's lists only grow by
+    ///        its own pushes) and by a pass that was declined and left the list full.
     static inline thread_local bool list_over_threshold_ = false;
 
   public:
     /**
-     * @brief Async-context counterpart of execute_simple_operation():
-     *        materialise the chunk referenced by `ctx` if it is at either
-     *        constant, run `operation` on the reloaded values pointer, then
-     *        mark for compression based on the old/new values.
+     * @brief Async-context counterpart of execute_simple_operation(): materialise the chunk of
+     *        `ctx` if it is at either constant, run `operation` on the reloaded values pointer,
+     *        then mark for compression based on the old/new values.
      * @tparam Lambda Callable performing the actual write.
      * @param ctx Async write context.
      * @param operation The write to perform.
@@ -409,13 +373,9 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
 
     /**
      * @brief Async-context counterpart of zero_or_value::Proxy::execute_arithmetic_compound_operation().
-     * @details Computes the result in high precision first; if the chunk is
-     *          currently at the second constant and the result would leave
-     *          it (will_be_not_second_value), materialises it and runs
-     *          `operation`. Otherwise, if not at the second constant, stores
-     *          the result directly and marks for compression. If the chunk
-     *          is at the second constant AND the result would stay there,
-     *          this is a no-op (the chunk remains correctly compressed).
+     * @details Computes the result in high precision first. At the second constant: if the result
+     *          would leave it (will_be_not_second_value), materialises and runs `operation`, else
+     *          no-op. Otherwise stores the result and marks for compression.
      * @tparam Op Binary operator (e.g. std::multiplies<>, std::divides<>).
      * @tparam Lambda Callable used only on the materialise-and-apply path.
      * @tparam U Type of the operand.
@@ -434,28 +394,17 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     [[nodiscard]] auto get_second_value() const noexcept;
     /**
      * @brief Get the compression candidate list for a specific thread
-     * @param thr Thread rank [0, MAX_THREADS)
+     * @param thr Thread rank, below the thread capacity
      * @return Reference to the CandidateList: (chunk*, chunk_index, array_id, ChunkElems) tuples
-     * @details Uses second_value as key to index into per-thread compression maps.
-     *          This allows grouping chunks with the same second_value for batch compression.
+     * @details Keyed by second_value, so that chunks of the same value are compressed in batch.
      */
-
     CandidateList<Chunk, T>& candidates_of_thread(int thr) const noexcept;
-
-    /**
-     * @brief Async-context counterpart of candidates_of_thread().
-     * @param ctx Async write context (supplies the second_value key).
-     * @param thr Thread rank [0, MAX_THREADS).
-     * @return Reference to the CandidateList: (chunk*, chunk_index, array_id, ChunkElems) tuples.
-     */
-    CandidateList<Chunk, T>& candidates_of_thread_async(auto* ctx, int thr) const;
 
     /**
      * @brief Mark for compression with explicit old value
      * @param old_value Previous value at this location
      * @param new_value New value being written
-     * @details Provides better accuracy than reading current value due to potential
-     *          race conditions in multi-threaded environments.
+     * @details More accurate than reading the current value, given possible races.
      */
 
     void mark_for_compression_if_needed_with_value(this const Derived& self, InT<T> old_value, InT<T> new_value)
@@ -465,8 +414,7 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     }
 
     /**
-     * @brief Real (non-stub) async-context array lookup: the ctx already
-     *        carries ptr_on_array.
+     * @brief Async-context array lookup: the ctx already carries ptr_on_array.
      * @param ctx Async write context.
      */
     static ArrayKey<Chunk<T>> get_ptr_on_array_async(auto* ctx) noexcept
@@ -475,8 +423,8 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     }
 
     // ------------------------------------------------------------------
-    // Compression-tracking surface: needs the per-array tracking arrays, which exist only in
-    // this mode. Same shape as ProxyBaseFastCompPolicy in proxy_base.h.
+    // Compression-tracking surface (per-array tracking arrays). Same shape as
+    // ProxyBaseFastCompPolicy in proxy_base.h.
     // ------------------------------------------------------------------
 
     /**
@@ -486,17 +434,15 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      */
     static void clear_is_int([[maybe_unused]] int array_id)
     {
-        // Intentionally empty, but must exist: zero_or_value::Array::clear_core() calls it in its
-        // `if constexpr (use_fast_block_compression)` branch.
+        // Must exist: zero_or_value::Array::clear_core() calls it.
     }
 
     /**
-     * @brief Get the compression tracking array for a array
+     * @brief Get the "queued" flag row of an array
      * @param array_id Array index
-     * @return Reference to the atomic char array
+     * @return Reference to its flags, one atomic char per chunk
      * @pre array_id must be < candidate_flags.size()
      */
-
     static ChunkFlagRowT& candidate_flag_row(int array_id)
     {
         return candidate_flags[array_id];
@@ -507,21 +453,12 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
      * @param array_id Array index
      * @param chunk_index Chunk index
      * @post Chunk marked as not in compression list (can be re-added)
-     * @note Thread safety: Memory order release ensures visibility to all threads
+     * @note Release store.
      */
-
     static void clear_candidate_flag(int array_id, int chunk_index) noexcept
     {
         candidate_flags[array_id][chunk_index].store(0, std::memory_order_release);
     }
-
-    /**
-     * @brief Async-context counterpart of get_second_value(): the second
-     *        constant for the chunk referenced by `ctx`. Bool: always true.
-     * @param ctx Async write context.
-     * @return The second constant value.
-     */
-    [[nodiscard]] static auto get_second_value(auto* ctx) noexcept;
 
     /**
      * @brief Checks if a value change should trigger compression consideration
@@ -541,9 +478,8 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     /**
      * @brief Shared implementation of operator*=, /=, %=: materialise the chunk if needed,
      *        apply `op` in a common high-precision type, truncate back to T.
-     * @details Deferred-compression form: the result is compared with the second constant
-     *          BEFORE the store, then the write is marked for compression. The serial
-     *          specialisation keeps per-chunk counters instead.
+     * @details The result is compared with the second constant BEFORE the store, then the write
+     *          is marked for compression (the serial specialisation keeps counters instead).
      * @tparam Op Binary operator to apply.
      * @tparam Lambda Callable `(op)` used on the materialise-and-apply path.
      * @tparam U Type of the operand.
@@ -554,10 +490,8 @@ class ProxyFastCompPolicy : public ProxySpec<T, Derived>
     /**
      * @brief Mark chunk for compression if new value creates compression opportunity
      * @param new_value Value being written
-     * @details Checks if write creates a state where chunk becomes compressible:
-     *          - All values become first_value
-     *          - All values become second_value
-     *          Atomically adds chunk to compression list if needed.
+     * @details Adds the chunk to the compression list if all values may become first_value or
+     *          second_value.
      * @note Thread safety: Uses compare_exchange for atomic list insertion
      */
     void mark_for_compression_if_needed(this const Derived& self, InT<T> new_value)
@@ -586,23 +520,17 @@ class ProxyFastCompPolicy<Derived, T, ChunkT, false> : public ProxySpec<T, Deriv
     using ProxySpec<T, Derived>::ProxySpec;
 
     // ------------------------------------------------------------------
-    // Counter mode is the exact complement of fast block compression
-    // (use_compression_with_counter == !use_fast_block_compression, config.h), so this
-    // specialisation IS the counter-based mode; the handlers below are its compression trigger.
-    // Callers (zero_or_value_proxy_inline.h) reach them via `this->` under
-    // `if constexpr (chunk_config::use_compression_with_counter)`.
+    // This specialisation is the counter-based mode (use_compression_with_counter ==
+    // !use_fast_block_compression, config.h); callers reach its handlers via `this->`.
     // ------------------------------------------------------------------
     // ========================================================================
     // Full compression handlers (counter-based variant)
     // ========================================================================
-
     /**
      * @brief Handle chunk that became fully first_value
-     * @details Frees allocated storage and sets chunk to compressed first_value state,
-     *          once the buffer confirms the counter (count_raw_equal()): a raw store
-     *          bypasses the counters, and compressing on their word alone would lose
-     *          it. When the buffer disagrees, the pending write is stored and both
-     *          counters are re-stated from the buffer instead.
+     * @details Frees the storage and compresses, once the buffer confirms the counter
+     *          (count_raw_equal()): a raw store bypasses the counters. When the buffer
+     *          disagrees, the pending write is stored and both counters are re-stated.
      * @param pending the caller has not stored its first_value yet (it returns right
      *        after this call).
      * @post Chunk compressed, or kept with exact counters
@@ -624,33 +552,29 @@ class ProxyFastCompPolicy<Derived, T, ChunkT, false> : public ProxySpec<T, Deriv
 
   protected:
     /**
-     * @brief Serial form of execute_arithmetic_compound_operation(): the
-     *        counter path -- a chunk leaving its second constant gets its
-     *        second-value counter set, and `operation` writes through the
-     *        values pointer it is handed.
+     * @brief Serial form of execute_arithmetic_compound_operation(): the counter path -- a chunk
+     *        leaving its second constant gets its second-value counter set, and `operation`
+     *        writes through the values pointer it is handed.
      * @tparam Lambda Callable `(op, T* values)`.
      */
     template <typename Op, typename Lambda, typename U>
     void execute_arithmetic_compound_operation(this Derived& self, Op op, const U& operand, Lambda operation);
 
   private:
-    // Used by the counter-based handlers above (the Enabled=true specialisation has its own).
+    // Used by the counter-based handlers above.
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
 };
 
 /**
- * @brief Proxy to one element of a zero_or_value::Chunk<T> chunk: reads, assignments and compound
- *        operators on it.
- *
- * Encapsulates the read/write operations, the compression logic and the constant-value handling
- * of one element of a chunk, for serial and threaded builds.
+ * @brief Proxy to one element of a zero_or_value::Chunk<T> chunk: reads, assignments and
+ *        compound operators, with compression and constant-value handling.
  *
  * @tparam T Element type.
  */
 template <typename T>
-// no move assignment on purpose -- assigning a proxy
-// WRITES the element (see its operator=); a defaulted move would rebind it instead.
+// no move assignment on purpose: assigning a proxy WRITES the element; a defaulted move would
+// rebind it instead.
 // NOLINTNEXTLINE(cppcoreguidelines-special-member-functions)
 class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::use_fast_block_compression>
 {
@@ -659,8 +583,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     /// @return @p os.
     friend std::ostream& operator<<(std::ostream& os, const Proxy& proxy)
     {
-        // Through the proxy's read entry, like operator T(): the raw values[elem_offset] snapshot is stale
-        // while a deferred op pends on this offset.
+        // Not values[elem_offset]: that raw snapshot is stale while a deferred op pends here.
         os << proxy.read_pure();
         return os;
     }
@@ -697,15 +620,13 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
 
     using ValuesTypeRef = Base::AtomicPtrRefT; // C++20: no typename in an alias
 
-    // Both members exist in both ProxyBaseFastCompPolicy specialisations: no guard needed.
     // Do not add `using Base::read_values_async;`: it exists only in the Enabled=true
-    // specialisation (imported in zero_or_value::ProxyFastCompPolicy<..., true>), so it breaks builds
-    // without fast block compression.
+    // specialisation, so it breaks builds without fast block compression.
     using Base::candidate_flag_; ///< Per-chunk compression flag pointer
     using Base::candidate_flags; ///< Global compression tracking array
 
-    // Declared per zero_or_value::ProxyFastCompPolicy specialisation: the deferred and counter forms are
-    // different algorithms (and pass `operation` different arguments).
+    // Per ProxyFastCompPolicy specialisation: the deferred and counter forms are different
+    // algorithms (and pass `operation` different arguments).
     using FastCompPolicy::execute_arithmetic_compound_operation;
 
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
@@ -714,10 +635,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     /**
      * @brief zero_or_value's marking pre-check: a write of a constant, on an array that
      *        has a candidate list for its second value.
-     * @details Shadows SecondValueProxyBase::pre_check_mark_for_compression(), as zero_any::Proxy does.
-     *          Candidate lists are keyed by second value and created only by
-     *          zero_or_value::Array::set_second_value(); an array without one is not walked by the
-     *          compression pass either. Reject such writes HERE, before
+     * @details Lists are keyed by second value and created only by
+     *          zero_or_value::Array::set_second_value(). Such writes are rejected HERE, before
      *          queue_as_candidate() CASes the chunk's "queued" flag: giving up after the
      *          CAS would leave the chunk flagged for good.
      * @param new_value The new value to check.
@@ -737,11 +656,8 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     // ========================================================================
 
     /**
-     * @brief Allocate chunk storage if currently compressed
-     * @details Decompresses the chunk by allocating full array storage.
-     *          Chooses initialization based on current compression state:
-     *          - first_value: Fill with first_value (typically 0)
-     *          - second_value: Fill with second_value
+     * @brief Allocate chunk storage if currently compressed, filled with the constant the chunk
+     *        is at (first_value or second_value).
      * @post Chunk has allocated values array; no longer compressed
      * @note Thread safety: Uses atomic compare-exchange in multi-threaded builds
      */
@@ -760,23 +676,18 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     void create_value(bool is_second) const noexcept;
 
     /**
-     * @brief Core assignment logic without compression tracking
+     * @brief Core assignment logic without compression tracking: skip a value matching the
+     *        compressed state, else decompress if needed and write.
      * @param value Value to assign
-     * @details Handles:
-     *          - Short-circuit if value matches compression state
-     *          - Decompression if needed
-     *          - Actual value write
      * @note Thread safety: Caller must ensure appropriate locking
      */
     void perform_core_assignment(InT<T> value) const noexcept;
 
-    /// @brief Materialise the chunk if it is compressed (first_value / second_value), so `values`
-    ///        points at writable heap storage.
+    /// @brief Materialise the chunk if it is compressed, so `values` points at writable heap storage.
     ///
-    /// Twin of zero_any::Proxy::ensure_writable_storage: decompresses the second-value form, then
-    /// the first-value form, seeding the n_val_eq_* counters to "full". is_first_value() is
-    /// re-tested AFTER the second_value step on purpose: the states are mutually exclusive (single
-    /// storage pointer), so at most one create_value runs.
+    /// Decompresses the second-value form, then the first-value form, seeding the n_val_eq_*
+    /// counters to "full". is_first_value() is re-tested AFTER the second_value step on purpose:
+    /// the states are exclusive, so at most one create_value runs.
     void ensure_writable_storage();
 
     /**
@@ -822,14 +733,16 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      * 2. Load metadata (set_info_second_value_idx()) if needed.
      * 3. Fast-path: if value == second_value and chunk is already at/equal to
      *    it, no-op.
-     * 4. Decompress chunk if compressed, write value, mark for compression.
-     * There is also a slower asynchronous path (deferred/lock-contended
-     * case), which pools a write context and defers the same core logic.
+     * 4. Mark for compression, decompress the chunk if compressed, write the value
+     *    (counter builds: update the counters instead of marking).
+     * A write refused by the gate pools a write context and defers the same logic, with
+     * the marking after the store.
      * @tparam U Type of the value being assigned.
      * @param value Value to assign.
      * @return The assigned value.
      * @note Complexity: O(1) amortized; may trigger O(n) decompression.
-     * @note Thread safety: Thread-safe via fast-path counters or slow-path lock.
+     * @note Thread safety: distinct elements may be written concurrently (write/compress
+     *       handshake, or a deferred write).
      */
     template <typename U>
     // InT<U>, not const U&: this frame is not inlined into the caller, so small types pass
@@ -841,19 +754,16 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     // ========================================================================
 
     /**
-     * @brief Read-modify-write behind the compound operators (`+=`, `-=`...):
-     *        `values[elem_offset] = op(values[elem_offset], operand)`, with the second-value
-     *        bookkeeping of a write (a slot leaving or reaching the second
-     *        value updates the chunk's counter, a full chunk folds).
+     * @brief Read-modify-write behind the compound operators (`+=`, `-=`...), with the
+     *        second-value bookkeeping of a write (counter update, a full chunk folds).
      * @tparam U Type of the operand.
      * @tparam Op Binary operator applied to (current, operand).
      * @param operand Operand.
      * @param op The operator.
-     * @note A result equal to the first value is counted as one, and a chunk
-     *       it fills folds: `*=`, `/=` and `%=` (the callers) can land on it
-     *       from a non-zero slot.
-     * @note Materialises any foreign deferred write to this offset first
-     *       (reader_sync) so the RMW cannot clobber it.
+     * @note A result equal to the first value is counted as one, and a chunk it fills folds:
+     *       `*=`, `/=` and `%=` can land on it from a non-zero slot.
+     * @note Materialises any foreign deferred write to this offset first (reader_sync) so the
+     *       RMW cannot clobber it.
      */
     template <typename U, typename Op>
     void apply_compound_operation(Op op, InT<U> operand) noexcept; // InT: see assign_impl
@@ -899,8 +809,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     }
 
     /**
-     * @brief Proxy-to-proxy assignment, `a[i] = b[j]`: read @p from through operator T()
-     *        (the gated read), then write through assign_impl() (Proxy::operator='s meaning).
+     * @brief Proxy-to-proxy assignment, `a[i] = b[j]`: gated read of @p from, then assign_impl().
      * @param from Proxy to read the value from.
      * @return *this.
      */
@@ -942,9 +851,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
 
     /**
      * @brief is_second_value() judged from an already-loaded values pointer.
-     * @details Saves the reload -- `values == ...` on the atomic is a seq_cst
-     *          load (ldar on aarch64) -- and keeps the caller's tests on one
-     *          snapshot.
+     * @details Saves an acquire reload and keeps the caller's tests on one snapshot.
      * @param vals The pointer the caller loaded.
      * @return true if @p vals is the chunk's second constant buffer.
      */
@@ -956,7 +863,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
 
     /**
      * @brief Extract and cache array number from compression metadata
-     * @pre array_info must be populated via get_info_second_value()
+     * @pre The proxy is armed (arm_array_info()), or array_info is populated
      * @post array_id contains valid array index
      */
     void set_array_id() noexcept
@@ -975,12 +882,9 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
 
     /**
      * @brief Initialize both array number and compression flag pointer
-     * @details Convenience method combining set_array_id() and
-     *          bind_candidate_flag()
      * @post Both array_id and candidate_flag_ are valid
      *
-     * @note No build-mode guard: the sole caller
-     *       (SecondValueProxyBase::write_with_optional_lock_with_set_ptr) is under
+     * @note No build-mode guard: the sole caller is under
      *       `if constexpr (chunk_config::use_fast_block_compression)`, so the empty
      *       candidate_flags of other modes is never indexed.
      */
@@ -995,7 +899,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      * @brief Does the calling rank have a candidate list for @p second_val?
      * @details Reads the rank's own map only; set_second_value() fills the maps
      *          outside the parallel phases. Always true in builds without the
-     *          per-value lists (no OpenMP / no fast block compression).
+     *          per-value lists (serial builds).
      */
     [[nodiscard]] static bool has_candidate_list(InT<T> second_val) noexcept;
 
@@ -1011,9 +915,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
     }
 
     /**
-     * @brief Global map linking chunk values to their associated metadata.
-     *
-     * Used to retrieve compression-related information for a given value.
+     * @brief Global map from each array's key to its compression metadata.
      */
     static inline constinit internal::LazyImmortal<PointerMap<T>> array_registry;
 };

@@ -15,7 +15,8 @@
  */
 
 // ============================================================================
-// zero_or_value shared-state harness. zero_or_value only, default static size.
+// zero_or_value shared-state harness. zero_or_value only, default static size, at
+// 1 and 8 threads.
 // ============================================================================
 //
 // Four things one array does that must leave the OTHER arrays of its type
@@ -27,9 +28,9 @@
 //    is the block of the array's CURRENT index, and operator= switches the
 //    index (copy_second_value_from) before it copies the elements
 //    (copy_from): the chunks of `a` still on the old block would pass as
-//    materialised and the copy would write `b`'s elements INTO the old block,
-//    read by every chunk of every other array compressed to that value.
-//    operator= releases `a`'s chunks first when the value changes.
+//    materialised and the copy would write `b`'s elements INTO the old block
+//    (read-only: a SIGSEGV). operator= releases `a`'s chunks first when the
+//    value changes.
 //    Checked: `c`, a bystander compressed to the same value, still reads it
 //    everywhere; `a` reads `b`'s elements; no chunk of `a` is left on the old
 //    block.
@@ -42,8 +43,8 @@
 //    them). The list is installed once.
 //    Its destruction, in the region, must leave them queued too: at one
 //    thread the region is inactive (omp_in_parallel() is false), and a
-//    teardown that took it for a sequential point ran the pass that walks
-//    every type's lists without compressing, emptying them.
+//    teardown that took it for a sequential point would empty the lists of
+//    every array.
 //    Checked (OpenMP builds, at 1 and 8 threads): the chunks of `x`, rewritten
 //    to `true` in a region, are still queued while another bool array built
 //    in that region lives and once it is destroyed, and the region's end
@@ -281,11 +282,12 @@ int run_bool_construct()
 
 // ── 3. the array a second value is registered under goes away ───────────────
 //
-// array_info_map_[v] points at the array_info member of the LAST array that
-// declared v, and the passes drain only the values of that map. `c` and `a`
-// both declare v1, `a` last; then `a` goes (destroyed, cleared, copy- or
-// move-assigned from an array of v2). `c`, rewritten to v1 in a region, must
-// still be compressed by the region's end as in the control run.
+// The passes drain only the values of array_info_map_, whose record of a value
+// is a copy that belongs to the value: every array that declares it shares it,
+// and it must outlive each of them. `c` and `a` both declare v1, `a` last; then
+// `a` goes (destroyed, cleared, copy- or move-assigned from an array of v2, or
+// swapped with it, that array then destroyed). `c`, rewritten to v1 in a region,
+// must still be compressed by the region's end as in the control run.
 
 enum class Gone
 {
@@ -429,15 +431,15 @@ int run_owner_gone()
 //
 // The arrays with no second value are drained under the key T{}: its record
 // in array_info_map_ (at the sentinel index) and a candidate list per rank
-// (register_no_second_value_key). `y` declares 5, then T{}: T{} is now a
-// real second value of `y`, and its registration must not replace the T{}
+// (register_no_second_value_key). `y` declares 5, then T{}: `y` is back to
+// having no second value. Registered as a new value, T{} would replace the T{}
 // key's list -- the chunks `x` (no second value) queued there, rewritten to
 // T{} in the region, would be dropped, their dedup flags still set, and the
 // region's end would leave them materialised.
 // Twice: inside the region (outside set_second_value()'s contract, which asks
-// for a sequential point, but where the lost candidates show), and before it
-// (the documented use: nothing queued yet, but the T{} record took a real
-// index -- arrays with no second value were then drained to a block of T{}).
+// for a sequential point, but where lost candidates show), and before it (the
+// documented use: nothing queued yet, but the T{} record must keep the sentinel
+// index, or arrays with no second value would be drained to a block of T{}).
 
 using DblArr = zero_or_value::Array<double>;
 

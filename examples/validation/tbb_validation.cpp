@@ -36,19 +36,23 @@
 //     serial point;
 //   - the index form, step 1 and step 3 (the elements the step skips keep the
 //     previous phase's values);
-//   - in every piece: in_parallel() and the application phase are on, the
-//     rank is the thread's (get_thr_rank_fast() == shrink_array::thread_rank()), below
-//     the capacity, the same for a thread all phase long and distinct between
-//     threads; after the call: no phase, no parallel;
+//   - in every piece: in_parallel() and the application phase are on (std
+//     backend), the rank is the thread's (get_thr_rank_fast() ==
+//     shrink_array::thread_rank()), below the capacity, the same for a thread
+//     all phase long and distinct between threads; after the call: no phase, no parallel;
 //   - work in the phase: one index per array (grain 1), each compresses its
 //     array in the middle of its piece (a pass on the calling thread: no team
 //     of the std backend in the phase), rewrites part of it and writes its share of
 //     a shared array, one write in 7 deferred (test_hooks::force_defer_every,
-//     check builds) -- drained by the adaptor's finalize_parallel_phase();
+//     where chunk_config::concurrent_passes) -- drained by the adaptor's
+//     finalize_parallel_phase();
 //   - a nested oneapi::tbb::parallel_for inside the body, with phase_body();
 //   - a body that throws: the exception reaches the caller, the phase is
 //     closed, and the next call runs normally; a step of 0 is refused
 //     (std::invalid_argument, as TBB) before any phase opens;
+//   - chunks put back to T{} by a call are folded when it returns;
+//   - the index form up to the ends of its index type (int, std::size_t): every
+//     index once, none other;
 //   - the library's own teams on TBB's threads (use_tbb_for_library_teams()):
 //     2000 teams with a static loop, a barrier, a single and a dynamic loop,
 //     every rank above 0 on a TBB thread; then 500 more from a second thread
@@ -66,7 +70,7 @@
 //   std::vector that received the same writes.
 //
 // Std and serial builds with CHUNK_WITH_TBB=ON (CMake registers it there):
-// an OpenMP build refuses the adaptor. Exit 0 = every element matches.
+// an OpenMP build refuses the adaptor. Exit 0 = every check holds, 1 otherwise.
 
 #include <algorithm> // std::max, std::min
 #include <atomic>    // std::atomic
@@ -317,7 +321,7 @@ int index_form(const char* label, long N, int phases, long step, const Scenario<
     int         fails = 0;
     for (int p = 0; p < phases; ++p)
     {
-        // The piece check once per index here: the index form has no piece hook.
+        // The piece check at one index in run_len: the index form has no piece hook.
         auto f = [&](long i)
         {
             if (i % run_len == 0)
@@ -517,7 +521,7 @@ int nested(const char* label, long N, int phases, const Scenario<T>& sc)
 
 /// @brief A call leaves nothing for a later pass: chunks written varied, then put back to T{}
 ///        by a second call, are folded when it returns -- on the serial backend too, where
-///        finalize_parallel_phase() drains the zero_any family's backlog (audit B7).
+///        finalize_parallel_phase() drains the zero_any family's backlog.
 template <typename T>
 int folded_by_the_call(const char* label, const Scenario<T>& sc)
 {
@@ -533,6 +537,7 @@ int folded_by_the_call(const char* label, const Scenario<T>& sc)
                                             arr[i] = T(0);
                                         }
                                     });
+    pass_of_aggressive_mode(); // the calls leave the queue to the writers in that mode
     const int left = arr.written_chunk_count();
     println("[{}/folded {}] {}: {} chunk(s) left materialised after the call", variant_name(), label,
             left == 0 ? "OK" : "FAIL", left);
@@ -614,7 +619,7 @@ int throwing_body(const char* label, long N, const Scenario<T>& sc)
 }
 
 // The count of the index form, where last - first or step - 1 added to it overflows the index:
-// it wrapped to 0 (no index run, silently) or went through a signed overflow.
+// computed in the index type, it would wrap to 0 (no index run, silently) or be a signed overflow.
 static_assert(shrink_array::tbb::internal::iterations<std::size_t>(0, SIZE_MAX, 2) == (SIZE_MAX / 2) + 1);
 static_assert(shrink_array::tbb::internal::iterations<int>(0, INT_MAX, 2) == (INT_MAX / 2) + 1UL);
 static_assert(shrink_array::tbb::internal::iterations<int>(INT_MIN, INT_MAX, 1) == UINT_MAX);

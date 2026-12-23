@@ -40,11 +40,7 @@ inline std::size_t FlatAddressSet::find_slot(std::uintptr_t key) const noexcept
 
 inline bool FlatAddressSet::insert(std::uintptr_t key, unsigned tag)
 {
-    // At most half full: short probe chains, and a free slot always exists.
-    if ((size_ + 1) * 2 > slots_.size())
-    {
-        grow();
-    }
+    reserve_more(1);
     const std::size_t i = find_slot(key);
     if (slots_[i] != 0)
     {
@@ -53,6 +49,15 @@ inline bool FlatAddressSet::insert(std::uintptr_t key, unsigned tag)
     slots_[i] = key | (static_cast<std::uintptr_t>(tag) & tag_mask);
     ++size_;
     return true;
+}
+
+inline void FlatAddressSet::reserve_more(std::size_t n)
+{
+    // At most half full: short probe chains, and a free slot always exists.
+    while ((size_ + n) * 2 > slots_.size())
+    {
+        grow();
+    }
 }
 
 inline bool FlatAddressSet::contains(std::uintptr_t key) const noexcept
@@ -105,8 +110,8 @@ inline std::size_t FlatAddressSet::erase(std::uintptr_t key, unsigned* tag) noex
 inline void FlatAddressSet::grow()
 {
     const std::size_t           new_size = slots_.empty() ? std::size_t{16} : slots_.size() * 2;
-    std::vector<std::uintptr_t> old(new_size, 0);
-    old.swap(slots_); // throws before any change if the allocation fails
+    std::vector<std::uintptr_t> old(new_size, 0); // may throw: nothing changed yet
+    old.swap(slots_);
     mask_  = new_size - 1;
     shift_ = 64U - static_cast<unsigned>(std::countr_zero(new_size));
     for (const std::uintptr_t slot : old)

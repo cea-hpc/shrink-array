@@ -18,8 +18,8 @@
  * @file example_utils.h
  * @brief What the example programs (simple_array, vectorisation_demo,
  *        multi_mat) and shrink_bench share, none of it about the library: the
- *        memory figure in MiB and the memory_mo.txt the scripts collect, and
- *        the random seed kept in a file so that a run can be replayed.
+ *        memory figure in MiB, also left in memory_mo.txt, and the random seed
+ *        kept in a file so that a run can be replayed.
  */
 
 #pragma once
@@ -47,8 +47,8 @@ inline double bytes_to_mib(double bytes)
     return bytes / bytes_per_mib;
 }
 
-/// @brief Write @p mib to memory_mo.txt in the working directory, for the
-///        scripts that collect a run's memory (python/bench_and_test.py...).
+/// @brief Write @p mib to memory_mo.txt in the working directory. The python scripts
+///        do not read it: they parse the "Memory consumption" lines of the output.
 /// @param mib the figure, in MiB
 inline void write_memory_mo(double mib)
 {

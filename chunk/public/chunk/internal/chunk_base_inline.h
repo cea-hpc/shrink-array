@@ -27,18 +27,18 @@
 #include <cstring> // std::memset, std::strerror, std::memcpy (load_element)
 #include <vector>  // std::vector
 
-#include "chunk/internal/chunk_base.h"                 // the declarations these bodies belong to
-#include "chunk/config.h"                              // build_config::use_fast_alloc, chunk_config::
-#include "chunk/internal/chunk_stats.h"                // inc_chunk_read_sync / _cross (CHUNK_STATS)
-#include "chunk/internal/pool_ledger.h"                // CHUNK_LEDGER_PARK / CHUNK_LEDGER_RELEASE
-#include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_IN_PARALLEL_REGION
-#include "chunk/internal/deferred_op_pool.h"           // DeferredOperationBase, DeferredOpDeleter, DeferredOpPtr
-#include "chunk/internal/deferred_ops_storage.h"       // DeferredOpsStorage
-#include "chunk/internal/freepath_counters.h"          // CHUNK_FREEPATH_INC
-#include "chunk/internal/invariant_check.h"            // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/read_reclaim.h"               // read_reclaim::defer_release
-#include "chunk/internal/value_slab.h"                 // value_slab_request (the value slabs' size)
-#include "fast_allocators/internal/svalloc.h"          // svfree
+#include "chunk/internal/chunk_base.h"           // the declarations these bodies belong to
+#include "chunk/config.h"                        // build_config::use_fast_alloc, chunk_config::
+#include "chunk/internal/chunk_stats.h"          // inc_chunk_read_sync / _cross (CHUNK_STATS)
+#include "chunk/internal/pool_ledger.h"          // CHUNK_LEDGER_PARK / CHUNK_LEDGER_RELEASE
+#include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_IN_PARALLEL_REGION
+#include "chunk/internal/deferred_op_pool.h"     // DeferredOperationBase, DeferredOpDeleter, DeferredOpPtr
+#include "chunk/internal/deferred_ops_storage.h" // DeferredOpsStorage
+#include "chunk/internal/freepath_counters.h"    // CHUNK_FREEPATH_INC
+#include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/read_reclaim.h"         // read_reclaim::defer_release
+#include "chunk/internal/value_slab.h"        // value_slab_request, value_slab_request_serial (the value slabs' size)
+#include "fast_allocators/internal/svalloc.h" // svfree
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/same_value.h"                 // same_value
 
@@ -48,9 +48,8 @@ namespace shrink_array
 template <typename T, typename Derived>
 void ChunkBase<T, Derived>::free_block_to_pool(this Derived& self, [[maybe_unused]] int thr_rank, T* val)
 {
-    // A pass that may run while other threads read (read_reclaim::PassScope:
-    // perform_compression, compress() inside a region) collects the buffer
-    // instead: a reader may still hold it between its `values` load and its
+    // A pass that may run while other threads read (read_reclaim::PassScope) collects
+    // the buffer instead: a reader may still hold it between its `values` load and its
     // element load. The pass releases it here, after one grace period.
     if (read_reclaim::defer_release(&ChunkBase::release_deferred_block, &self, thr_rank, val))
     {
@@ -85,9 +84,8 @@ void ChunkBase<T, Derived>::free_block_to_pool(this Derived& self, [[maybe_unuse
             }
             else if (slab && slab->owner && (slab->owner_rank < 0 || !CHUNK_PMP_IN_PARALLEL_REGION))
             {
-                // Owned by another instance (another key, or another rank while
-                // no region is open): its chains are safe to touch -- free it
-                // where it came from instead of parking it for the drain.
+                // Owned by another instance (another key, or another rank with no region
+                // open): free it where it came from instead of parking it for the drain.
                 CHUNK_FREEPATH_INC(freed);
                 CHUNK_LEDGER_RELEASE(val, "free_block_to_pool.free_to_owner");
                 using AllocT = std::remove_reference_t<decltype(allocator)>;
@@ -104,14 +102,10 @@ void ChunkBase<T, Derived>::free_block_to_pool(this Derived& self, [[maybe_unuse
                 else
                 {
                     // Do NOT push a foreign block onto ANOTHER thread's free-list: the
-                    // unsynchronised push races with the owner's own pop/push (vector
-                    // corruption), and a later free_elem_pow2 would route the block to the
-                    // wrong allocator's lists (delete / munmap of a live block). Same rule
-                    // as recycle() on the op pool side.
-                    //
-                    // Keep it on the LOCAL free-list: is_free_able_elem is false for it, so
-                    // it is never freed locally, only reused directly; the owning slab
-                    // releases it at teardown. Bounded leak, not a UAF.
+                    // unsynchronised push races with the owner's pop/push, and a later
+                    // free_elem_pow2 would route it to the wrong allocator (live block
+                    // deleted). Kept on the LOCAL list: holds_live() is false for it,
+                    // so it is only reused; the owning slab releases it at teardown.
                     CHUNK_FREEPATH_INC(kept_nomigrate);
                     CHUNK_LEDGER_PARK(val, "free_block_to_pool.keep_local_no_migrate");
                     ll_block_free_thr.push_back(val);
@@ -122,8 +116,7 @@ void ChunkBase<T, Derived>::free_block_to_pool(this Derived& self, [[maybe_unuse
     else
     {
         // Ledger LIVE -> FREE, before the svfree while the pointer is still ours: otherwise
-        // malloc re-hands the page to a later allocation and on_block_alloc sees it still
-        // LIVE (spurious invariant failure). free_values is the other such path.
+        // malloc can re-hand the page and on_block_alloc sees it still LIVE.
         CHUNK_LEDGER_RELEASE(val, "free_block_to_pool.fast_alloc::svfree");
         fast_alloc::svfree(val);
     }
@@ -150,19 +143,18 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
     auto* const chunk_ptr = static_cast<Derived*>(const_cast<ChunkDeferredOpsPolicy*>(this)); // NOSONAR(cpp:S859)
 
     // ── Enqueue vs cross-thread flush: PER-RANK shard lock ────────────────
-    // The requirement is pairwise (flusher of rank r <-> writer of rank r), which is what
-    // xflush_lock_rank[thr_rank] provides. Do not replace it by a back-off on a GLOBAL flush
-    // counter: under read-heavy phases flushes are quasi-permanent and writers convoy in a
-    // spin while pending ops cannot drain (it dominated the profile at high thread counts).
-    // Owner-recursive: a drain's write_body may re-enter here on the own rank.
+    // The requirement is pairwise (flusher of rank r <-> writer of rank r). Do not replace
+    // it by a back-off on a GLOBAL flush counter: under read-heavy phases flushes are
+    // quasi-permanent and writers convoy in a spin. Owner-recursive: a drain's write_body
+    // may re-enter here on the own rank.
     //
-    // announce_write/end_write are the writer half of the compressor-yield protocol (start()
-    // spins on any_thread_writing), orthogonal to map safety.
+    // announce_write/end_write raise this rank's writer flag meanwhile, orthogonal to map
+    // safety.
     using Policy = WriteCompressSyncPolicy<typename Derived::ProxyType>;
 
     CompressionManager<T, Derived>::enqueue_lock(thr_rank);
-    // The flag holds enqueue_tag(), not chunk_ptr: the flushers need a raised flag,
-    // the compressor's window must not wait for an enqueue on the chunk it marked.
+    // The flag holds enqueue_tag(), not chunk_ptr: the compressor's window
+    // (any_thread_writing_on_marked) must not wait for an enqueue on the chunk it marked.
     Policy::announce_write(thr_rank, Policy::enqueue_tag()); // flag + fence, one Dekker verb
 
     // The container steps below allocate, and ankerl's maps can throw. Callers are noexcept,
@@ -179,10 +171,9 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
         }
 
         // ── Same-offset re-enqueue: REPLACE, do not double-count ──────────────
-        // A second deferred write to the SAME offset on the SAME rank supersedes the queued
-        // one. Do not use a blind `map[elem_offset] = op`: the counters would count both, drift up and
-        // never return to zero (any_pending_ops pinned), and the replaced op would leak.
-        // Publish/inc only for NEW entries; for a replacement the count is already right.
+        // A blind `map[elem_offset] = op` would make the counters count both, never return
+        // to zero (any_pending_ops pinned) and leak the replaced op. Publish/inc only for
+        // NEW entries.
         const auto it_existing = ops_map_ptr->find(elem_offset);
         if (it_existing != ops_map_ptr->end())
         {
@@ -193,11 +184,11 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
         {
             // Publish the per-chunk counter BEFORE inserting: the read gate is
             // `dirty && pending_any()`, so pending>0 must hold for the op's whole lifetime
-            // (flushers see the op via the Dekker write flag, not this counter).
+            // (the flushers find the op in the map, under the shard lock).
             chunk_ptr->pending_publish(thr_rank); // owner-tagged; no-op when counterless
             (*ops_map_ptr)[elem_offset] = DeferredOpPtr(static_cast<DeferredOperationBase*>(op), DeferredOpDeleter{});
-            // Publish globally BEFORE releasing the writing flag, so a flusher that
-            // observes !is_thread_writing(r) and proceeds to scan also observes it.
+            // Publish globally BEFORE releasing the shard lock, so a flusher that drains
+            // the op also observes the count it then subtracts.
             CompressionManager<T, Derived>::inc_pending_ops(thr_rank);
         }
     }
@@ -211,13 +202,11 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
     CompressionManager<T, Derived>::enqueue_unlock(thr_rank);
 
     // ── Bounded backlog drain ─────────────────────────────────────────────────
-    // Writes do not flush, so a write-only phase could grow this rank's backlog without bound.
-    // Past the threshold, drain OUR OWN rank -- after end_write and enqueue_unlock (no flag or
-    // lock held), and never while replaying a flush (flush_deferred re-enters here).
-    //
-    // Not while a compressor is stealing: the write was deferred because of it, and
-    // flush_deferred() would park the writer for the whole compression. The fast path
-    // (write_with_optional_lock_impl) honours the threshold on the next direct write.
+    // A write-only phase could grow this rank's backlog without bound. Past the threshold,
+    // drain OUR OWN rank, after end_write and enqueue_unlock (no flag or lock held), never
+    // while replaying a flush, and not while a compressor is stealing (flush_deferred()
+    // would park the writer for the whole compression; the fast path honours the
+    // threshold on the next direct write).
     {
         using CM = CompressionManager<T, Derived>;
         if (!CM::in_flush_replay && !CM::is_hard_compression_inflight() &&
@@ -231,15 +220,12 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::to_be_queued_for_deferred_process
 template <typename T, typename Derived>
 void ChunkDeferredOpsPolicy<T, Derived, true>::wait_for_availability([[maybe_unused]] int elem_offset) const
 {
-    // No pre-wait for compressors here, and never on a predicate that counts DRIVERS: under
-    // load it is quasi-permanently non-zero, every reader piles into the spin, and it is the
-    // deadlock anti-pattern documented on hard_inflight_. flush_chunk_all_ranks() already
-    // provides the only ordering that matters: begin_flush(self_rank) blocks any future
-    // compressor start(), then the drain waits out in-flight stealers (driver-only threads
-    // steal nothing).
+    // No pre-wait for compressors here, and never on a predicate that counts DRIVERS (the
+    // deadlock anti-pattern documented on hard_inflight_). flush_chunk_all_ranks() provides
+    // the only ordering that matters: announce_flush() blocks any future compressor start(),
+    // then it waits out the in-flight stealers before it drains.
 
-    // CHUNK_STATS: the SLOW sync path. read_sync / (read + read_const) is the share of accesses
-    // that pay synchronisation at all.
+    // CHUNK_STATS: the SLOW sync path.
     if constexpr (chunk_config::stats)
     {
         inc_chunk_read_sync<Derived>();
@@ -248,10 +234,8 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::wait_for_availability([[maybe_unu
     auto* const chunk_ptr = static_cast<Derived*>(const_cast<ChunkDeferredOpsPolicy*>(this)); // NOSONAR(cpp:S859)
 
     // ── Stage 1: drain OUR OWN rank only ───────────────────────────────────
-    // sync_chunk runs on the write operators too, so the dominant case is a thread re-touching
-    // a chunk whose pending op is ITS OWN. Draining self_rank costs one (recursive, usually
-    // uncontended) lock; do not go straight to the full walk, which makes every written element
-    // pay O(threads) lock traffic. The per-chunk counter (pending_any()) says when it sufficed.
+    // The dominant case is a thread re-touching a chunk whose pending op is ITS OWN. Do not
+    // go straight to the full walk: every written element would pay O(threads) lock traffic.
     static_cast<void>(CompressionManager<T, Derived>::flush_chunk_all_ranks(chunk_ptr, /*self_only=*/true));
     if (!chunk_ptr->pending_any())
     {
@@ -284,11 +268,10 @@ void DeferredReadGate<Derived, DeferReadGate::precise>::pending_publish(this Der
         auto cur = static_cast<uint32_t>(pending.load(std::memory_order_acquire));
         for (;;)
         {
-            // count = SIGNED 20-bit (two's complement): a transient
-            // over-retire goes NEGATIVE (pending_any() false) and
-            // self-heals at the next publish. Never clamp it: a clamp
-            // leaves the count inflated after an over-retire, so the gates
-            // stick and the drains run hyperactive.
+            // count = SIGNED 20-bit: a transient over-retire goes NEGATIVE
+            // (pending_any() false) and self-heals at the next publish. Never
+            // clamp it: the count would stay inflated, the gates would stick
+            // and the drains run hyperactive.
             const int32_t  cnt      = sign_extend_count(cur);
             const uint32_t own      = cur >> count_bits;
             const uint32_t nown     = (cnt <= 0 || own == me) ? me : owner_multi;
@@ -323,10 +306,9 @@ void DeferredReadGate<Derived, DeferReadGate::precise>::pending_retire(this Deri
                                               std::memory_order_acquire))
             {
                 // Check builds stop on an over-retire: negative, pending_any()
-                // is false, and a publish from -1 leaves 0 with an op queued
-                // (what the force flushes work around). publish runs BEFORE
-                // the insert, so this is a double count, not a race. Release
-                // builds keep the self-healing semantics above.
+                // is false, and a publish from -1 leaves 0 with an op queued.
+                // publish runs BEFORE the insert, so this is a double count,
+                // not a race. Release builds self-heal (above).
                 if constexpr (build_config::any_check)
                 {
                     if (ncnt < 0) [[unlikely]]
@@ -356,14 +338,11 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
     const auto& self = static_cast<const Derived&>(*this);
     T*          values_loc;
 
-    // The per-thread reuse list is not always sized here (fast-alloc builds
-    // never park in the legacy store; a geometry born from a re-chunk has no
-    // per-size list): find_reuse_list() is bounds-checked and
-    // answers nullptr for a slot never sized. Do not index the list directly.
+    // Do not index the reuse list directly: it is not always sized (fast-alloc
+    // builds, a geometry born from a re-chunk); find_reuse_list() answers nullptr.
     //
-    // The reuse list of THIS array on this rank (thread_alloc_key(), primed by
-    // the proxy next to the geometry): a block taken here comes from the
-    // array's own slabs, so affinity survives recycling.
+    // The list of THIS array on this rank (thread_alloc_key(), primed by the
+    // proxy): affinity survives recycling.
     const unsigned int alloc_key = thread_alloc_key();
     CHUNK_FREEPATH_ALLOC(alloc_key);
     // Churn measurement (churn_counters.h): one materialisation of the
@@ -382,9 +361,8 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
         values_loc = ll_block_free_thr.back();
         CHUNK_CHECK_VALUES_PTR(values_loc, "freelist.pop");
         ll_block_free_thr.pop_back();
-        // Ledger: parked -> LIVE, recorded BEFORE the memset so a concurrent
-        // free of the same block trips on the state mismatch instead of
-        // racing the init undetected.
+        // Ledger: parked -> LIVE, BEFORE the memset so a concurrent free of the
+        // same block trips on the state mismatch.
         CHUNK_LEDGER_POP(values_loc, "allocate_chunk_internal.freelist_pop");
         init_reused(values_loc);
     }
@@ -449,7 +427,7 @@ T* ChunkAllocPolicy<T, Derived, false>::allocate_chunk_internal([[maybe_unused]]
     {
         T* const values_loc = self.get_chunk_allocator(0).alloc();
         CHUNK_CHECK_VALUES_PTR(values_loc, "alloc.fast_serial");
-        // Ledger: FREE -> LIVE, as in the OpenMP variant.
+        // Ledger: FREE -> LIVE, as in the threaded variant.
         CHUNK_LEDGER_ALLOC(values_loc, "allocate_chunk_internal.fast_serial");
         init_fresh(values_loc);
 
@@ -492,13 +470,10 @@ void ChunkDeferredOpsPolicy<T, Derived, true>::reclaim_value(T* values_loc, int 
 {
     const auto& self = static_cast<const Derived&>(*this);
     // Ledger: LIVE -> parked. This block was just allocated by create_value
-    // and lost the install CAS; parking a block that is not LIVE (e.g. one
-    // another thread already owns) trips here.
+    // and lost the install CAS.
     CHUNK_LEDGER_PARK(values_loc, "reclaim_value");
-    // CHUNK_STATS: allocate_chunk_internal() counted this buffer as created and
-    // allocated (or reused); it never became the chunk's. Released without a
-    // compression, so the live figures (create - compress - released, alloc +
-    // reused - freed) do not keep one buffer per lost CAS.
+    // CHUNK_STATS: allocate_chunk_internal() counted this buffer; count it released
+    // so the live figures do not keep one buffer per lost CAS.
     if constexpr (chunk_config::stats)
     {
         add_chunk_released<Derived>(1, chunk_buffer_bytes<Derived, T>(alloc_chunk_count()));
@@ -592,7 +567,9 @@ void ChunkDynamicAllocPolicy<T, Derived, true>::register_chunk_size_serial(unsig
     // value pool sharing it with the deferred-op pool lets a freed slab of
     // one be reobtained by the other, corrupting both pools' slab lists.
     allocator->set_arena(fast_alloc::ArenaKind::value);
-    allocator->init(static_cast<size_t>(Derived::storage_units(size)), static_cast<uintptr_t>(block_size),
+    allocator->init(static_cast<size_t>(Derived::storage_units(size)),
+                    static_cast<uintptr_t>(
+                        value_slab_request_serial(block_size, Derived::storage_units(const_buffer_size) * sizeof(T))),
                     chunk_config::value_slab_reserve);
     allocator_pool_serial_->emplace(size, std::move(allocator));
 }
@@ -881,11 +858,9 @@ T ChunkBase<T, Derived>::operator[](this const Derived& self, int offset) noexce
         }
     }
 
-    // ONE element_at(): maybe() is a no-op outside check builds, but its
-    // argument is still evaluated -- a whole read section (two sequence
-    // stores, one of them a release, and an acquire load of `values`) whose
-    // ordering the compiler must keep. Every read paid two (perf annotate,
-    // Grace: the release store of the second section held the read).
+    // ONE element_at(): maybe() is a no-op outside CHUNK_DO_CHECK builds, but its
+    // argument is still evaluated -- a whole read section, whose ordering the
+    // compiler must keep.
     const T value = self.element_at(offset);
     // A chunk does not know its index in the array: the position in the chunk.
     chunk_config::CheckNaN<chunk_config::do_check>::maybe(value, static_cast<long>(offset), false);
@@ -1314,7 +1289,7 @@ template <bool Relaxed>
     // A pure read is bracketed by a ReadSection (read_reclaim.h): a
     // compression pass running in the same region waits for it before it
     // releases the buffer this read may have loaded. The Relaxed reads are
-    // the compressor's own scans and the marking filter: not bracketed.
+    // the marking filter's, in its own write session: not bracketed.
     if constexpr (Relaxed)
     {
         return self.template element_at_unguarded<true>(offset);
@@ -1458,8 +1433,8 @@ template <bool Relaxed>
     const T* const vals = Relaxed ? self.values_load() : self.values_load_for_read(dep);
     // TEST KNOB (test_hooks.h): widens the load -> dereference window
     // a concurrent compressor's CAS + free can fall into. Compiled out
-    // unless CHUNK_TEST_READ_DELAY_EVERY > 0, and then only on threads
-    // that opted in. Not on the Relaxed (scan) reads.
+    // without CHUNK_TEST_HOOKS or CHUNK_TEST_READ_DELAY_EVERY > 0, and only on
+    // threads that opted in. Not on the Relaxed (scan) reads.
     if constexpr (!Relaxed)
     {
         test_hooks::maybe_read_delay();
@@ -1509,7 +1484,7 @@ template <bool Relaxed>
     if constexpr (is_packed)
     {
         // raw-read: load_at -- each caller holds a ReadSection, scans a claimed chunk or reads a shared constant
-        return elem_get(vals, static_cast<std::size_t>(offset)); // relaxed word load under OpenMP
+        return elem_get(vals, static_cast<std::size_t>(offset)); // relaxed word load if threaded
     }
     else if constexpr (Relaxed)
     {

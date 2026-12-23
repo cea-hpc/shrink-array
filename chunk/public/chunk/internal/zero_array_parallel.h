@@ -22,7 +22,8 @@
  *        isolated in its own mixin so that it disappears from a build without it.
  *
  * @details FastBlockSupport<Derived, use_fast_block_compression> carries the
- *          fast-block compression pass, whose gate is stricter than threaded.
+ *          fast-block compression pass, gated by that constant (equal to
+ *          build_config::threaded, config.h), not by ParallelSupport's.
  *          ParallelSupport (array_chunk_parallel_common.h) carries what all the
  *          variants share under threads.
  *
@@ -45,7 +46,7 @@ namespace shrink_array::zero
  *
  * @details zero's copy of zero_or_value::FastBlockSupport (zero_or_value_array_parallel.h). Its
  *          call sites (zero::Array::resize and zero::Array::compress) guard with the same
- *          constexpr, and so still name a declared member in every mode.
+ *          constexpr.
  */
 template <typename Derived, bool Enabled = chunk_config::use_fast_block_compression>
 class FastBlockSupport;

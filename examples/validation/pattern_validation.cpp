@@ -40,14 +40,11 @@
  *               family's machinery runs for pattern::Array: its own manager,
  *               candidate lists and tables);
  *            B  every fifth element of the uniform and motif chunks rewritten;
- *            C  the uniform chunks made uniform again at a new value. Not
- *               all of them compress, in zero_any as here: a chunk whose LAST
- *               write lands on an element B changed (old value neither
- *               constant) is not queued, the write-path marking only queues
- *               a write from or to one of the chunk's two constants.
- *               pattern::Array also queues a chunk whose first or last element
- *               is written (its completion rule, docs/algo_pattern.md,
- *               section 4): every uniform chunk is compressed again;
+ *            C  the uniform chunks made uniform again at a new value.
+ *               pattern::Array compresses every one of them: it queues a chunk
+ *               whose first or last element is written (its completion rule,
+ *               docs/algo_pattern.md, section 4). zero_any marks on the values
+ *               alone, so it may leave some;
  *            D  a copy (equal, then unequal after one write in it);
  *            E  a move (the source left empty);
  *            F  a shrinking then a growing resize (std::vector semantics);
@@ -107,25 +104,21 @@
  *          S  (dynamic geometry) the advisor's motif forecast: a connectivity --
  *             one motif, regular offsets -- keeps its motifs at twice the chunk
  *             size, and the model says the coarsening gains; four local motifs
- *             with irregular offsets lose them, and the model says it loses (the
- *             advisor once saw only the metadata gain: a x51 re-chunk).
+ *             with irregular offsets lose them, and the model says it loses.
  *          T  install_motif() once MotifRegion<T> has no segment left (every
  *             segment taken by another motif size; unsigned short, which no
  *             other case uses): refused, counted in MotifStats::full, the chunk
- *             left at the first constant, and written afterwards like any other
- *             (it used to store a null motif pointer: a fault at the first read).
+ *             left at the first constant, and written afterwards like any other.
  *          U  a connectivity written in bulk (copy_range, copy_range_mt from every
  *             thread, transform_ranges_mt) over chunks holding random values:
- *             compressed to motifs at the next pass, as written element by element
- *             (the bulk paths used to queue only a chunk that could be uniform).
+ *             compressed to motifs at the next pass, as written element by element.
  *          V  after T, reclaim_motifs(): every segment left without a motif goes
  *             back to the region -- other sizes fill it again, three times over, with
  *             no new identifier -- and the motif a chunk points at stays.
- *          X  install_motif() gives its chunk the motif type (a path rebuilding a
- *             constant chunk from its type would have made it the first value);
- *             the last element below size() of a partial last chunk is a completion
- *             write (only the chunk's last element was); reclaim_motifs() inside a
- *             parallel region is refused and counted (MotifStats::refused_parallel).
+ *          X  install_motif() gives its chunk the motif type; the last element below
+ *             size() of a partial last chunk is a completion write; reclaim_motifs()
+ *             inside a parallel region is refused and counted
+ *             (MotifStats::refused_parallel).
  *          W  (check builds) a raw store into a motif, which every chunk pointing at
  *             it would read, ends the process, in a child of this harness: a(i) = v
  *             without alloc_chunk() at operator()'s check, a store through the motif's
@@ -169,8 +162,8 @@ static_assert(chunk_config::use_zero_any, "pattern_validation runs in the zero_a
 
 static int fails = 0;
 
-/// @brief End a write phase. Serial zero_any has no between-region pass: run
-///        the writers' pass of @p Arr.
+/// @brief End a write phase. Without OpenMP, also run the pass of @p Arr: a
+///        serial finalize_parallel_phase() leaves the queue alone in aggressive mode.
 template <typename Arr>
 static void end_phase()
 {
@@ -178,6 +171,7 @@ static void end_phase()
     {
         shrink_array::finalize_parallel_phase();
     }
+    validation::pass_of_aggressive_mode();
     if constexpr (!build_config::use_openmp)
     {
         Arr::make_block_compression();
@@ -602,9 +596,9 @@ static void motif_state(const char* tname, long nch)
             expect_true("L  the new motif shared", materialised(arr2, 1) < n_motif2);
         }
     }
-    // L, by *=, /= and %=: apply_atomic_op(), not arithmetic_assign(). It took a
-    // motif chunk for materialised and stored into the shared motif, which every
-    // chunk on it reads (operators_validation, 48 threads and more).
+    // L, by *=, /= and %=: apply_atomic_op(), not arithmetic_assign(). It must
+    // materialise a motif chunk, never store into the shared motif, which every
+    // chunk on it reads.
     {
         std::vector<T> ref3(static_cast<std::size_t>(n), T{});
         Arr            arr3(n);
@@ -653,9 +647,8 @@ static void motif_state(const char* tname, long nch)
         expect_eq("L2 motif chunks materialised", materialised(arr3, 2), n_motif3);
     }
     // L3: a result equal to the chunk's OFFSET. The motif chunk counts as compressed
-    // for the write engine, and its slot holds the offset: the shortcut "the result
-    // is the second value, nothing changes" took the offset for one, dropped the
-    // write and then read the motif without its offset (a CRITICAL failure).
+    // for the write engine, but its slot holds the offset, not a second value: the
+    // shortcut "the result is the second value, nothing changes" must not apply.
     // Chunk 2 at offset 0, its element 5 at 13, times 0.
     {
         std::vector<T> ref4(static_cast<std::size_t>(n), T{});
@@ -734,10 +727,9 @@ static void fill_over_motifs(const char* tname, long nch)
     expect_same("M  after a pass", arr, ref);
 }
 
-/// @brief Case U (audit B6): a connectivity written in bulk -- copy_range, copy_range_mt from
-///        every thread, transform_ranges_mt -- over chunks that hold a buffer (random values)
-///        compresses to motifs at the next pass, as when written element by element. The bulk
-///        paths queued only a chunk that could be uniform, which a motif is not.
+/// @brief Case U: a connectivity written in bulk -- copy_range, copy_range_mt from every
+///        thread, transform_ranges_mt -- over chunks that hold a buffer (random values)
+///        compresses to motifs at the next pass, as when written element by element.
 template <typename T>
 static void bulk_motifs(const char* tname, long nch)
 {
@@ -833,8 +825,7 @@ static void motif_compression(const char* tname, long nch)
     };
     // A first sighting leaves its chunk materialised: one per motif, one per thread when the
     // threads' passes see it at once, and a few more: the probation tag has 8 bits, so two
-    // chunks can count as one sighter (find_or_admit()). A bound, not a count: 55 of 64 came
-    // up at 8 threads on a loaded machine, every element right.
+    // chunks can count as one sighter (find_or_admit()). A bound, not a count.
     const long first_sightings = 2L * CHUNK_PMP_MAX_THREADS;
 
     // M: the connectivity written in order.
@@ -1120,8 +1111,7 @@ static void motif_region_full(const char* tname)
     expect_true("  chunk 0 materialised, not a motif", arr.written(0) && !is_motif_chunk(arr, 0));
 
     // V: no chunk points at any of those motifs. The reclaim gives every segment back, so a
-    // new size finds one, the identifiers are reused, and the region can be filled again:
-    // before, the sizes first seen kept their segments for the rest of the process.
+    // new size finds one, the identifiers are reused, and the region can be filled again.
     println("--- pattern::Array<{}>  a reclaim gives the empty segments back", tname);
     expect_eq("V  segments before the reclaim", static_cast<long>(Region::stats().segments),
               static_cast<long>(Region::segment_count));
@@ -1207,8 +1197,8 @@ static void raw_store_stopped(const char* self)
         validation::ProcessOptions opt;
         opt.no_core                                = true;
         const validation::ProcessResult child      = validation::run_self(self, {"--raw-store", how}, opt);
-        const bool                      in_place   = child.output.find("motifs in place") != std::string::npos;
-        const bool                      to_the_end = child.output.find("RAN TO THE END") != std::string::npos;
+        const bool                      in_place   = child.output.contains("motifs in place");
+        const bool                      to_the_end = child.output.contains("RAN TO THE END");
         if (std::string(how) == "alloc")
         {
             expect_true("W  after alloc_chunk(): its chunk alone changes", child.ok() && to_the_end);

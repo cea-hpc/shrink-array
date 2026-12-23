@@ -45,14 +45,14 @@ namespace shrink_array
  *          processed in batches by the compression passes. Since the store is
  *          shared across arrays, a destroyed or re-chunked array must remove
  *          its own entries -- see the remove_from_compress_list_* helpers. The
- *          three variants keep them in different containers (see
+ *          variants keep them in different containers (see
  *          compress_candidates_inline.h).
  *
  *          The members reached through TypeState only are protected:
  *          TypeState's overrides of TypeStateInterface forward to the passes
  *          below.
  *
- * @tparam ChunkT chunk variant template (zero, zero_or_value or zero_any)
+ * @tparam ChunkT chunk variant template (zero, zero_or_value, zero_any or pattern)
  * @tparam T      stored element type
  */
 template <template <typename> class ChunkT, typename T>
@@ -62,10 +62,10 @@ class CompressCandidates
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
 
-    /// @brief Compress every compressible chunk of this type now, ignoring the
-    ///        candidate lists (TypeState::force_compress_all).
+    /// @brief Compress the calling rank's queued candidates of this type now
+    ///        (TypeState::force_compress_all).
     static void force_compress();
-    /// @brief Size the per-rank candidate lists to the team
+    /// @brief Size the per-rank candidate lists to the thread capacity
     ///        (TypeState::resize_candidate_lists).
     static void resize_lists();
     /// @brief Does any of the @p n_thr per-rank candidate lists hold a chunk?
@@ -118,8 +118,8 @@ class CompressCandidates
     [[nodiscard]] static std::pair<int, int> removal_ranks(int nthr, bool own_rank_only) noexcept;
 
     // Serial counterpart of zero_candidates_thr (likewise
-    // zero_any_candidates). Declared in EVERY build, empty under
-    // OpenMP, for the reason given at reuse_lists_by_size_.
+    // zero_any_candidates). Declared in EVERY build, empty in a
+    // threaded one, for the reason given at reuse_lists_by_size_.
     static inline constinit internal::Immortal<ZeroComp<ChunkT, T>> zero_candidates_storage_{};
     static ZeroComp<ChunkT, T>&                                     zero_candidates; // defined below the class (nvc++)
 
@@ -132,7 +132,7 @@ class CompressCandidates
     {
         return size_max_number_of_chunk_to_check_compress.load(std::memory_order_relaxed);
     }
-    // Serial-only on purpose: under OpenMP it would return the always-empty
+    // Serial-only on purpose: in a threaded build it would return the always-empty
     // serial store while the candidates sit per thread, so the constraint makes
     // a call fail to compile there.
     /// @brief The zero_any candidate list (serial builds: a single one).
@@ -163,8 +163,8 @@ class CompressCandidates
      * @param lo first address of the array's chunk_list_ span
      * @param hi one past its last address
      * @param own_rank_only walk the calling thread's list only (removal_ranks()).
-     * @note In plain fast-block-compression builds (GNU, no OMPT) this cleanup is
-     *       the ONLY one: the built-in vec_tup.clear() runs only under OMPT.
+     * @note Without OMPT no pass empties the list for it: compress_rank_queue()
+     *       clears it under OMPT only.
      */
     static void
     remove_from_zero_any_candidates_by_ptr_range(const void* lo, const void* hi, bool own_rank_only = false) noexcept;
@@ -188,8 +188,8 @@ class CompressCandidates
      *
      * @param array_id array index whose candidates are removed
      * @param own_rank_only walk the calling thread's list only (removal_ranks()).
-     * @note OpenMP builds only: a serial build queues no zero_or_value candidate (fast
-     *       block compression is OpenMP-only), so there is nothing to drop.
+     * @note Threaded builds only: a serial build queues no zero_or_value candidate (no
+     *       fast block compression), so there is nothing to drop.
      */
     static void remove_from_zero_or_value_candidates_by_array_id([[maybe_unused]] int array_id,
                                                                  bool                 own_rank_only = false) noexcept;
@@ -207,7 +207,7 @@ class CompressCandidates
 
     /**
      * @brief Rank @p thr's candidate list for second value @p key, or null
-     *        when the key has none (OpenMP builds: the per-rank store).
+     *        when the key has none (threaded builds: the per-rank store).
      * @details A lookup, never operator[]: a miss would insert a null entry, from
      *          the write path, into a map other ranks read (has_queued,
      *          the rank-0 emptiness probe).
@@ -219,11 +219,6 @@ class CompressCandidates
         const auto it       = by_value.find(key);
         return it != by_value.end() ? it->second.get() : nullptr;
     }
-    /// @brief zero_or_value: per rank, one list per second-value index, copied by
-    ///        zero_or_value::Array into zero_or_value_candidates_map_thr when it
-    ///        registers a second value.
-    static inline constinit internal::Immortal<ZeroOrValueCompThr<ChunkT, T>> zero_or_value_candidates_thr_storage_{};
-    static ZeroOrValueCompThr<ChunkT, T>& zero_or_value_candidates_thr; // defined below the class (nvc++)
     /// @brief zero_any's per-rank candidate lists.
     static inline constinit internal::Immortal<ZeroAnyCompThr<ChunkT, T>> zero_any_candidates_thr_storage_{};
     static ZeroAnyCompThr<ChunkT, T>& zero_any_candidates_thr; // defined below the class (nvc++)
@@ -242,9 +237,6 @@ ZeroComp<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_candidates =
 template <template <typename> class ChunkT, typename T>
 ZeroOrValueCompMap<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_or_value_candidates_map_thr =
     CompressCandidates<ChunkT, T>::zero_or_value_candidates_map_thr_storage_.value;
-template <template <typename> class ChunkT, typename T>
-ZeroOrValueCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_or_value_candidates_thr =
-    CompressCandidates<ChunkT, T>::zero_or_value_candidates_thr_storage_.value;
 template <template <typename> class ChunkT, typename T>
 ZeroAnyCompThr<ChunkT, T>& CompressCandidates<ChunkT, T>::zero_any_candidates_thr =
     CompressCandidates<ChunkT, T>::zero_any_candidates_thr_storage_.value;

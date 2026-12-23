@@ -34,14 +34,12 @@
 #include <mutex>     // std::scoped_lock (CHUNK_STATS report only: the size distribution)
 #include <print>     // std::println (the CHUNK_STATS report)
 #include <string>    // std::string (the CHUNK_STATS_JSON line), std::to_string (the size distribution)
-#include <utility>   // std::cmp_greater
 
 #include "chunk/config.h"                              // build_config::chunk_dynamic, threaded
 #include "chunk/internal/singleton.h"                  // Singleton
-#include "chunk/internal/chunk_size_config.h"          // static_chunk_size
 #include "chunk/internal/chunk_size_policy.h"          // active_chunk_size
 #include "chunk/internal/chunk_stats.h"                // per-variant stats reduce/print
-#include "chunk/internal/reflect_fields.h"             // add_fields, append_json (CHUNK_STATS report only)
+#include "chunk/internal/reflect_fields.h"             // append_json (CHUNK_STATS report only)
 #include "chunk/runtime.h"                             // the declarations defined here
 #include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_MAX_THREADS, CHUNK_PMP_RANK_BOUND
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::protocol_name (CHUNK_STATS report only)
@@ -53,7 +51,7 @@ namespace shrink_array
 
 /// @brief Allocation block (slab) size in bytes, computed once by init().
 int Runtime::block_size;
-// No #ifdef _OPENMP: the bodies are TEMPLATES on Registry (see runtime.h), and
+// No #if on the backend: the bodies are templates on Registry (see runtime.h), and
 // only the one this build instantiates below is compiled. Use
 // Singleton<Registry>, never Singleton<TypeStateRegistry>: the calls must stay
 // dependent, or phase-1 lookup rejects the other build's body.
@@ -77,11 +75,9 @@ template struct RuntimeParallelInterface<build_config::threaded, TypeStateRegist
  * @copydoc Runtime::init
  *
  * @details Block size = 2 MiB (15 MiB with @p big_chunk_block) divided by the
- *          thread count, floored at 240 KiB. Each element type scales it to its
- *          width and floors it at one page (value_slab_request).
- *
- * @warning A chunk larger than one block cannot be allocated; only a warning,
- *          as the caller cannot fix the compile-time geometry at run time.
+ *          thread count, floored at 240 KiB. Each element type floors it at
+ *          its largest buffer; a threaded build also scales it to the element's
+ *          width and floors it at one page (value_slab.h).
  */
 void Runtime::init(bool big_chunk_block)
 {
@@ -114,21 +110,12 @@ void Runtime::init(bool big_chunk_block)
                   big_chunk_block, published);
         return;
     }
-    // No floor in pages by default. There was one, at sixteen pages, while an
-    // emptied slab kept its last page (the trailing back-pointer): it capped
-    // that retained share at ~6%. A sweep now gives the slab back whole
-    // (EmptySlabSweep), so the floor only cost memory -- on 64 KiB pages it
-    // made the slabs 1 MiB at 64 threads instead of 256 KiB: a partly-used
-    // slab per (rank, element type, array, size), and a slab kept resident by
-    // its last few live buffers. (The A/B switch CHUNK_SLAB_MIN_PAGES is gone:
-    // on x86 a floor of 16 pages changed nothing measurable.)
+    // No floor of several pages: a sweep gives an emptied slab back whole (EmptySlabSweep),
+    // so larger slabs only cost memory: on 64 KiB pages, sixteen pages would make them 1 MiB
+    // at 64 threads instead of 256 KiB -- a partly used slab per (rank, element type, array,
+    // size), and a slab kept resident by its last few live buffers.
 
     set_block_size(sz);
-
-    if (std::cmp_greater(static_chunk_size, sz))
-    {
-        CHUNK_LOG(warn, general, "chunk sizes can't be larger than one page");
-    }
 
     // Per-type structures are built when each type registers its manager (first
     // array, or init<Types>()), with the block size published here.
@@ -155,8 +142,15 @@ void Runtime::init(bool big_chunk_block)
 /// @copydoc Runtime::force_compression
 void Runtime::force_compression()
 {
-    // Every build: a serial zero_any queues its candidates too (see
-    // compress_now_and_trim_pools()).
+    // Every build: a serial zero_any queues its candidates too.
+    if constexpr (!chunk_config::embedded_compression)
+    {
+        // Nothing protects the other threads' reads from a pass: as compress_all().
+        if (CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            return;
+        }
+    }
     const auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
     type_registry.force_compress_all();
 }
@@ -177,8 +171,7 @@ void Runtime::chunk_stats()
     ChunkStatsThr all{};
     for (int v = 0; v < chunk_stats_n_variant; ++v)
     {
-        const ChunkStatsThr stats = reduce_chunk_stats(v);
-        add_fields(all, stats); // every counter, named by the struct itself
+        all += reduce_chunk_stats(v);
     }
 
     std::print("\n===== CHUNK_STATS (instrumentation counters, -DCHUNK_STATS) =====\n");
@@ -489,7 +482,7 @@ void Runtime::chunk_stats()
 void Runtime::chunk_stats() {}
 #endif
 
-// Defined for every dynamic build; no #ifdef CHUNK_DYNAMIC: a TEMPLATE on Registry,
+// Defined for every dynamic build; no #ifdef CHUNK_DYNAMIC: a template on Registry,
 // never instantiated by a static build. Same rule as init_thread_structures():
 // Singleton<Registry>, never Singleton<TypeStateRegistry>, or phase-1 lookup
 // rejects it in a static build.
@@ -497,18 +490,18 @@ void Runtime::chunk_stats() {}
 template <typename Registry>
 void RuntimeDynInterface<true, Registry>::register_chunk_size([[maybe_unused]] unsigned int size)
 {
-    // Must run in every dynamic build, OpenMP or not, fast-alloc or std-alloc:
-    // besides the per-thread allocators (fast-alloc), it gives the per-size
+    // Must run in every dynamic build, threaded or not, fast-alloc or std-alloc:
+    // besides the allocators of that size (fast-alloc), it gives the per-size
     // reuse free-lists (reuse_lists_by_size_) a slot for `size`.
-    // Without it, buffers of DIFFERENT geometries share the legacy list and a
+    // Without it, buffers of different geometries share the legacy list and a
     // smaller buffer is popped for a larger chunk (overflow in init_block), or
     // drain_reuse_list_for_size finds no slot at the first re-chunk.
     auto& type_registry = Singleton<Registry>::get_ref();
     type_registry.register_chunk_size(size, Runtime::block_size);
 }
 
-// The one instantiation of the pair: in a static build this is the EMPTY
-// <false, TypeStateRegistry>, and the body above is never compiled.
+// The one instantiation of the pair: in a static build this is
+// <false, TypeStateRegistry>, whose verb does nothing, and the body above is never compiled.
 template struct RuntimeDynInterface<build_config::chunk_dynamic, TypeStateRegistry>;
 
 /**
@@ -521,6 +514,11 @@ template struct RuntimeDynInterface<build_config::chunk_dynamic, TypeStateRegist
 void register_runtime_chunk_size(unsigned int size)
 {
     Runtime::register_chunk_size(size);
+}
+
+bool runtime_chunk_size_registered(unsigned int size)
+{
+    return Singleton<TypeStateRegistry>::get_ref().chunk_size_registered(size);
 }
 
 } // namespace shrink_array

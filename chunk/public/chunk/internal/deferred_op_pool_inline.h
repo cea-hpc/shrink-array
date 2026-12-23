@@ -167,11 +167,9 @@ void FastAllocatorConcrete<T, Arena>::recycle(void* block)
             }
             if constexpr (build_config::any_check)
             {
-                // Only a slab that names no owner reaches here (free_to_owner() refused it). Reported:
-                // recycle=debug reports the
-                // first, then on a doubling schedule with the running total
-                // (~log2(N) lines per thread); recycle=trace one line per
-                // block.
+                // Only a slab that names no owner reaches here (free_to_owner() refused
+                // it). recycle=debug reports the first, then on a doubling schedule with the
+                // running total (~log2(N) lines per thread); recycle=trace one line per block.
                 thread_local std::size_t n_foreign = 0;
                 ++n_foreign;
                 if (std::has_single_bit(n_foreign))
@@ -230,10 +228,11 @@ FastAllocatorConcrete<T, Arena>::ByteAlloc& FastAllocatorConcrete<T, Arena>::all
         const uintptr_t slab_request =
             std::max<uintptr_t>(deferred_pool_slab_granularity(), uintptr_t{64} * element_size);
 
-        // n_max_block_empty = -1: NEVER munmap an empty slab. A freed op
-        // slab's address could be remapped by fast_alloc::map_anonymous() for
-        // the VALUE pool on another thread and overwrite a still-live op. Op
-        // slabs are small and bounded.
+        // n_max_block_empty = -1: NEVER munmap an empty slab while its thread
+        // lives. A freed op slab's address could be remapped by
+        // fast_alloc::map_anonymous() for the VALUE pool on another thread and
+        // overwrite a still-live op. The slabs go with the allocator, after the
+        // thread's exit and the flush of its ops (retire_exited_thread_pools()).
         slot.alloc().init(element_size, slab_request, -1);
         slot.initialized = true;
     }

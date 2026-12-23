@@ -34,8 +34,8 @@
  * |-----------------|------------------------|-------------------------------------|--------|
  * | max_threads()   | omp_get_max_threads()  | the team size of the next region    | 1      |
  * | team_size()     | omp_get_num_threads()  | the size of the innermost team      | 1      |
- * | thread_rank()   | omp_get_thread_num()   | the rank in the innermost team, or  | 0      |
- * |                 |                        | the thread's registered rank        |        |
+ * | thread_rank()   | omp_get_thread_num()   | the rank in the innermost active    | 0      |
+ * |                 |                        | team, or the registered rank        |        |
  */
 
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp::max_threads, team_size, thread_rank

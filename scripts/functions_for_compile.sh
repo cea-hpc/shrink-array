@@ -25,8 +25,9 @@ maybe_wipe_cache() {  # <build-dir>
 # the four stats ones (omp-gnu-stats, gnu-stats, omp-llvm-stats, llvm-stats: a
 # stats run past INT_MAX elements, and bench_runner's scaling phase, need them):
 # shrink_bench_<backend>_<variant>_int64_<1024|dyn> and the vector_int64_perf
-# baseline (examples/shrink_bench/CMakeLists.txt). Perf instruments first, so
-# the debug, check, sanitizer and plain serial builds do without.
+# baseline (examples/shrink_bench/CMakeLists.txt). omp-gnu-region-end declares
+# them too, for --exec. Perf instruments first, so the debug, check, sanitizer
+# and plain serial builds do without.
 # Opt-out: INT64_OPT= ./compile_all.sh (or -DSHRINK_BENCH_INT64=OFF).
 INT64_OPT=${INT64_OPT--DSHRINK_BENCH_INT64=ON}
 

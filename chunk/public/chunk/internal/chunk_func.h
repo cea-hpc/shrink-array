@@ -23,7 +23,7 @@
 #include "chunk/internal/zero_chunk.h" // self-contained: TypeState, the variants' managers
 
 // Function templates over the per-thread reuse lists, instantiated only by the
-// OpenMP manager (TypeStateParallelImpl<..., true>); every list access is a
+// threaded builds' manager (TypeStateParallelImpl<..., true>); every list access is a
 // dependent name, so no preprocessor guard is needed.
 //
 // Callers instantiate from these definitions. If one sees only the forward
@@ -48,8 +48,9 @@ int balanced_ranks()
 /// @brief Whether the per-rank free-block lists of ChunkT<T> are unbalanced.
 /// @tparam ChunkT The variant's chunk (its TypeState holds the lists).
 /// @tparam T Element type.
-/// @return true when the lists are not all empty and some rank's list size lies outside [0.9, 1.1] times the
-///         mean size over the ranks balanced_ranks() counts.
+/// @return true when the lists hold at least as many blocks as balanced_ranks() counts ranks -- below that
+///         load_balance_reuse_lists() does nothing -- and some rank's list size lies outside [0.9, 1.1] times
+///         the size the balance would give it: the mean, plus the remainder of the division on rank 0.
 template <template <typename> class ChunkT, typename T>
 bool need_load_balance_reuse_lists()
 {
@@ -62,17 +63,19 @@ bool need_load_balance_reuse_lists()
         lg += static_cast<int>(Pools::get_reuse_list(thr_rank).size());
     }
 
-    if (lg == 0) // also max_thr == 0: no list to balance
+    if (lg < max_thr || max_thr == 0) // nothing load_balance_reuse_lists() would move; also lg == 0
     {
         return false;
     }
 
+    const int rest = lg % max_thr; // rank 0 keeps it (load_balance_reuse_lists())
     lg /= max_thr;
 
     for (int thr_rank = 0; thr_rank < max_thr; ++thr_rank)
     {
-        const auto sz = static_cast<int>(Pools::get_reuse_list(thr_rank).size());
-        if (sz < 0.9 * lg || sz > 1.1 * lg)
+        const auto sz     = static_cast<int>(Pools::get_reuse_list(thr_rank).size());
+        const int  target = thr_rank == 0 ? lg + rest : lg;
+        if (sz < 0.9 * target || sz > 1.1 * target)
         {
             return true;
         }

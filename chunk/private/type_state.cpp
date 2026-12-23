@@ -27,7 +27,7 @@ std::atomic<bool> g_need_flush_deferred{true};
 // chunk/internal/type_state_inline.h and the inline files of its bases
 // (reuse_pools_inline.h, compress_candidates_inline.h,
 // type_state_policies_inline.h); there is no explicit instantiation: each
-// TypeState<ChunkT, T> is instantiated in the consumer TU (initialize<Types>()).
-
+// TypeState<ChunkT, T> is instantiated in the consumer TU (its first array, or
+// initialize<Types>()).
 
 } // namespace shrink_array

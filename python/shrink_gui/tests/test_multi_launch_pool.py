@@ -94,7 +94,7 @@ def _fake_tree(root, calls, fail_at=0):
             f.chmod(0o755)
 
 
-def _run_pool(root, pool, runs, extra=()):
+def _run_pool(root, pool, runs, extra=(), builds="omp-a,omp-b"):
     """multi_launch_stress.py twice at once, the same --pool, as two
     shrink_gui jobs <pool>-n1 / -n2 (CHUNK_BENCH_KEEP_DIR names the job)."""
     procs = []
@@ -102,7 +102,7 @@ def _run_pool(root, pool, runs, extra=()):
         env = dict(os.environ, CHUNK_BENCH_KEEP_DIR=str(root / "gui" / f"{pool}-n{k}"))
         env.pop("CHUNK_BUILD_ROOT", None)
         procs.append(subprocess.Popen(
-            [sys.executable, str(PYDIR / "multi_launch_stress.py"), "--builds", "omp-a,omp-b",
+            [sys.executable, str(PYDIR / "multi_launch_stress.py"), "--builds", builds,
              "--build-root", str(root), "--runs", str(runs), "--min_threads", "1", "--max_threads", "2",
              "--numa-interleave", "off", "--pool", pool] + list(extra),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=str(root)))
@@ -137,6 +137,23 @@ def test_two_jobs_share_the_runs(tmp_path):
     # Output files named by the global index: no clash between the two directories.
     names = [p.name for p in (root / "multi_launch_runs").glob("*_n*/output_*.txt")]
     assert len(names) == len(set(names)) == 24
+
+
+def test_a_run_time_mode_shares_its_base_reference(tmp_path):
+    """omp-a-have-aggressive-compression has no directory: it runs omp-a's
+    binaries, in omp-a's directory, so --regen-ref writes that one reference
+    once over both jobs -- not removed and written again under the other name
+    while the first one's runs read it -- and its runs wait for it too."""
+    root = tmp_path / "root"
+    _fake_tree(root, tmp_path / "calls")
+    codes, outs = _run_pool(root, "P2", 12, ["--regen-ref"],
+                            builds="omp-a,omp-a-have-aggressive-compression")
+    assert codes == [0, 0], outs
+    assert sum(o.count("🧬 Regenerating the reference") for o in outs) == 1, outs
+    pool = root / "multi_launch_runs" / ".pools" / "P2"
+    assert [p.name for p in pool.glob("ref_*")] == ["ref_cmake-build-omp-a"]
+    builds = {r["build"] for r in _csv_rows(root)}
+    assert builds == {"cmake-build-omp-a", "cmake-build-omp-a-have-aggressive-compression"}
 
 
 def test_a_failure_stops_both_jobs(tmp_path):

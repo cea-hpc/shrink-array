@@ -31,11 +31,12 @@
 //   copyable and equality-comparable, with T{} as its first constant: the
 //   chunk buffers are raw memory, copied, replaced by a shared constant and
 //   compared block-wise, so a type carrying state (std::string, anything with
-//   a destructor that matters) is out. The comparison is the type's own
-//   operator== (member-wise for a defaulted one), never memcmp: padding bytes
-//   are not part of the value. Arithmetic proxies (+=, |=, ++ ...) exist only
-//   for the types that have the operators; a struct gets assignment, reads
-//   and comparison, which is what this harness uses.
+//   a destructor that matters) is out. The comparison is the library's
+//   same_value(): the type's own operator== (member-wise for a defaulted one),
+//   part by part for std::array and std::complex, never the raw bytes of a
+//   struct: padding is not part of the value. Arithmetic proxies (+=, |=, ++ ...)
+//   exist only for the types that have the operators; a struct gets assignment,
+//   reads and comparison, which is what this harness uses.
 //
 // WHAT IT EXERCISES
 //
@@ -132,6 +133,50 @@ struct Pair16
     std::int16_t a;
 
     std::int16_t b;
+};
+
+/// A residue class with an operator%, as a fixed-point or big-integer type of
+/// an application would have: %= on its array does not compile (ElementModulable
+/// is integral T only), where it used to compile and leave the element unchanged.
+struct Residue
+{
+    bool operator==(const Residue&) const = default;
+
+    Residue operator%(const Residue& m) const
+    {
+        return Residue{m.v != 0 ? v % m.v : v};
+    }
+
+    int v;
+};
+/// `arr[0] %= v` compiles (a concept: a plain requires-expression on these
+/// non-dependent types would be a hard error instead of false).
+template <typename A, typename V>
+concept HasModAssign = requires(A& arr, V operand) { arr[0] %= operand; };
+static_assert(!HasModAssign<Array<Residue>, Residue>, "%= on a class element: refused at compile time");
+static_assert(HasModAssign<Array<int>, int>, "%= on an integer element");
+
+/// A gain with * and / but no conversion from an integer: `a[i] *= g` cannot ask
+/// "is g 1?" (ProxyBase::is_compound_identity()), and still compiles and runs.
+struct Gain
+{
+    constexpr Gain() = default;
+
+    constexpr Gain(double gain, int /*tag: no conversion from a lone number*/) : g(gain) {}
+
+    auto operator<=>(const Gain&) const = default;
+
+    Gain operator*(const Gain& o) const
+    {
+        return Gain{g * o.g, 0};
+    }
+
+    Gain operator/(const Gain& o) const
+    {
+        return Gain{g / o.g, 0};
+    }
+
+    double g = 0.;
 };
 
 // A multiple of every geometry the harness is built at: a run is a whole
@@ -340,6 +385,23 @@ int run(int argc, char** argv)
             ok = std::as_const(pts)[i] == Point3{static_cast<double>(i), 0.5, static_cast<double>(i % 3)};
         }
         check(ok, "emplace_back from the members, read back");
+        // Without reserve(), the capacity must grow geometrically: one resize() per
+        // chunk appended would make n push_back()s cost n^2.
+        Array<Point3> grown;
+        const int     n_pushed  = 100 * static_cast<int>(grown.chunk_size());
+        int           n_growths = 0;
+        for (int i = 0; i < n_pushed; ++i)
+        {
+            const auto before = grown.capacity();
+            grown.push_back(Point3{static_cast<double>(i), 0.5, 1.});
+            n_growths += grown.capacity() != before ? 1 : 0;
+        }
+        ok = static_cast<int>(grown.size()) == n_pushed && n_growths <= 8;
+        for (int i = 0; ok && i < n_pushed; ++i)
+        {
+            ok = std::as_const(grown)[i] == Point3{static_cast<double>(i), 0.5, 1.};
+        }
+        check(ok, "push_back over 100 chunks without reserve(): at most 8 growths, read back");
         Array<Point3> cp(pts);
         cp[3] = Point3{-1., -1., -1.};
         check(std::as_const(pts)[3] == Point3{3., 0.5, 0.} && std::as_const(cp)[3] == Point3{-1., -1., -1.},
@@ -350,9 +412,19 @@ int run(int argc, char** argv)
         std::vector   src(500, Pair16{7, 1});
         Array<Pair16> rng(src.begin(), src.end());
         check(rng.size() == 500 && std::as_const(rng)[499] == Pair16{7, 1}, "(first, last) constructor");
+        // *= and /= on a class element that has no 1 to compare with: the operation runs.
+        Array<Gain> gains(3 * static_cast<long>(grown.chunk_size()));
+        gains[5] = Gain{3., 0};
+        gains[5] *= Gain{4., 0};
+        gains[6] = Gain{3., 0};
+        gains[6] /= Gain{2., 0};
+        gains[7] *= Gain{5., 0}; // on a zero
+        check(std::as_const(gains)[5] == Gain{12., 0} && std::as_const(gains)[6] == Gain{1.5, 0} &&
+                  std::as_const(gains)[7] == Gain{},
+              "*= and /= on a class element with no conversion from 1");
         if (!bad)
         {
-            println("[{}/vector-like on structs] OK: reserve, emplace_back, copy, {{...}}, (first, last)",
+            println("[{}/vector-like on structs] OK: reserve, emplace_back, copy, {{...}}, (first, last), *= /=",
                     variant_name());
         }
         fails += bad ? 1 : 0;
@@ -360,14 +432,14 @@ int run(int argc, char** argv)
         cp.clear();
         cells.clear();
         rng.clear();
+        gains.clear();
     }
 
-    // push_back(a(i)) and resize(n, a(i)) past the capacity. a(i) is a
-    // reference into chunk i's buffer, and a Point3 (24 bytes) is passed by
-    // reference: resize()'s compression pass could release that buffer (its
-    // chunk rewritten to the second value, a candidate), and the write of the
-    // new element re-use it, filled with the first constant, before the value
-    // was read. Under ASan with the standard allocator, a use-after-free.
+    // push_back(a(i)) and resize(n, a(i)) past the capacity. a(i) is a reference
+    // into chunk i's buffer, and a Point3 (24 bytes) is passed by reference:
+    // resize()'s compression pass may release that buffer and the new element's
+    // write reuse it, so the value has to be read before either. Under ASan with
+    // the standard allocator, a late read is a use-after-free.
     // zero_or_value is skipped here.
     if constexpr (!chunk_config::use_zero_or_value)
     {
@@ -436,7 +508,7 @@ int run(int argc, char** argv)
 
     println("\n[{}] {}", variant_name(),
             fails == 0 ? "=== OPEN TYPES OK, TEARDOWN OK ===" : "=== OPEN TYPES FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::open_types_validation

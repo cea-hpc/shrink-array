@@ -24,7 +24,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/site_env.sh"
 # DIR/src, builds in DIR/build, without ccache (see --no-ccache), then copies
 # the logs back to the usual $CHUNK_BUILD_ROOT/logs. DIR: ${TMPDIR:-/tmp}/
 # shrink-array-$USER by default; a later --tmp run in the same DIR rebuilds
-# only what changed. The trees stay in DIR (a tmpfs takes memory: remove DIR
+# only what changed. DIR must belong to the user and not be writable by others.
+# The trees stay in DIR (a tmpfs takes memory: remove DIR
 # when done). A full run needs about 170 GB on x86 (CHUNK_TMP_MIN_GB, default
 # 200: less free in DIR is refused, 0 skips the check).
 _tmp_dir=""
@@ -38,7 +39,21 @@ for _a in "$@"; do
 done
 if [ -n "$_tmp_dir" ] && [ -z "${CHUNK_TMP_COPY:-}" ]; then
     _persist_root="$CHUNK_BUILD_ROOT"
-    mkdir -p "$_tmp_dir" || exit 2
+    # src/ is deleted, copied again and run from there: DIR, whose default name
+    # anyone can guess in a shared /tmp, must be this user's and closed to the others.
+    if [ ! -e "$_tmp_dir" ] && [ ! -L "$_tmp_dir" ]; then
+        mkdir -p "$(dirname "$_tmp_dir")" && mkdir -m 700 "$_tmp_dir" || exit 2
+    fi
+    if [ -L "${_tmp_dir%/}" ] || [ ! -d "$_tmp_dir" ]; then
+        echo "ERROR: --tmp: $_tmp_dir is a link or not a directory: give a real directory" >&2; exit 2
+    fi
+    read -r _tmp_owner _tmp_mode < <(stat -c '%u %a' "$_tmp_dir")
+    if [ "$_tmp_owner" != "$(id -u)" ]; then
+        echo "ERROR: --tmp: $_tmp_dir belongs to another user: choose another one (--tmp=<dir>)" >&2; exit 2
+    fi
+    if (( (8#$_tmp_mode & 8#022) != 0 )); then
+        echo "ERROR: --tmp: $_tmp_dir is writable by others (mode $_tmp_mode): chmod go-w it, or choose another one" >&2; exit 2
+    fi
     _tmp_dir="$(cd "$_tmp_dir" && pwd)"
     case "$_tmp_dir/" in
         "$CHUNK_SRC_DIR"/*) echo "ERROR: --tmp=$_tmp_dir is inside the sources ($CHUNK_SRC_DIR)" >&2; exit 2 ;;

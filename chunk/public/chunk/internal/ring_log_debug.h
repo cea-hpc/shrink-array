@@ -35,25 +35,24 @@ enum class EventCode : std::uint8_t
     compress_started,
     compress_aborted,
     compress_finished,
-    // ─── const_val transitions ────────────────────────────────────────
-    cas_values_to_const,   // info = chunk_idx, sub-value = which constant (1 or 2)
-    cas_values_from_const, // info = chunk_idx (create_value success)
-    cas_values_fail,       // info = chunk_idx (create_value failed = reclaim)
-    flush_begin,           // info = chunk_idx
-    flush_end,             // info = chunk_idx
-    lambda_async_assign,   // info = chunk_idx (in lambda exec)
-    lambda_async_arith,    // info = chunk_idx
-    values_load_is_const,  // info = chunk_idx (RACE DETECTOR if observed in lambda)
-    store_value,           // info = (chunk_idx << 8) | elem_offset
+    // ─── transitions of a chunk's `values` (zero_any) ─────────────────
+    // chunk id: the low 24 bits of the chunk's address >> 4 (ring_chunk_id())
+    cas_values_to_const,   // info = (constant, 1 or 2) << 24 | chunk id
+    cas_values_from_const, // the same: create_value()'s CAS succeeded
+    cas_values_fail,       // the same: that CAS lost, the buffer is recycled
+    flush_begin,           // info = chunk id
+    flush_end,             // info = chunk id
+    lambda_async_arith,    // info = (elem_offset & 0xFF) << 24 | chunk id
+    values_load_is_const,  // the same: a replayed write found its chunk constant (race detector)
     policy_begin_write,    // info = thr_rank (entered begin_write)
     policy_end_write,      // info = thr_rank (entered end_write)
     // ─── thread-ops bitmap tracking ──────────────────────────────────
     mark_thread_has_ops,  // info = thr_rank
     clear_thread_has_ops, // info = thr_rank
     // ─── op lifecycle (use-after-free via op_map) ────────────────────
-    op_alloc,     // info = elem_offset ; track op storage alloc
-    op_enqueue,   // info = (chunk_idx << 8) | elem_offset ; put in op_map
-    op_free,      // info = elem_offset ; op block recycled (free_op)
+    op_alloc,     // info = 0 ; op storage allocated, op built
+    op_enqueue,   // never logged
+    op_free,      // info = 0 ; op block recycled (free_op)
     op_flush_one, // info = elem_offset ; about to write_body this op
     // ─── chunk VALUE storage (op/value address aliasing) ─────────────
     value_alloc, // a chunk values buffer was allocated at addr
@@ -72,13 +71,13 @@ struct RingEntry
     uint64_t  addr; // address for the events of ring_log_op() (op_*, value_*), 0 otherwise
 };
 
-/// @brief Record a begin event, timestamped with the serialising start counter read.
+/// @brief Record a begin event, timestamped by the start counter read (serialising on x86-64).
 /// @param tid Thread id (see get_tid()).
 /// @param ev Event code.
 /// @param info Payload.
 extern void ring_log_start(uint32_t tid, EventCode ev, uint32_t info = 0);
 
-/// @brief Record an end event, timestamped with the serialising end counter read.
+/// @brief Record an end event, timestamped by the end counter read (serialising on x86-64).
 /// @param tid Thread id (see get_tid()).
 /// @param ev Event code.
 /// @param info Payload.
@@ -90,12 +89,12 @@ extern void ring_log_end(uint32_t tid, EventCode ev, uint32_t info = 0);
 /// @param info Payload.
 extern void ring_log(uint32_t tid, EventCode ev, uint32_t info = 0);
 
-// Log an op-lifecycle event with its full address (48-bit), to correlate
-// alloc/enqueue/free/flush of the SAME op block across threads.
+// Log a lifecycle event of an op or value block with its full address, to correlate
+// the alloc, flush and free of the SAME block across threads.
 extern void ring_log_op(uint32_t tid, EventCode ev, uint32_t elem_offset, const void* addr);
 
-/// @brief Id recorded for the calling thread: its OpenMP team rank, or a 32-bit hash of std::thread::id
-///        without OpenMP.
+/// @brief Id recorded for the calling thread: its rank in its team (threaded build), or a 32-bit hash of
+///        std::thread::id (serial build).
 extern uint32_t get_tid();
 
 /// @brief Print every entry still held in the ring to std::cout.
@@ -113,6 +112,9 @@ extern void ring_init();
 extern bool analyze_ring_sweep();
 
 #else
+
+// Counterparts of all of them, so `if constexpr (chunk_config::ring_log_debug)`
+// compiles and links in every build without an #ifdef at the call site.
 
 /// @brief Ring log disabled: always 0.
 inline uint32_t get_tid()
@@ -138,8 +140,7 @@ inline void dump_ring() {}
 /// @brief Ring log disabled: no-op.
 inline void dump_ring_for_addr(const void* /*target*/) {}
 
-// No-op counterparts too, so `if constexpr (chunk_config::ring_log_debug)`
-// compiles and links in every build without an #ifdef at the call site.
+/// @brief Ring log disabled: no-op.
 inline void ring_init() {}
 
 /// @brief Ring log disabled: always false.

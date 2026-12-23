@@ -30,8 +30,8 @@
 //   Immortal<T>      for a T whose default constructor is constexpr
 //                    (std::vector, std::array...): constant-initialised, so it
 //                    exists before any code runs; never destroyed. Declared
-//                    with a reference of the old name next to it, the access
-//                    is unchanged and costs nothing:
+//                    with a reference under the access name next to it, the
+//                    access is unchanged and costs nothing:
 //                        static inline constinit Immortal<V> x_storage_{};
 //                        static inline V& x = x_storage_.value;
 //                    In a class template the reference is declared in the

@@ -20,15 +20,12 @@
 //
 // Several harnesses check a failure that ends the process (an invariant that
 // aborts, a refused team): they run themselves again as a child and read its
-// exit status and output. They used std::system() on a command line built by
-// concatenation -- paths, arguments, environment assignments, redirections --
-// which a shell then parsed: a temporary directory or an executable path
-// holding a quote, a `$` or a space would have been read as shell syntax.
-// run_process() takes the argument vector as is and starts it with
-// posix_spawn(): nothing is parsed, nothing is interpolated.
+// exit status and output. run_process() takes the argument vector as is and
+// starts it with posix_spawn(). Not std::system(): a shell would read a quote,
+// a `$` or a space of a temporary directory or an executable path as syntax.
 //
-// Header-only: log_validation, built on its own (not with
-// validation_driver.cpp), uses it as the grouped harnesses do through
+// Header-only: log_validation and slab_meta_validation, built on their own (not
+// with validation_driver.cpp), call it directly, the grouped harnesses through
 // validation::run_self() (validation_harness.h).
 // ============================================================================
 
@@ -191,7 +188,7 @@ inline ProcessResult run_process(std::vector<std::string> argv, const ProcessOpt
     std::vector<std::string> env      = process_detail::merged_environment(opt.env);
     std::vector<char*>       argv_c   = process_detail::c_array(argv);
     std::vector<char*>       envp_c   = process_detail::c_array(env);
-    const bool               use_path = argv[0].find('/') == std::string::npos;
+    const bool               use_path = !argv[0].contains('/');
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);

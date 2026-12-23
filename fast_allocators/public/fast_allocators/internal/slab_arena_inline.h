@@ -16,7 +16,8 @@
 
 #pragma once
 #include <ranges>     // std::views::reverse (the recycled list, from the back)
-#include <algorithm>  // std::max, std::ranges::sort, std::stable_partition
+#include <algorithm>  // std::max, std::min, std::ranges::sort, std::stable_partition
+#include <array>      // std::array (resident_bytes)
 #include <atomic>     // std::memory_order_relaxed
 #include <bit>        // std::has_single_bit, std::countr_zero (live_'s size tags)
 #include <chrono>     // std::chrono::duration_cast, std::chrono::nanoseconds, std::chrono::steady_clock
@@ -102,7 +103,7 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
 
     std::size_t bytes        = 0;
     std::size_t advised      = 0; // slabs given back by this flush
-    std::size_t dropped      = 0; // slabs found already given back (bridges only)
+    std::size_t dropped      = 0; // slabs found already given back
     std::size_t inline_calls = 0; // runs advised at once because runs_ could not grow
     runs_.clear();
     std::size_t first = 0;
@@ -138,7 +139,7 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
         }
         try
         {
-            runs_.push_back(Run{begin, end - begin});
+            runs_.push_back(detail::Run{begin, end - begin});
         }
         catch (...)
         {
@@ -168,31 +169,11 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
     reclaim_syscalls().fetch_add(runs_.size() + inline_calls, std::memory_order_relaxed);
     reclaim_bytes().fetch_add(bytes, std::memory_order_relaxed);
 
-    advise_runs();
+    detail::advise_runs(runs_);
 
     items_.clear();
     runs_.clear();
     return slabs;
-}
-
-template <typename Slab>
-void EmptySlabSweep<Slab>::advise_runs() noexcept
-{
-    const auto n_runs = static_cast<long>(runs_.size());
-    // No nested team (the sweep is meant for a quiescent, serial point),
-    // and not for a handful of runs: a team costs more than it saves.
-    if (const int nthr = detail::reclaim_sweep_threads();
-        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
-    {
-        const Run* runs = runs_.data();
-        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
-                          [runs](long i) { ::madvise(detail::addr_ptr(runs[i].begin), runs[i].len, MADV_DONTNEED); });
-        return;
-    }
-    for (long i = 0; i < n_runs; ++i)
-    {
-        ::madvise(detail::addr_ptr(runs_[i].begin), runs_[i].len, MADV_DONTNEED);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +211,8 @@ inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align
         it != recycled_.end() && rank >= 0 && std::cmp_less(rank, it->second.by_rank.size()))
     {
         auto& list = it->second.by_rank[static_cast<std::size_t>(rank)];
+        // Before any slab leaves its list: insert() below cannot throw and lose it.
+        live_.reserve_more(std::min(n, list.size()));
         while (taken < n && !list.empty() && !list.back().advised)
         {
             void* const block = list.back().block;
@@ -264,8 +247,12 @@ inline std::size_t SlabArena::allocate_batch(std::size_t size, std::size_t align
 
 inline void* SlabArena::allocate_locked(std::size_t size, std::size_t align, int rank)
 {
-    // A slab a re-chunk gave back (recycle_batch), this rank's first: its
-    // pages are resident, and were first touched by this rank.
+    // Before a slab leaves its list: insert() below cannot throw and lose it.
+    live_.reserve_more(1);
+
+    // A slab a re-chunk gave back (recycle_batch), this rank's first: this rank
+    // touched its pages first, and they are resident unless advise_recycled()
+    // gave them back.
     if (void* block = pop_recycled(size, rank); block != nullptr)
     {
         if (live_.contains(fast_alloc::address_bits(block)))
@@ -327,22 +314,34 @@ inline void SlabArena::deallocate(void* block, std::size_t size) noexcept
     {
         return;
     }
-    const std::scoped_lock lk(mtx_);
-    // Not live: warn, do NOT abort (see @note).
-    unsigned tag = 0;
-    if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
+    std::size_t given = 0; // the size it was handed out at; 0: not a live slab
     {
-        CHUNK_LOG(warn, arena, "{}: double-free/unknown slab {} (size={}) -- ignored", name_, block, size);
-        return; // don't push an unknown slab onto the free-list
+        const std::scoped_lock lk(mtx_);
+        given = deallocate_locked(block);
     }
-    // The size it was handed out at, not the caller's: on another size's list
-    // it would go out again at that size, over its neighbour.
-    const std::size_t given = tag_size(tag);
-    if (given != size) [[unlikely]]
+    // Outside the lock: a program's sink may use the library.
+    if (given == 0)
+    {
+        // Warn, do NOT abort (see @note).
+        CHUNK_LOG(warn, arena, "{}: double-free/unknown slab {} (size={}) -- ignored", name_, block, size);
+    }
+    else if (given != size) [[unlikely]]
     {
         CHUNK_LOG(warn, arena, "{}: slab {} freed at size {}, handed out at {} -- freed at {}", name_, block, size,
                   given, given);
     }
+}
+
+inline std::size_t SlabArena::deallocate_locked(void* block) noexcept
+{
+    unsigned tag = 0;
+    if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
+    {
+        return 0; // don't push an unknown slab onto the free-list
+    }
+    // The size it was handed out at, not the caller's: on another size's list
+    // it would go out again at that size, over its neighbour.
+    const std::size_t given = tag_size(tag);
     bytes_live_ -= given;
     ++dealloc_calls_;
     dealloc_bytes_ += given;
@@ -352,10 +351,10 @@ inline void SlabArena::deallocate(void* block, std::size_t size) noexcept
     }
     catch (const std::bad_alloc&)
     {
-        // noexcept: std::terminate, with no word of why. Reported instead, as
-        // every other out-of-memory of the arenas.
+        // noexcept: it would end in std::terminate, with no word of why.
         FAST_ALLOC_FATAL("arena {}: out of memory growing the free list of {}-byte slabs", name_, given);
     }
+    return given;
 }
 
 inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std::size_t size, int rank) noexcept
@@ -364,19 +363,44 @@ inline void SlabArena::recycle_batch(void* const* blocks, std::size_t count, std
     {
         return;
     }
-    const std::scoped_lock lk(mtx_);
+    Refused refused;
     try
     {
-        recycle_batch_locked(blocks, count, size, rank);
+        const std::scoped_lock lk(mtx_);
+        recycle_batch_locked(blocks, count, size, rank, refused);
     }
     catch (const std::bad_alloc&)
     {
         // noexcept, as deallocate(): reported rather than std::terminate.
         FAST_ALLOC_FATAL("arena {}: out of memory growing the recycled lists of {}-byte slabs", name_, size);
     }
+    if (refused.count == 0) [[likely]]
+    {
+        return;
+    }
+    // Outside the lock, as deallocate()'s.
+    const std::size_t shown = std::min(refused.count, refused.first.size());
+    for (std::size_t i = 0; i < shown; ++i)
+    {
+        if (const auto& [block, given] = refused.first[i]; given == 0)
+        {
+            CHUNK_LOG(warn, arena, "{}: recycle of an unknown/free slab {} (size={}) -- ignored", name_, block, size);
+        }
+        else
+        {
+            CHUNK_LOG(warn, arena, "{}: slab {} recycled at size {}, handed out at {} -- freed at {}", name_, block,
+                      size, given, given);
+        }
+    }
+    if (refused.count > shown)
+    {
+        CHUNK_LOG(warn, arena, "{}: {} more slab(s) of the same batch, unknown or of another size than {}", name_,
+                  refused.count - shown, size);
+    }
 }
 
-inline void SlabArena::recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank)
+inline void
+SlabArena::recycle_batch_locked(void* const* blocks, std::size_t count, std::size_t size, int rank, Refused& refused)
 {
     auto&      lists    = recycled_[size];
     const auto rank_idx = static_cast<std::size_t>(rank < 0 ? 0 : rank);
@@ -395,15 +419,14 @@ inline void SlabArena::recycle_batch_locked(void* const* blocks, std::size_t cou
         unsigned tag = 0;
         if (live_.erase(fast_alloc::address_bits(block), &tag) == 0)
         {
-            CHUNK_LOG(warn, arena, "{}: recycle of an unknown/free slab {} (size={}) -- ignored", name_, block, size);
+            refused.add(block, 0);
             continue;
         }
         if (const std::size_t given = tag_size(tag); given != size) [[unlikely]]
         {
             // Not on this size's recycled lists: freed at the size it was
             // handed out at, as deallocate() does.
-            CHUNK_LOG(warn, arena, "{}: slab {} recycled at size {}, handed out at {} -- freed at {}", name_, block,
-                      size, given, given);
+            refused.add(block, given);
             bytes_live_ -= given;
             ++dealloc_calls_;
             dealloc_bytes_ += given;
@@ -427,13 +450,8 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
     {
         return 0;
     }
-    struct Span
-    {
-        std::uintptr_t begin;
-        std::size_t    len;
-    };
-    std::vector<Span> spans;
-    std::size_t       slabs = 0;
+    std::vector<detail::Run> spans;
+    std::size_t              slabs = 0;
     // keep_bytes: an even share per rank, of the slabs not advised yet.
     std::size_t n_ranks = 0;
     for (const auto& [size, lists] : recycled_)
@@ -482,7 +500,7 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
                 }
                 try
                 {
-                    spans.push_back(Span{.begin = begin, .len = adv});
+                    spans.push_back(detail::Run{.begin = begin, .len = adv});
                 }
                 catch (...)
                 {
@@ -501,43 +519,13 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
             }
         }
     }
-    std::ranges::sort(spans, [](const Span& lhs, const Span& rhs) { return lhs.begin < rhs.begin; });
-    // Coalesced in place: spans[0, runs) become the runs.
-    std::size_t runs  = 0;
-    std::size_t bytes = 0;
-    for (std::size_t first = 0; first < spans.size();)
-    {
-        std::size_t last = first;
-        while (last + 1 < spans.size() && spans[last].begin + spans[last].len == spans[last + 1].begin)
-        {
-            ++last;
-        }
-        const std::uintptr_t begin = spans[first].begin;
-        const std::size_t    len   = spans[last].begin + spans[last].len - begin;
-        spans[runs++]              = Span{.begin = begin, .len = len};
-        bytes += len;
-        first = last + 1;
-    }
-    // Serial, or from a team of CHUNK_RECLAIM_THREADS as the slab sweep
-    // (EmptySlabSweep::advise_runs): still under the lock, which the team
-    // does not need, so no allocate() takes a slab mid-advise.
-    const auto n_runs = static_cast<long>(runs);
-    if (const int nthr = detail::reclaim_sweep_threads();
-        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
-    {
-        const Span* run = spans.data();
-        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
-                          [run](long i) { ::madvise(detail::addr_ptr(run[i].begin), run[i].len, MADV_DONTNEED); });
-    }
-    else
-    {
-        for (std::size_t i = 0; i < runs; ++i)
-        {
-            ::madvise(detail::addr_ptr(spans[i].begin), spans[i].len, MADV_DONTNEED);
-        }
-    }
+    std::ranges::sort(spans, [](const detail::Run& lhs, const detail::Run& rhs) { return lhs.begin < rhs.begin; });
+    const std::size_t bytes = detail::coalesce_runs(spans);
+    // Serial, or from a team of CHUNK_RECLAIM_THREADS as the slab sweep (EmptySlabSweep::flush): still under the
+    // lock, which the team does not need, so no allocate() takes a slab mid-advise.
+    detail::advise_runs(spans);
     reclaim_calls().fetch_add(slabs, std::memory_order_relaxed);
-    reclaim_syscalls().fetch_add(runs, std::memory_order_relaxed);
+    reclaim_syscalls().fetch_add(spans.size(), std::memory_order_relaxed);
     reclaim_bytes().fetch_add(bytes, std::memory_order_relaxed);
     recycled_advised_ += slabs;
     return slabs;
@@ -551,21 +539,25 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
     {
         return 0;
     }
-    const auto                 psz = static_cast<std::size_t>(page);
-    std::size_t                res = 0;
-    std::vector<unsigned char> vec;
+    const auto  psz = static_cast<std::size_t>(page);
+    std::size_t res = 0;
+    // A window of pages at a time, on the stack: this function is noexcept, no allocation.
+    std::array<unsigned char, 4096> states{};
+    const std::size_t               window = states.size() * psz;
     for (const auto& region : regions_)
     {
-        const std::size_t len   = region.end - region.begin;
-        const std::size_t pages = (len + psz - 1) / psz;
-        vec.resize(pages);
-        if (::mincore(detail::addr_ptr(region.begin), len, vec.data()) != 0)
+        for (auto begin = region.begin; begin < region.end; begin += window)
         {
-            continue;
-        }
-        for (const unsigned char page_state : vec)
-        {
-            res += (page_state & 1u) != 0u ? psz : 0;
+            const std::size_t len = std::min<std::size_t>(region.end - begin, window);
+            if (::mincore(detail::addr_ptr(begin), len, states.data()) != 0)
+            {
+                continue;
+            }
+            const std::size_t pages = (len + psz - 1) / psz;
+            for (std::size_t i = 0; i < pages; ++i)
+            {
+                res += (states[i] & 1u) != 0u ? psz : 0;
+            }
         }
     }
     return res;
@@ -584,8 +576,8 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
 
 inline void SlabArena::report(const char* when) const noexcept
 {
-    const std::scoped_lock lk(mtx_);
-    std::size_t            mapped = 0;
+    std::unique_lock lk(mtx_);
+    std::size_t      mapped = 0;
     for (const auto& region : regions_)
     {
         mapped += (region.end - region.begin);
@@ -600,13 +592,23 @@ inline void SlabArena::report(const char* when) const noexcept
     {
         recycled += block_size * lists.count;
     }
+    const std::size_t n_regions     = regions_.size();
+    const std::size_t live          = bytes_live_;
+    const std::size_t high          = bytes_high_;
+    const auto        allocs        = alloc_calls_;
+    const auto        deallocs      = dealloc_calls_;
+    const std::size_t dealloc_bytes = dealloc_bytes_;
+    const std::size_t in            = recycled_in_;
+    const std::size_t out           = recycled_out_;
+    const std::size_t foreign       = recycled_foreign_;
+    const std::size_t advised       = recycled_advised_;
+    lk.unlock(); // a program's sink may use the library
     // arena=info asked for it (report_all_arenas): a report, written in full.
     CHUNK_LOG_ALWAYS(arena,
                      "{:<6} {:<16} mapped={:8} KiB  live={:8} KiB  high={:8} KiB  freelist={:8} KiB  regions={}  "
                      "allocs={}  deallocs={}  deallocMiB={}  recycled={} KiB (in={} out={} foreign={} advised={})",
-                     name_, when, mapped >> 10U, bytes_live_ >> 10U, bytes_high_ >> 10U, freelist >> 10U,
-                     regions_.size(), alloc_calls_, dealloc_calls_, dealloc_bytes_ >> 20U, recycled >> 10U,
-                     recycled_in_, recycled_out_, recycled_foreign_, recycled_advised_);
+                     name_, when, mapped >> 10U, live >> 10U, high >> 10U, freelist >> 10U, n_regions, allocs, deallocs,
+                     dealloc_bytes >> 20U, recycled >> 10U, in, out, foreign, advised);
 }
 
 inline void* SlabArena::pop_recycled(std::size_t size, int rank) noexcept
@@ -653,8 +655,8 @@ inline void SlabArena::grow(std::size_t min_bytes)
         const int err = errno;
         FAST_ALLOC_FATAL("arena {}: mmap of {} bytes failed ({})", name_, want, std::strerror(err));
     }
-    // No huge-page advice: the kernel's THP mode decides (the former
-    // CHUNK_THP changed neither time nor memory on Milan).
+    // No huge-page advice: the kernel's THP mode decides (MADV_HUGEPAGE
+    // changed neither time nor memory on Milan).
     auto region_begin = fast_alloc::address_bits(base);
     regions_.push_back(Region{.begin = region_begin, .end = region_begin + want});
     region_base_ = static_cast<std::byte*>(base);

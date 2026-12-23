@@ -22,8 +22,8 @@
 //
 // zero_or_value compresses a chunk to one of TWO constants: first_value is fixed for the
 // type, the second is chosen per array at run time and a chunk folded to it stores
-// only an index. This header holds that lookup, keyed by the array's identity
-// (a void* handle) and by the value:
+// only the address of the value's shared block. This header holds the lookups, keyed
+// by the array's identity (its ArrayKey) and by the value:
 //
 //   zero_or_value::PointerMap<T>                  the map itself (key -> SecondValueInfo).
 //   ZeroOrValueArrayInfoPolicy<T,B>  the value -> array_info side, as a policy:
@@ -31,30 +31,27 @@
 //   ValueToInfTupleMapHelper<T>          its std::map type, ordered by ValueLess
 //                                        (value_less.h: complex has no operator<).
 //
-// The key -> value store is a LINEAR scan over a std::deque (PointerMapLinear; see
-// the storage note in zero_or_value::PointerMap). Only the value -> array_info side is a std::map.
+// The key -> value store is a hash map (PointerMapBase), the value -> array_info
+// side a std::map.
 
 #include <array>       // std::array (report_key_not_found)
 #include <cstddef>     // std::size_t
 #include <format>      // std::format_to_n (report_key_not_found)
 #include <string_view> // std::string_view (report_key_not_found)
-#include <deque>       // std::deque: share_info storage, no realloc invalidation
 #include <map>         // std::map
 #include <ranges>      // std::views::keys / values, std::ranges::to (get_all_*)
-#include <utility>     // std::pair
 #include <vector>      // std::vector
 
-#include "chunk/bit.h"                         // is_bool_like_v: bool and Bit share the bool path
-#include "chunk/internal/array_chunk_for.h"    // ArrayKey, zero_or_value::Chunk (the keys)
-#include "chunk/internal/pointer_map_linear.h" // linear scan shared with zero::PointerMap
-#include "chunk/internal/pmp_chunk.h"          // CHUNK_PMP_* — thread rank without an #ifdef _OPENMP
-#include "chunk/internal/value_less.h"         // ValueLess
-#include "chunk/internal/map_helper.h"         // ValueToIntMapHelper
-#include "chunk/internal/in_t.h"               // InT<T>
-#include "chunk/config.h"                      // build_config::any_check
-#include "chunk/internal/invariant_check.h"    // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/second_value_info.h"  // SecondValueInfo (ArrayInfo)
-#include "chunk/log.h"                         // CHUNK_LOG (report_key_not_found)
+#include "chunk/bit.h"                        // is_bool_like_v: bool and Bit share the bool path
+#include "chunk/internal/array_chunk_for.h"   // ArrayKey, zero_or_value::Chunk (the keys)
+#include "chunk/internal/pointer_map_base.h"  // the hash map shared with zero::PointerMap
+#include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_* — thread rank without an #ifdef _OPENMP
+#include "chunk/internal/value_less.h"        // ValueLess
+#include "chunk/internal/in_t.h"              // InT<T>
+#include "chunk/config.h"                     // build_config::any_check
+#include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/second_value_info.h" // SecondValueInfo (ArrayInfo)
+#include "chunk/log.h"                        // CHUNK_LOG (report_key_not_found)
 
 namespace shrink_array
 {
@@ -82,7 +79,7 @@ struct ValueToInfTupleMapHelper
  *
  * @tparam T       Element type zero_or_value::PointerMap is keyed on.
  * @tparam Enabled Whether the map actually exists (fast-block-compression
- *                 builds) or is a zero-overhead no-op (counter-mode builds):
+ *                 builds) or is a zero-overhead no-op (serial builds):
  *                 chunk_config::use_fast_block_compression.
  */
 template <typename T, bool Enabled>
@@ -116,12 +113,9 @@ class ZeroOrValueArrayInfoPolicy
 
     /**
      * @brief Register second value @p key with the (value, index) of @p info.
-     * @details A copy, not the array's member: the record belongs to the value,
-     *          and every array declaring it shares it. It was a pointer to the
-     *          member of the LAST array that declared the value, erased with
-     *          that array or left on its new value when it took another (copy,
-     *          move-assign, swap): the other arrays declaring the value were no
-     *          longer drained. A value keeps its index for the registry's life
+     * @details A copy, not a pointer to the array's member: the record belongs to
+     *          the value, every array declaring it shares it, and it must outlive
+     *          each of them. A value keeps its index for the registry's life
      *          (second_value_idx_map_ never erases), so re-registering it only
      *          rewrites the same record.
      * @param key  Second value to register.
@@ -137,7 +131,7 @@ class ZeroOrValueArrayInfoPolicy
 };
 
 /**
- * @brief Specialization for counter-mode builds: no map, zero overhead.
+ * @brief Specialisation for serial builds: no map, zero overhead.
  *
  * @details The entry points stay declared so callers need no `if constexpr`
  *          of their own; they simply do nothing and report an empty registry.
@@ -174,42 +168,34 @@ namespace zero_or_value
  * @tparam T Element type.
  */
 template <typename T>
-class PointerMap
-    : public PointerMapLinear<SecondValueInfo<T>, std::deque<std::pair<ArrayKey<Chunk<T>>, SecondValueInfo<T>>>>,
-      public ZeroOrValueArrayInfoPolicy<T, chunk_config::use_fast_block_compression>
+class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>,
+                   public ZeroOrValueArrayInfoPolicy<T, chunk_config::use_fast_block_compression>
 {
   private:
-    /// Internal alias for tuple representing a value with index and table number.
     using ArrayInfo = SecondValueInfo<T>;
 
-    using Linear = PointerMapLinear<ArrayInfo, std::deque<std::pair<ArrayKey<Chunk<T>>, ArrayInfo>>>;
+    using MapBase = PointerMapBase<ArrayKey<Chunk<T>>, ArrayInfo>;
     /// @brief Bring the base's storage into this class's scope.
-    /// @details Avoids `this->vec` everywhere (dependent base).
-    using Linear::vec_;
+    /// @details Avoids `this->entries_` everywhere (dependent base).
+    using MapBase::entries_;
 
   public:
     /// @brief The key: the array's identity.
-    using Key = Linear::Key;
+    using Key = MapBase::Key;
 
   private:
     /// @brief Policy carrying the fast-block-compression-only array_info map.
     using ArrayInfoPolicy = ZeroOrValueArrayInfoPolicy<T, chunk_config::use_fast_block_compression>;
 
-    // The storage must be a std::deque, NOT a std::vector: a vector's emplace_back
-    // reallocates and frees the old buffer under a reader walking it in parallel
-    // (get_info_second_value, from a deferred compression's write_body on another
-    // thread). A deque's emplace_back never relocates elements nor invalidates
-    // references; only iterators are invalidated, so the traversals below capture
-    // size() first, then index stable slots.
-    using MapType = ValueToIntMapHelper<T>::type;
+    using MapType = std::map<T, int, ValueLess<T>>; ///< second value -> its index
 
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
 
     // Keys are inserted when an array is created (possibly inside a region, for a
     // thread's work array, under the registry lock), so a miss is either a GARBAGE
-    // key or a VALID key that vanished (container raced). Printing
-    // the searched key beside every stored one tells the two apart.
+    // key or a VALID key that vanished (container raced). Printing the searched
+    // key beside every stored one tells the two apart.
     /// @brief Check-only: write the searched @p key and every stored
     ///        (key, array_id) on the log (an error) before a lookup from @p
     ///        site fails.
@@ -227,33 +213,19 @@ class PointerMap
     /**
      * @brief Inserts a default value and table number for a given key.
      *
-     * @param key Pointer used as a key in the vector.
+     * @param key The array's address.
      * @param array_id Table number associated with the key.
      */
     void insert_only_array_id(Key key, int array_id);
 
     /**
-     * @brief Entries get_info_second_value() scans, and the high-water mark.
-     *
-     * @details One entry per live array of this element type: a handful is
-     *          expected, more means entries outlive their arrays. Tells a hot
-     *          caller of get_info_second_value() (fix: caching) from a grown list
-     *          (fix: erasing), since the scan can dominate a profile at high thread counts.
+     * @brief Entries registered: one per live array of this element type.
+     * @details More than the arrays alive means that entries outlive them.
      */
     [[nodiscard]] std::size_t share_info_entries() const noexcept
     {
-        return vec_.size();
+        return entries_.size();
     }
-
-    /**
-     * @brief Replaces the value and index of an existing entry with the same key.
-     *
-     * @param key Pointer key to match.
-     * @param val New value to assign.
-     * @param second_index New index to assign.
-     * @note A key that is not registered is an invariant failure (CHUNK_INVARIANT_FAILED: message, then abort).
-     */
-    void replace_all_other_elm(Key key, InT<T> val, int second_index) noexcept;
 
     /// @brief Record that second value @p key sits at index @p second_index of the
     ///        shared value table.
@@ -289,7 +261,7 @@ class PointerMap
     [[nodiscard]] ArrayInfo get_info_second_value(Key key) const noexcept;
 
     // erase(), swap_entries(), exists(), size() and for_each_key() come from
-    // PointerMapLinear (shared with zero::PointerMap).
+    // PointerMapBase (shared with zero::PointerMap).
 };
 
 } // namespace zero_or_value

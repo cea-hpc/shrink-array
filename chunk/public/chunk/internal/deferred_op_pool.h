@@ -39,8 +39,8 @@
     #include "fast_allocators/tc_allocator.h" // TCTypeAllocator<std::byte>
 #else
 /**
- * @brief Fallback definitions when FAST_ALLOC is disabled.
- * Ensures the template signatures in this file remain valid.
+ * @brief Fallback definitions when FAST_ALLOC is disabled, so the template
+ *        signatures in this file remain valid.
  */
 namespace fast_alloc
 {
@@ -52,9 +52,8 @@ enum class ArenaKind
     value
 };
 
-/// @brief std-alloc stand-in for the fast allocator: operator new/delete
-///        behind the same call surface (init/set_arena no-ops, every
-///        element "free-able").
+/// @brief std-alloc stand-in for the fast allocator: operator new/delete behind
+///        the same call surface (init/set_arena no-ops, every element "free-able").
 template <typename T>
 class TCTypeAllocator
 {
@@ -141,9 +140,8 @@ struct DeferredOpDeleter
 /// @brief Non-owning handle on a queued op (destroy() releases it, not the pointer).
 using DeferredOpPtr = std::unique_ptr<DeferredOperationBase, DeferredOpDeleter>;
 
-// The per-thread deferred-op / ctx pools. Only the OpenMP write path allocates
-// from them, but they compile in every build: serially the thread_local
-// registries stay empty and the reset entry points are no-ops.
+// The per-thread deferred-op / ctx pools. Only a threaded build's deferred writes
+// allocate from them, but they compile in every build (serially the registries stay empty).
 
 // ============================================================================
 // Polymorphic allocator base
@@ -170,7 +168,7 @@ struct FastAllocatorBase
     virtual void* allocate_raw() = 0;
     /// @brief Return a block to the pool.
     virtual void recycle(void* block) = 0;
-    /// @brief The slab the blocks come from (the ledger's identity).
+    /// @brief The pool's address (the ledger's identity): its allocator or free list.
     [[nodiscard]] virtual const void* slab_addr() const noexcept = 0;
 
     size_t block_size = 0; ///< bytes per block
@@ -181,27 +179,22 @@ struct FastAllocatorBase
 // ============================================================================
 
 /**
- * @brief Std backend: the op / ctx pools of a thread outlive it, until the
- *        next phase end.
- * @details An application thread under the std backend (a std::thread, docs/
- *          threading_backends.md step 7c) may exit with writes still queued on
- *          its rank: the serial contract joins the writers, THEN calls
- *          finalize_parallel_phase(), which replays them. Its thread_local
- *          allocator would hand its slabs back to the Op / Ctx arena at the
- *          exit, where another thread's next slab takes them and overwrites the
- *          queued ops. So, under the std backend, the allocator lives on the
- *          heap, an exiting thread hands it to exited_thread_pools(), and
- *          finalize_parallel_phase() destroys those after its flush
- *          (retire_exited_thread_pools()). OpenMP's threads live as long as the
- *          runtime: their pools stay in the thread_local, as before.
+ * @brief The op / ctx pools of a thread outlive it, until the next phase end.
+ * @details A thread may exit with writes still queued on its rank, replayed later by
+ *          finalize_parallel_phase(): with std, an application thread
+ *          (docs/threading_backends.md step 7c); with OpenMP, a thread libgomp ends
+ *          because a smaller team does not need it. Its thread_local allocator would
+ *          hand its slabs back to the Op / Ctx arena at the exit, where another
+ *          thread's next slab overwrites the queued ops. So the allocator lives on
+ *          the heap, an exiting thread hands it to exited_thread_pools(), and the
+ *          phase end destroys those after its flush (retire_exited_thread_pools()).
  */
-inline constexpr bool deferred_pools_outlive_thread =
-    build_config::use_fast_alloc && ::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads;
+inline constexpr bool deferred_pools_outlive_thread = build_config::use_fast_alloc && build_config::threaded;
 
 namespace internal
 {
 /// @brief The op / ctx byte allocators of the threads that exited since the
-///        last phase end (std backend; see deferred_pools_outlive_thread).
+///        last phase end (see deferred_pools_outlive_thread).
 struct ExitedThreadPools
 {
     std::mutex                                           mutex; ///< guards list
@@ -224,22 +217,20 @@ struct NoInlineAlloc
 /**
  * @brief Per-element-type storage slot for the byte allocator of allocator().
  *
- * Do not hold a plain `thread_local TCTypeAllocator<std::byte>` in allocator():
- * that type does not depend on T, so for two same-sized types (a 56-byte ctx and
- * a 56-byte op) the allocator() bodies are byte-identical and GCC's -fipa-icf (on
- * at -O2, target-dependent) folds them into ONE function sharing ONE pool: the
- * ctx and op pools alias and hand out a live ctx's block to a new op.
+ * A plain `thread_local TCTypeAllocator<std::byte>` in allocator() does not
+ * depend on T, so for two same-sized types (a 56-byte ctx and a 56-byte op) the
+ * bodies are byte-identical and GCC's -fipa-icf (on at -O2, target-dependent)
+ * folds them into ONE pool: a live ctx's block is handed out to a new op.
  *
- * Wrapping the thread_local in a T-parameterised type gives each element type
- * disjoint storage and makes the bodies non-identical, so ICF cannot fold them,
- * without relying on -fno-ipa-icf in the build.
+ * The thread_local in a T-parameterised type gives disjoint storage and distinct
+ * bodies, without relying on -fno-ipa-icf in the build.
  */
 template <typename T>
 struct DeferredByteAllocSlot
 {
     using Alloc = fast_alloc::TCTypeAllocator<std::byte>;
-    /// deferred_pools_outlive_thread, made dependent on T: the branch not
-    /// taken below is then not checked (it names the other member's type).
+    /// deferred_pools_outlive_thread, made dependent on T so that the branch not
+    /// taken below is not checked.
     // NOLINTNEXTLINE(bugprone-sizeof-expression): only there to depend on T
     static constexpr bool on_heap = deferred_pools_outlive_thread && sizeof(T) > 0;
 
@@ -253,7 +244,7 @@ struct DeferredByteAllocSlot
     DeferredByteAllocSlot& operator=(DeferredByteAllocSlot&&) =
         delete ("owns this thread's allocator (inline or on the heap): a copy would free it twice");
 
-    /// Std backend: the thread exits; its allocator waits for the phase end.
+    /// Threaded builds: the thread exits; its allocator waits for the phase end.
     ~DeferredByteAllocSlot();
 
     /// @brief This thread's byte allocator for T.
@@ -262,13 +253,13 @@ struct DeferredByteAllocSlot
     bool initialized = false; ///< alloc set up (allocator())
 
   private:
-    /// The allocator, in the thread_local itself (OpenMP, serial).
+    /// The allocator, in the thread_local itself (serial).
     [[no_unique_address]] std::conditional_t<on_heap, internal::NoInlineAlloc, Alloc> inline_{};
-    Alloc* heap_ = nullptr; ///< std backend: the allocator, on the heap
+    Alloc* heap_ = nullptr; ///< threaded builds: the allocator, on the heap
 };
 
 /**
- * @brief Std backend: destroy the op / ctx allocators of the threads that
+ * @brief Threaded builds: destroy the op / ctx allocators of the threads that
  *        exited (deferred_pools_outlive_thread). At a phase end, after the
  *        flush: no op of theirs is queued any more. A no-op otherwise.
  */
@@ -292,16 +283,14 @@ inline void retire_exited_thread_pools()
 /**
  * @brief Per-element-type free-list slot.
  *
- * Same -fipa-icf hazard as DeferredByteAllocSlot: std::vector<T*> code is
- * identical for every T, and a folded free_list() would recycle a ctx block into
- * the op pool (and vice versa). The T-parameterised wrapper keeps them disjoint.
+ * Same -fipa-icf hazard as DeferredByteAllocSlot: a folded free_list() would
+ * recycle a ctx block into the op pool (and vice versa).
  */
 template <typename T>
 struct DeferredFreeListSlot
 {
     DeferredFreeListSlot() = default;
-    // Owns the parked blocks in std-alloc builds (see the destructor): a copy
-    // would delete them twice.
+    // Owns the parked blocks in std-alloc builds: a copy would delete them twice.
     DeferredFreeListSlot(const DeferredFreeListSlot&) =
         delete ("owns the parked blocks in std-alloc builds: a copy would delete them twice");
     DeferredFreeListSlot& operator=(const DeferredFreeListSlot&) =
@@ -311,11 +300,10 @@ struct DeferredFreeListSlot
     DeferredFreeListSlot& operator=(DeferredFreeListSlot&&) =
         delete ("owns the parked blocks in std-alloc builds: a copy would delete them twice");
 
-    // std-alloc only: the blocks parked in `fl` come from ::operator new and
-    // nothing else owns them, so they are deleted here (else a bounded leak at
-    // thread exit). Under fast-alloc `fl` owns nothing: ~TCTypeAllocator frees
-    // the slabs. Under CHUNK_POOL_NO_REUSE recycle() deletes at once, `fl` stays
-    // empty and this loop is a no-op (no double free).
+    // std-alloc only: the blocks in `fl` come from ::operator new and nothing else
+    // owns them, so they are deleted here. Under fast-alloc ~TCTypeAllocator frees
+    // the slabs. Under CHUNK_POOL_NO_REUSE recycle() deletes at once and `fl`
+    // stays empty (no double free).
     ~DeferredFreeListSlot();
 
     std::vector<T*> fl; ///< recycled blocks, reused by allocate_raw()
@@ -342,7 +330,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
 
   private:
     // Aliasing check (POOL_LEDGER): identity of this (size, arena, thread) pool --
-    // the byte-slab address under fast-alloc, else the free-list address. An op
+    // its allocator's address under fast-alloc, else the free list's. An op
     // and a ctx pool share it iff -fipa-icf folded their allocator()/free_list().
     [[nodiscard]] const void* slab_addr() const noexcept override;
 
@@ -354,22 +342,22 @@ class FastAllocatorConcrete : public FastAllocatorBase
     /**
      * @brief Recycles a raw memory block back into the per-thread free list.
      *
-     * CROSS-THREAD SAFETY: a block may reach recycle() on a thread other than
-     * the one that allocated it (destroy_after_flush()'s defensive drain runs
-     * another thread's ops here; see TypeState::destroy_after_flush and
-     * reset_all). A foreign block pushed on THIS thread's free_list would outlive
-     * its owner's thread_local TCTypeAllocator, which munmap()s its slabs: a later
-     * allocate_raw() would hand out an unmapped pointer.
+     * CROSS-THREAD SAFETY: a block may reach recycle() on a thread other than its
+     * allocator's (TypeState::destroy_after_flush's late drain, reset_all). A
+     * foreign block on THIS thread's free_list would outlive its owner's
+     * TCTypeAllocator, destroyed with its slabs at the phase end after the owner's
+     * exit (retire_exited_thread_pools()): a later allocate_raw() would hand out an
+     * unmapped pointer.
      *
      * So only blocks of THIS thread's slab go on this thread's free list
-     * (TCTypeAllocator::is_free_able_elem); a foreign one is handed back to the
-     * thread whose slab it is (TCTypeAllocator::free_to_owner: a lock-free push on
-     * the owner's remote list, which its allocate_raw() empties into its own free
-     * list when that is empty). It was dropped before, which is no bounded leak:
-     * the owner never got the block back (its slabs are never released) and took
-     * a new slab for it, in proportion to the ops a reader replayed for another
-     * rank. The owner's slab must outlive the call: the same assumption as
-     * is_free_able_elem()'s read of the slab header.
+     * (TCTypeAllocator::is_free_able_elem); a foreign one goes back to its
+     * thread (TCTypeAllocator::free_to_owner: a lock-free push on the owner's
+     * remote list, which its allocate_raw() empties into its own free list when
+     * that is empty). Dropping it is no bounded leak: the owner never gets the
+     * block back (its slabs stay until it exits) and takes new slabs, in
+     * proportion to the ops a reader replays for another rank. The owner's slab
+     * must outlive the call: the same assumption as is_free_able_elem()'s read of
+     * the slab header.
      */
     void recycle(void* block) override;
 
@@ -377,11 +365,11 @@ class FastAllocatorConcrete : public FastAllocatorBase
      * @brief Target slab size of the op / ctx pools, in bytes: the build's
      *        deferred_pool_granularity (64 KiB), or CHUNK_DEFERRED_POOL_KB KiB.
      * @details Read once. The knob is for measuring: the pools are per thread,
-     *          per object size and per op/ctx arena (PoolBlock), and op slabs are never
-     *          returned, so the slab size trades allocator traffic against
-     *          resident memory -- the more so under transparent huge pages
-     *          (`always`), where a fresh 2 MiB-aligned slab can fault a whole
-     *          huge page in at its first object.
+     *          per object size and per op/ctx arena (PoolBlock), and op slabs are
+     *          returned only after their thread's exit, so the slab size trades
+     *          allocator traffic against resident memory -- the more so under
+     *          transparent huge pages (`always`), where a fresh 2 MiB-aligned slab
+     *          can fault a whole huge page in at its first object.
      */
     [[nodiscard]] static uintptr_t deferred_pool_slab_granularity() noexcept;
 
@@ -403,8 +391,8 @@ class FastAllocatorConcrete : public FastAllocatorBase
     }
 
     // Do NOT discriminate on the address range: map_anonymous() uses
-    // mmap(nullptr, ...), so a valid slab may sit high in the 0xffff... band (with
-    // thread stacks). msync() asks the kernel instead: ENOMEM if unmapped, never faults.
+    // mmap(nullptr, ...), so a valid slab may sit high in the 0xffff... band.
+    // msync() asks the kernel instead: ENOMEM if unmapped, never faults.
     /// @brief Check-only: fail the invariant if @p ptr, returned by @p path,
     ///        is null, misaligned or not a mapped page.
     static void probe_returned_block(const void* ptr, const char* path) noexcept;
@@ -441,16 +429,13 @@ struct arena_of_tag<CtxTag>
 };
 
 /**
- * @brief The block type a pool is keyed on: one per (object size, arena), so
- *        every type of that size shares one pool, whatever the order types come in.
- * @details The registry hands one allocator to every type of a size. Keyed on the
- *          first type a thread used, the pool changed with the order: after a
- *          reset() (every phase end) the thread's first op of that size could be
- *          of another type, which bound a new pool, and the blocks parked in the
- *          old one (its free list, and those other threads handed back to it) sat
- *          unused while the thread cut a new slab. The arena is part of the key:
- *          op and ctx pools of one size stay distinct types, which -fipa-icf
- *          cannot fold (DeferredByteAllocSlot).
+ * @brief The block type a pool is keyed on: one per (object size, arena).
+ * @details Not keyed on the first type a thread uses: after a reset() (every phase
+ *          end) another type of that size would bind another pool, and the blocks
+ *          parked in the first one (free list and remote list) would sit unused
+ *          while the thread cuts a new slab. The arena is part of the
+ *          key: op and ctx pools of one size stay distinct types, which
+ *          -fipa-icf cannot fold (DeferredByteAllocSlot).
  */
 template <std::size_t Size, fast_alloc::ArenaKind Arena>
 struct PoolBlock
@@ -460,9 +445,7 @@ struct PoolBlock
 
 /**
  * @brief One thread's cached answer of AllocatorRegistry<Tag>::get_or_create<T>().
- * @details T-tagged storage, as DeferredByteAllocSlot: the get_or_create<T>()
- *          bodies of two same-sized types stay distinct, so -fipa-icf cannot
- *          fold them onto one slot.
+ * @details T-tagged storage against -fipa-icf, as DeferredByteAllocSlot.
  */
 template <typename Tag, typename T>
 struct CachedAllocatorSlot
@@ -484,7 +467,7 @@ class AllocatorRegistry
     template <typename T>
     static FastAllocatorBase* get_or_create();
 
-    /// @brief Destroy this thread's allocators (teardown).
+    /// @brief Destroy this thread's pool descriptors (every phase end); the pools stay.
     static void reset()
     {
         allocs().clear();
@@ -499,9 +482,8 @@ class AllocatorRegistry
 
     /// @brief This thread's registry generation: moved on by reset(), it
     ///        invalidates every cached answer of get_or_create().
-    /// @note Two tags may share it (identical bodies, -fipa-icf): a reset of
-    ///       one then also invalidates the other's cache, which only costs a
-    ///       rescan.
+    /// @note Two tags may share it (-fipa-icf): a reset of one then invalidates
+    ///       the other's cache too, which only costs a rescan.
     static unsigned int& generation()
     {
         thread_local unsigned int gen = 0;
@@ -557,8 +539,7 @@ template <typename T, typename... Args>
         pool_ledger::on_op_alloc(mem, sizeof(T), alloc->slab_addr());
     }
     T* const constructed = std::construct_at(static_cast<T*>(mem), std::forward<Args>(args)...);
-    // Debug ring log AFTER construct_at, so OP_ALLOC marks a fully-built op
-    // (vptr written).
+    // Ring log AFTER construct_at, so OP_ALLOC marks a fully-built op (vptr written).
     if constexpr (chunk_config::ring_log_debug || chunk_config::ring_log_op_only)
     {
         ring_log_op(get_tid(), EventCode::op_alloc, 0, mem);
@@ -593,8 +574,8 @@ template <typename T, typename... Args>
 template <typename T>
 void free_op(T* op)
 {
-    // Debug ring log: which thread recycles this op block, so dump_ring_for_addr
-    // can show a free while the op was still referenced by op_map.
+    // Ring log: which thread recycles this block, so dump_ring_for_addr can show
+    // a free while the op was still referenced by op_map.
     if constexpr (chunk_config::ring_log_debug || chunk_config::ring_log_op_only)
     {
         ring_log_op(get_tid(), EventCode::op_free, 0, static_cast<const void*>(op));
@@ -614,12 +595,12 @@ void free_ctx(T* context)
     alloc->recycle(static_cast<void*>(context));
 }
 
-/// @brief Destroy the calling thread's op allocators (OpRegistry::reset()).
+/// @brief Destroy the calling thread's op pool descriptors (OpRegistry::reset()).
 inline void reset_op_allocators()
 {
     OpRegistry::reset();
 }
-/// @brief Destroy the calling thread's context allocators (CtxRegistry::reset()).
+/// @brief Destroy the calling thread's context pool descriptors (CtxRegistry::reset()).
 inline void reset_ctx_allocators()
 {
     CtxRegistry::reset();
@@ -629,17 +610,16 @@ inline void reset_ctx_allocators()
  * @brief Clears the allocator REGISTRY of the CALLING thread only.
  *
  * @warning This does NOT free or recycle any pool memory:
- *  - allocs() is thread_local: only the calling thread's descriptor
- *    vector is cleared. Worker threads' registries are untouched.
- *  - FastAllocatorConcrete descriptors do not own the memory:
- *    allocator() (InPayloadSlab pool) and free_list() are STATIC
- *    thread_local, independent of descriptor lifetime. Destroying
- *    descriptors releases nothing; blocks live for program lifetime.
+ *  - allocs() is thread_local: other threads' registries are untouched.
+ *  - FastAllocatorConcrete descriptors do not own the memory: allocator() and
+ *    free_list() are thread_local of their own, and the blocks live as long as
+ *    their thread (threaded builds: until the phase end after its exit,
+ *    retire_exited_thread_pools()).
  *
  * DO NOT make descriptors own their pools: a block may still be referenced from
- * another thread (destroy_after_flush's defensive drain hands other threads'
- * blocks back to their owners' remote lists, recycle()), and their slabs must
- * outlive that: this call would become a deferred use-after-free.
+ * another thread (recycle() hands other threads' blocks back to their owners'
+ * remote lists), so their slabs must outlive this call, or it becomes a
+ * deferred use-after-free.
  */
 inline void reset_all()
 {

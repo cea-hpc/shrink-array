@@ -17,22 +17,21 @@
 #pragma once
 
 // The threading backend of the two libraries (docs/threading_backends.md):
-// the call sites say WHAT runs in parallel, this file says HOW.
+// call sites say what runs in parallel, this file says how.
 //
-// Use B, one-shot data-parallel loops over an index range, run at a serial
-// point on a team of their own:
+// One-shot data-parallel loops over an index range, run at a serial point on a
+// team of their own:
 //
 //   parallel_for(first, last, opt, body)            body(i)
 //   parallel_for_local(first, last, opt, make, body) body(i, local), local = make() once per thread
 //   parallel_sum<T, N>(first, last, opt, body)      body(i, acc), acc[0..N) summed over the threads
 //
-// Use C, team regions with worksharing and synchronisation inside:
+// Team regions with worksharing and synchronisation inside:
 //
 //   team(opt, body)                                 body(Team&), run by every thread of a new team
 //   team_sum<T, N>(opt, body)                       body(Team&, acc), acc[0..N) summed over the team
 //   team_any(opt, body)                             body(Team&, flag): did any thread set its flag?
-//   current_team()                                  the team the calling thread runs in (a team of
-//                                                   one outside any region)
+//   current_team()                                  the calling thread's team (one thread outside a region)
 //   Team: rank(), size(), for_static(), for_static_chunks(), for_dynamic(), for_runtime(),
 //         barrier(), single(), masked(); for_static_simd() and for_static_chunks_simd(),
 //         the same shares as `omp for simd` (std and serial: the auto-vectoriser's loop)
@@ -40,24 +39,22 @@
 // Every thread of a team must meet the same Team calls in the same order (the
 // OpenMP rule for worksharing and barriers).
 //
-// OpenMP backend: each loop is ONE `#pragma omp
-// parallel for` (parallel_for_local: a `parallel` region holding an `omp
-// for`), each team a `#pragma omp parallel`, and the Team methods the orphaned
-// constructs (`omp for`, `barrier`, `single`, `masked`), so they bind to the
-// innermost enclosing region -- the library's own team, or the caller's. The
-// clauses are the ones the call sites had before, so the OMPT callbacks the
-// chunk library hangs its phase ends on (parallel_end, the barriers) fire
-// exactly as they did.
+// OpenMP backend: each loop is ONE `#pragma omp parallel for` (parallel_for_local:
+// a `parallel` region holding an `omp for`), each team a `#pragma omp parallel`,
+// and the Team methods are orphaned constructs, binding to the innermost
+// enclosing region (the library's team, or the caller's). The chunk library
+// hangs its phase ends on the OMPT callbacks of these constructs (parallel_end,
+// the barriers).
 //
-// Std backend (FAST_ALLOC_PMP_STD=1, CMake CHUNK_THREADS=std): the same
-// API on std::jthread workers of the library's own, with OpenMP's model
-// (pmp_std.h).
+// Std backend (FAST_ALLOC_PMP_STD=1, CMake CHUNK_THREADS=std): the same API on
+// std::jthread workers of the library's own, with OpenMP's model (pmp_std.h).
 //
 // Serial backend: everything runs on the calling thread, a team of one.
 //
 // Standard library and <omp.h> only: chunk's std-alloc build installs this
 // file with svalloc.h and singleton.h (chunk/CMakeLists.txt).
 
+#include <algorithm>   // std::min (the std backend's largest team)
 #include <array>       // std::array (parallel_sum's result)
 #include <cstddef>     // std::size_t
 #include <type_traits> // std::is_integral_v
@@ -85,8 +82,7 @@ struct Schedule
     SchedKind kind  = SchedKind::static_blocks; ///< How the iterations are shared out.
     int       chunk = 0;                        ///< Block size (chunked kinds; below 1 means 1).
 
-    /// @brief One contiguous block per thread: first touch where the static
-    ///        per-chunk loops will use the data. The default.
+    /// @brief One contiguous block per thread, as the static per-chunk loops (first touch). Default.
     [[nodiscard]] static constexpr Schedule static_blocks() noexcept
     {
         return {};
@@ -116,8 +112,7 @@ inline constexpr WaitMode nowait = WaitMode::nowait;
 /// @brief How a loop runs.
 struct Options
 {
-    /// false: no team. OpenMP: the region still opens, with one thread (the
-    /// `if` clause), so its OMPT callbacks fire as for any region.
+    /// false: no team. OpenMP: the region still opens, with one thread, so its OMPT callbacks fire.
     bool     use_team    = true;
     int      num_threads = 0;  ///< Team size; 0 or less: the backend's default.
     Schedule sched       = {}; ///< How the iterations are shared out.
@@ -131,7 +126,7 @@ namespace detail
 #ifdef _OPENMP
     return opt.num_threads > 0 ? opt.num_threads : omp_get_max_threads();
 #elif FAST_ALLOC_PMP_BACKEND_STD
-    return opt.num_threads > 0 ? opt.num_threads : max_threads();
+    return opt.num_threads > 0 ? std::min(opt.num_threads, std_backend::max_team_size) : max_threads();
 #else
     return 1;
 #endif
@@ -146,8 +141,7 @@ namespace detail
 /// @brief How many teams of the library the calling thread has opened and not left.
 inline thread_local int t_library_teams = 0;
 
-/// @brief A team of the library, as opposed to a region of the program: the scope of each
-///        function below that opens one, on the thread that opens it.
+/// @brief Scope of a team opened by the library (not a region of the program), on the opening thread.
 class LibraryTeam
 {
   public:
@@ -241,8 +235,7 @@ void parallel_for(Index first, Index last, [[maybe_unused]] const Options& opt, 
 /**
  * @brief Run @p body(i, local) for every i in [@p first, @p last), on a team,
  *        with local = @p make_local() taken once per thread.
- * @details For loops whose threads each need their own state (the reuse list
- *          of the rank that releases a buffer, say).
+ * @details For loops whose threads each need their own state (a reuse list, say).
  * @param first      first index
  * @param last       one past the last index
  * @param opt        team, size and schedule
@@ -309,8 +302,8 @@ void parallel_for_local(Index                           first,
  * @brief Sum @p N counters over [@p first, @p last), on a team: @p body(i, acc)
  *        adds iteration i's share to acc[0..N), each thread into its own copy
  *        (zero to start), and the copies are summed.
- * @details A `reduction(+ : ...)` loop. Write the body with `auto& acc` and
- *          index it: `[&](int j, auto& acc) { if (...) { ++acc[0]; } }`.
+ * @details A `reduction(+ : ...)` loop. Take `auto& acc` and index it:
+ *          `[&](int j, auto& acc) { if (...) { ++acc[0]; } }`.
  * @tparam T arithmetic type of the counters
  * @tparam N number of counters
  * @param first first index
@@ -373,13 +366,9 @@ template <typename T, std::size_t N, typename Index, typename Body>
 }
 
 /**
- * @brief The team a thread runs in, as seen from that thread: its rank, the
- *        team size, and the worksharing and synchronisation shared with the
- *        other threads.
- * @details Given to the body of team() / team_sum(), or got from
- *          current_team() by code that may run inside the library's team or
- *          inside the caller's region. OpenMP backend: no state, every method
- *          is an orphaned construct binding to the innermost enclosing region.
+ * @brief The calling thread's team: rank, size, worksharing and synchronisation.
+ * @details Given to the body of team() / team_sum(), or got from current_team().
+ *          OpenMP backend: no state, every method is an orphaned construct.
  */
 class Team
 {
@@ -418,10 +407,10 @@ class Team
     /**
      * @brief for_static() as `omp for simd schedule(static)`: the same share,
      *        the loop vectorised as `simd` asks. Serial build: for_static().
-     * @details For loops that do vectorise (plain stores into a std::vector,
-     *          a compute kernel). Not for loops through the arrays' proxies:
-     *          there `simd` fails (-Wpass-failed) and can leave the sibling
-     *          loops of the same outlined region unvectorised too.
+     * @details For loops that do vectorise (plain stores into a std::vector, a
+     *          compute kernel). Not through the arrays' proxies: there `simd` fails
+     *          (-Wpass-failed) and can leave sibling loops of the same outlined
+     *          region unvectorised too.
      * @param first first index
      * @param last  one past the last index
      * @param body  called as body(i), once per index
@@ -435,11 +424,10 @@ class Team
      *        @p chunk iterations, round-robin: block k from @p first to rank
      *        k % size() (`omp for schedule(static, chunk)`).
      * @details A rank gets the same blocks in every loop of the same bounds and
-     *          chunk: two nowait loops in a row need no barrier between them
-     *          for a rank to read in the second what it wrote in the first.
-     *          The chunk is a local of this function: clang 19 and 20 crash
-     *          (EmitOMPWorksharingLoop) on a chunk that is a capture of the
-     *          region's lambda.
+     *          chunk: between two nowait loops it can read in the second what it
+     *          wrote in the first, without a barrier. The chunk is a local of
+     *          this function: clang 19 and 20 crash (EmitOMPWorksharingLoop) on
+     *          a chunk captured by the region's lambda.
      * @param first first index
      * @param last  one past the last index
      * @param body  called as body(i), once per index
@@ -519,8 +507,7 @@ class Team
     void masked(F&& func);
 };
 
-/// @brief The team the calling thread runs in: inside a region, that region's
-///        (the innermost); outside any, a team of one.
+/// @brief The calling thread's team (innermost region; a team of one outside any).
 [[nodiscard]] inline Team current_team() noexcept
 {
     return Team{};

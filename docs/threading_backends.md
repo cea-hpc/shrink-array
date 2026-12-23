@@ -28,7 +28,7 @@ calls, OMPT named in 23 files. Five different uses:
 
 | | use | where | replaced by |
 |---|---|---|---|
-| **A** | runtime queries: rank, thread count, in-region, level | `pmp_chunk.h` (`CHUNK_PMP_THREAD_RANK`, `CHUNK_PMP_MAX_THREADS`, `CHUNK_PMP_IN_PARALLEL_REGION`, ...), `fast_allocators/internal/pmp_alloc.h`, `slab_arena.h` (`omp_get_max_threads`, `omp_in_parallel`), `manage_ompt.cpp` | the same macros, routed to the backend; rank of a non-OpenMP thread: dense, `thread_local`, assigned on first use |
+| **A** | runtime queries: rank, thread count, in-region, level | `pmp_chunk.h` (`CHUNK_PMP_THREAD_RANK`, `CHUNK_PMP_MAX_THREADS`, `CHUNK_PMP_IN_PARALLEL_REGION`, ...), `fast_allocators/internal/pmp_runtime.h` (called directly by fast_allocators), `slab_arena.h` (`omp_get_max_threads`, `omp_in_parallel`), `manage_ompt.cpp` | the same macros, routed to the backend; rank of a non-OpenMP thread: dense, `thread_local`, assigned on first use |
 | **B** | one-shot data-parallel loops at a serial point (`parallel for` [`reduction`] [`if`]) | `array_chunk_base_inline.h:110`, `zero_array_inline.h:117,524`, `zero_or_value_array_inline.h:450,487,535`, `zero_any_array_inline.h:150,209`, `second_value_array_base.h:175`, `parallel_storage_init.h:143,173`, `slab_arena.h:529,822` (dynamic) | `pmp::parallel_for(n, schedule, f)`, `pmp::parallel_reduce(n, init, f, op)` |
 | **C** | team regions with worksharing and synchronisation (`parallel` + `for` / `single` / `masked` / `barrier` / `nowait`) | rechunk slices (`array_chunk_rechunk_refill_inline.h`, `Refill::run_slice` / `slice_boundary`), compression passes (`zero_array_inline.h:216-357`, `zero_or_value_array_inline.h:705-1068`, `zero_any_array_inline.h:428-619`), team drain (`reuse_pools_inline.h`, `drain_reuse_list_for_size_team`; `type_state_policies_inline.h`, the deferred flush), advisor (`chunk_size_advisor.h:392-722`), `type_state_registry.cpp:305,520-545`, `second_value_array_base.h:96`, `chunk*_std_inline.h`, `zero_array.h:301`, `phases.h:171-176` | `pmp::team(nthreads, [&](pmp::Team& t) { t.for_static(...); t.barrier(); t.single(...); })` |
 | **D** | mutual exclusion | `#pragma omp critical` (`zero_array_inline.h:357`, `zero_or_value_array_inline.h:1009,1026,1068`, `zero_any_array_inline.h:588,619`, `static_const_array_inline.h:83,145,154` named `fast_alloc_ladder`), `#pragma omp atomic` (`chunk_size_advisor.h:463,722`) | `std::mutex` / `std::atomic` — no backend involved |
@@ -81,12 +81,12 @@ one, on a team of the backend. `phases.h` states the contract.
    write each), the three `fast_alloc_ladder` ones
    `SizeClassLadder::ladder_mutex()`, the advisor's two `omp atomic` are
    relaxed `std::atomic_ref::fetch_add`. Left for step 5: the ladder takes its
-   lock only when `FAST_ALLOC_PMP_IN_PARALLEL_REGION`, an OpenMP query.
+   lock only when in a parallel region (now `pmp::in_parallel()`), an OpenMP query.
 3. **B**: `pmp::parallel_for` and a reduction in `pmp_chunk.h`,
    OpenMP implementation (same `schedule`, same `if` thresholds), the B sites
-   converted. `fast_allocators` gets the same through `pmp_alloc.h`. *Done*:
+   converted. `fast_allocators` uses the same directly. *Done*:
    one implementation, `fast_allocators/internal/pmp_loops.h` (namespace
-   `fast_alloc::pmp`, included by `pmp_alloc.h`, re-exported by `pmp_chunk.h`
+   `fast_alloc::pmp`, included by fast_allocators, re-exported by `pmp_chunk.h`
    as `shrink_array::pmp`): `parallel_for`, `parallel_for_local` (a per-thread
    state, the release of a shrink) and `parallel_sum<T, N>` (the only
    reduction the sites need: N counters, `reduction(+ : acc[:N])`); a general
@@ -130,7 +130,7 @@ one, on a team of the backend. `phases.h` states the contract.
 5. **A**: the queries through the backend; the `thread_local` rank registry for
    non-OpenMP threads (dense, bounded by the configured maximum, reused when a
    thread exits). *Done*: `fast_allocators/internal/pmp_runtime.h` (namespace
-   `fast_alloc::pmp`, included by `pmp_alloc.h` and `pmp_chunk.h`), the only
+   `fast_alloc::pmp`, included by fast_allocators and by `pmp_chunk.h`), the only
    file that queries the runtime: `backend` / `threaded` (and
    `FAST_ALLOC_PMP_THREADED` for the declaration-level switches), `max_threads`,
    `num_procs`, `team_rank`, `team_size`, `in_parallel`, `level`,
@@ -145,12 +145,13 @@ one, on a team of the backend. `phases.h` states the contract.
    (lowest free rank first, -1 when full, lock-free), the process-wide
    `thread_rank_registry()` (capacity fixed by
    `configure_thread_rank_registry` before its first use), `registered_rank()`
-   (taken at the first call, given back by a `thread_local` destructor when
-   the thread exits, or by `release_registered_rank()`); tested in isolation from
-   `std::thread`s by `rank_registry_validation`. Nothing in the library calls
-   it yet: the OpenMP backend numbers its threads itself, and the serial
-   backend has one rank. Left for step 7: wiring it into the std backend's
-   rank (a full registry is the invariant failure of a rank past
+   (taken at the first call, given back when the thread exits, by a pthread
+   key's destructor -- after its last `thread_local` destructor, which may
+   still use an array --, or by `release_registered_rank()`); tested in isolation from
+   `std::thread`s by `rank_registry_validation`. The std backend takes the rank
+   of the application's threads from it; the OpenMP backend numbers its threads
+   itself, and the serial backend has one rank. Left for step 7 at this
+   stage: wiring it into the std backend's rank (a full registry is the invariant failure of a rank past
    `chunk_thread_capacity()`), the meaning of `in_parallel()` there (the
    ladder of `static_const_array_inline.h` takes its lock only when it is
    true: with application threads no runtime sees, it must answer "other
@@ -218,7 +219,7 @@ one, on a team of the backend. `phases.h` states the contract.
      `chunk_thread_capacity()` configures the registry with its own capacity
      before the first rank; if the allocator builds it first, the registry follows
      the same rule (hardware threads, team size, `CHUNK_THREAD_CAPACITY`).
-     `FAST_ALLOC_PMP_THREAD_RANK` is `thread_rank()` too (OpenMP: the same
+     the ladder's rank is `thread_rank()` too (OpenMP: the same
      `omp_get_thread_num()` as before), and the ladder's batches refuse a
      rank of -1 as they refuse one past their size.
    - **The two numberings share the per-rank structures, separated in time**: the
@@ -258,11 +259,13 @@ one, on a team of the backend. `phases.h` states the contract.
      byte allocator gave its slabs back to the Op / Ctx arena on exit,
      where another thread's next slab took them and overwrote the queued ops
      (`[DEFERRED_LIFECYCLE] op magic corrupt/poisoned`, found by the harness
-     below). Under the std backend (`deferred_pools_outlive_thread`) the
+     below). In a threaded build (`deferred_pools_outlive_thread`) the
      allocator lives on the heap, the exiting thread hands it to
-     `detail::exited_thread_pools()`, and `finalize_parallel_phase()`
+     `internal::exited_thread_pools()`, and `finalize_parallel_phase()`
      destroys those after its flush (`retire_exited_thread_pools()`).
-     OpenMP and serial keep the allocator inside the `thread_local`.
+     OpenMP too: libgomp ends the threads a smaller team does not need,
+     which a region between the writes and the finalize can be. Serial
+     keeps the allocator inside the `thread_local`.
    - Harness: `std_thread_validation` (std builds, every variant and
      geometry, 1 and 8 threads): fresh `std::thread`s every phase with the
      main thread writing too, then long-lived ones on a `std::barrier`, then
@@ -335,28 +338,26 @@ one, on a team of the backend. `phases.h` states the contract.
    one source for every backend:
    - a region is `bench_par::region(body)`, `body(Team& t)` on a team of
      `pmp::team` (OpenMP: a `#pragma omp parallel` calling the body);
-   - a loop is a header macro, `BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e)`
-     and its schedules (`BENCH_FOR_BLOCK_NOWAIT_SCALAR` for `schedule(static,
-     sched_blk)`, `BENCH_FOR_ROUND_ROBIN_NOWAIT` for `schedule(static, 1)`),
-     then the body.
-     OpenMP: the pragma the loop had, unchanged, and
-     `for (Int i = (b); i < (e); ++i)` -- the worksharing the compiler sees is
-     the same orphaned `omp for`. Std and serial: the calling thread's share,
+   - a loop is a worksharing call of the team, its body a lambda, `nowait`:
+     `t.for_static(b, e, f)` for `schedule(static)`, `t.for_static_chunks(b, e,
+     bench_par::block(sched_blk), f)` for `schedule(static, sched_blk)`.
+     OpenMP: an orphaned `omp for`. Std and serial: the calling thread's share,
      computed from `t.rank()` and `t.size()` as libgomp shares the same
      schedule out, so a rank gets the same iterations in every loop of a
      region (the nowait reasoning of bench_phase_compute.cpp) and from one
      region to the next (first touch);
-   - reductions: the body adds to `BENCH_RED(v)`, a per-thread partial added
-     into `v` atomically when the thread's share ends -- in every build: clang
-     refuses an orphaned `omp for reduction(+ : v)` in the body of the region's
-     lambda, `v` a capture by reference ("reduction variable must be shared").
+   - reductions: `bench_par::for_static_sum()` and `for_static_chunks_sum()`
+     give the body a per-thread partial, added into the shared variable
+     atomically when the thread's share ends -- in every build: clang refuses
+     an orphaned `omp for reduction(+ : v)` in the body of the region's lambda,
+     `v` a capture by reference ("reduction variable must be shared").
      The region-level `parallel for reduction` loops (census, checksum) are
      `pmp::parallel_sum`, the zeroing of the baseline vector
      `pmp::parallel_for`;
    - `omp single nowait` is `t.single(f, bench_par::nowait)`; the `sections`
      of the reference check are one `single nowait` each; `omp critical` is
      `bench_par::critical(f)` (one mutex, as an unnamed critical), `omp
-     atomic` `bench_par::atomic_add` (`omp atomic` itself under OpenMP), the
+     atomic` `bench_par::atomic_add` (a `std::atomic_ref`), the
      stress phase's `schedule(dynamic, grain)` `Team::for_dynamic`;
    - the phase ends: the split end (`only_flush` in the region,
      `after_flush` after it) stays under OpenMP; the other backends call
@@ -491,8 +492,8 @@ one, on a team of the backend. `phases.h` states the contract.
      `static_partitioner`) in an arena of `CHUNK_PMP_MAX_THREADS` threads (the
      backend's team size: `OMP_NUM_THREADS`, as the scripts set it); its
      `Team` is the bench's own -- rank, size, `single(nowait)` and
-     `for_dynamic(nowait)` on per-region slots, no `barrier()`. The loop
-     macros share by the virtual rank, as under the std backend.
+     `for_dynamic(nowait)` on per-region slots, no `barrier()`. The loops
+     share by the virtual rank, as under the std backend.
    - The phase protocol is `region()`'s, as OMPT's is around an OpenMP region:
      each task begins the phase (`begin_parallel_phase()` through the adaptor's
      `phase_body()`, again for a thread that runs a second rank, which the

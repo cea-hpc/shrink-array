@@ -26,10 +26,10 @@
 #include "chunk/runtime.h"             // Runtime::chunk_stats
 #include "chunk/print.h"               // shrink_array::println (the array_conn note)
 
-// As in shrink_bench.cpp, where this body comes from.
+// As in shrink_bench.cpp.
 using namespace shrink_array;
 
-void bench_teardown(BenchArrays& bench_arr, bool test_stl)
+bool bench_teardown(BenchArrays& bench_arr, bool test_stl)
 {
     // Short local names for the arrays (see bench_phase_fill.cpp).
     auto& arr1 = bench_arr.arr1;
@@ -56,8 +56,8 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
 
     [[maybe_unused]] auto& bench_arrays = bench_arr;
 
-    // The self-checks run just before the release, as they did in main().
-    run_stl_self_checks(test_stl);
+    // The self-checks run just before the release.
+    const bool checks_passed = run_stl_self_checks(test_stl);
 
     arr1.clear();
     arr2.clear();
@@ -83,8 +83,9 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
     array_cell.clear();
     array_mask.clear();
     // Zero builds: array_conn is a zero::Array (bench_array.h), and a connectivity
-    // has no all-zero chunk -- its census line, printed by clear(), finds
-    // nothing compressed. Said before it, so the line is not read as a failure.
+    // has no all-zero chunk -- its census line, written by clear() under
+    // CHUNK_LOG=compress=info, finds nothing compressed. Said before it, so the
+    // line is not read as a failure.
     if constexpr (chunk_config::use_zero)
     {
         if (bench_arr.with_conn)
@@ -98,29 +99,18 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
 
     // Chunk instrumentation counters (CHUNK_STATS). Printed HERE, after the
     // array_*.clear() above: clear() runs clear_core(), which is what feeds
-    // teardown_clear -- reporting before them always showed 0. Independent of the
-    // bench's own `stats` mode (that one is application-level and check-only);
-    // these are library counters we want in perf runs too. chunk_stats() is
-    // declared unconditionally and compiles to an empty body without CHUNK_STATS,
-    // so a plain if constexpr does the job -- no #ifdef needed.
+    // teardown_clear. Independent of the bench's own `stats` mode (that one is
+    // application-level and check-only); these are library counters we want in
+    // perf runs too.
     if constexpr (chunk_config::stats)
     {
         shrink_array::Runtime::chunk_stats();
     }
 
-    // Entries get_info_second_value() scans per call, per element type. It is a
-    // library counter like the ones above, so it prints in perf runs too -- the
-    // mode whose profile put 34% of a 64-thread zero_or_value run in that function,
-    // against 0.37% under libgomp.
-    //
-    // Printed AFTER the array_*.clear() calls on purpose: `vec` holds one entry
-    // per live array, so a count taken mid-run cannot tell five live arrays
-    // from five leaked entries. Here every array is gone, and anything left is
-    // an entry that outlived the array that put it there. (array_info_map_, one
-    // record per second value kept for the registry's life, is not counted.)
-    //
-    // A handful: the scan is short and the cost is the CALL RATE, which caching
-    // the per-array-invariant result would fix. Hundreds: the list grew.
+    // Entries of zero_or_value's registry, one per live array of the type
+    // (PointerMap::share_info_entries()). clear() leaves an array registered, its
+    // destructor erases the entry: the workload's own arrays, still owned by main(),
+    // are counted; more than those are entries that outlived their array.
     // zero_or_value only -- zero_any carries its second value in the pointer and has no
     // such map.
     if constexpr (chunk_config::use_zero_or_value)
@@ -132,40 +122,24 @@ void bench_teardown(BenchArrays& bench_arr, bool test_stl)
                      shrink_array::zero_or_value::Proxy<short>::array_registry->share_info_entries());
     }
 
-    // bench_phase_compress_all() is declared in bench_phases.h and defined in
-    // every variant (a no-op in the std::vector build), so this one needs no
-    // directive -- unlike the block just below.
     if constexpr (chunk_config::is_shrink_enabled && check_compression)
     {
         std::println("\nCheck compression  : ");
         bench_phase_compress_all(bench_arrays);
     }
 
-    // No #ifdef: both names below are declared unguarded (type_state_registry.h
-    // and zero_chunk.h) and defined in EVERY variant library -- the symbols are
-    // in libchunk_vector.a too -- so the discarded branch both type-checks and
-    // links in the std::vector build.
+    // No #ifdef: both names below are declared unguarded (zero_chunk.h) and
+    // defined in EVERY variant library, libchunk_vector.a too, so the discarded
+    // branch both type-checks and links in the std::vector build.
     if constexpr (chunk_config::is_shrink_enabled)
     {
-        // No #ifdef _OPENMP: since ChunkPoolParallelInterface
-        // (zero_chunk.h) both verbs exist in every build, each a no-op in the
-        // model where it has nothing to do -- so this pair is EXACTLY what ran
-        // before on either side. Deliberately not release_chunk_pools(): that
-        // also calls delete_list_block_chunk_free_itself(), which this example
-        // has never called (pool_accounting_validation and compress_roundtrip_validation do).
-        // Spelling the pair out keeps the behaviour identical rather than
-        // quietly adding a teardown step.
+        // Each verb is a no-op in the model where it has nothing to do: the reuse
+        // lists are the threaded builds', the chunk allocator the serial ones'.
+        // Not release_chunk_pools(), which also calls
+        // delete_list_block_chunk_free_itself().
         clear_all_reuse_lists();
         delete_chunk_allocator();
     }
 
-    // g_need_flush_deferred is deliberately NOT cleared here any more.
-    // Its only readers are on_parallel_end / on_barrier_end (manage_ompt.cpp),
-    // and this store was the last statement of the last function main() calls:
-    // measured under gdb on an OMPT build (clang, -DHAVE_OMPT, both callbacks
-    // present in the binary), neither finalize_parallel_phase nor
-    // finalize_barrier_phase is reached between here and normal exit. Restore
-    // the store if teardown ever grows a parallel region or a barrier AFTER
-    // delete_chunk_allocator() -- the flag is what would keep the callbacks off
-    // the freed allocator.
+    return checks_passed;
 }

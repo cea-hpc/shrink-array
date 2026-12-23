@@ -27,9 +27,12 @@
 //
 //   values    after each region, every element reads back what a std::vector does;
 //   no pass   the regions compress nothing: no chunk's buffer is given back
-//             before the program asks;
+//             before the program asks (not checked under OMPT, which compresses
+//             at each region's end);
 //   compress  compress_all(), then an array's own compress(), give back the
 //             buffer of every uniform chunk, and of those only;
+//   region    compress() called in a region does nothing: no write of another
+//             thread is lost to it;
 //   teardown  an array destroyed between two regions leaves the chunks the
 //             others have queued queued.
 //
@@ -37,7 +40,8 @@
 // (gomp_region_end.cpp with libgomp, OMPT) and compresses there; the uniform
 // chunks must be folded after each one. Skipped (77) where it cannot.
 //
-// Skipped (77) in the default builds. `--anyway` runs it there: it must fail.
+// Skipped (77) in the builds with embedded compression. `--anyway` runs it there:
+// it must fail where the program has to make the phase calls.
 // ============================================================================
 
 #include <atomic>  // std::atomic
@@ -47,6 +51,10 @@
 #include <thread>  // std::thread, std::this_thread::sleep_for
 #include <utility> // std::as_const
 #include <vector>  // std::vector, the reference
+
+#ifdef _OPENMP
+    #include <omp.h> // omp_get_thread_num, omp_get_num_threads
+#endif
 
 #include "chunk/config.h"  // chunk_config::embedded_compression
 #include "chunk/phases.h"  // compress_all
@@ -87,8 +95,9 @@ int value(int round, int index)
 /// One bare region: @p arr and @p ref written with round @p round's values.
 void write_round(Array<int>& arr, std::vector<int>& ref, int round)
 {
-    const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
-    const int sched = 1 << (4 + round % 5); // below a chunk: several threads share one
+    [[maybe_unused]] const int team  = 2 + (round * 5) % 7;  // 2 to 8 threads
+    [[maybe_unused]] const int sched = 1 << (4 + round % 5); // 16 to 256: several threads share most chunks
+
 #pragma omp parallel for num_threads(team) schedule(static, sched)
     for (int i = 0; i < n_items; ++i)
     {
@@ -209,6 +218,59 @@ int check_uniform_later(const char* what, Step step)
     return check(what, -1, materialised(arr, n), 0) + check("wrong elements around that step", -1, bad, 0);
 }
 
+/// compress() called in a region while the other threads write the array: it does nothing there.
+/// A pass that ran would swap a buffer away under a writer, whose value is lost.
+int check_compress_in_region()
+{
+    long bad = 0;
+#ifdef _OPENMP
+    constexpr int n        = 1 << 16;
+    constexpr int n_arrays = 200;
+    for (int k = 0; k < n_arrays; ++k)
+    {
+        Array<int> arr(n);
+        maybe_set_second_value(arr, second);
+        std::atomic<int> done{0};
+        int              team = 1;
+    #pragma omp parallel num_threads(8)
+        {
+            const int rank    = omp_get_thread_num();
+            const int writers = omp_get_num_threads() - 1;
+            if (rank == 0)
+            {
+                team = omp_get_num_threads();
+                while (done.load(std::memory_order_acquire) < writers)
+                {
+                    arr.compress();
+                }
+            }
+            else
+            {
+                // Uniform chunks but for their last element, then every element.
+                for (int i = rank - 1; i < n; i += writers)
+                {
+                    arr[i] = (i % 256 == 255) ? second : 0;
+                }
+                for (int i = rank - 1; i < n; i += writers)
+                {
+                    arr[i] = 1 + (i % 5) + 100;
+                }
+                done.fetch_add(1, std::memory_order_release);
+            }
+        }
+        if (team < 2)
+        {
+            continue; // a team of one thread: no writer, nothing written
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            bad += (std::as_const(arr)[i] != 1 + (i % 5) + 100) ? 1 : 0;
+        }
+    }
+#endif
+    return check("writes lost to a compress() called in the region", -1, bad, 0);
+}
+
 int check_uniform_later_all()
 {
     using Arr = Array<int>;
@@ -325,7 +387,7 @@ int run(int argc, char** argv)
     maybe_set_second_value(other, second);
     const int chunk_sz = static_cast<int>(arr.chunk_size());
 
-    int  fails = check_uniform_later_all();
+    int  fails = check_uniform_later_all() + check_compress_in_region();
     long held  = 0;
     for (int r = 0; r < n_rounds; ++r)
     {

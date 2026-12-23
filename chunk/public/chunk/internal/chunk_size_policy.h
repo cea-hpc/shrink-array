@@ -20,22 +20,18 @@
 // Chunk-size policies
 // ─────────────────────────────────────────────────────────────────────────────
 //
-// A chunk's geometry is three related quantities:
-//   * size()     — number of elements per chunk (a power of two or a multiple
-//                  of 64, is_valid_chunk_size),
-//   * chunk_of(i) / offset_of(i) — i / size() and i % size(), the split of an
-//                  element index (a shift and a mask for a power of two),
-//   * modulo()   — size - 1, the last offset in a chunk; shift() is
-//                  log2(size), meaningful for a power of two only.
+// A chunk's geometry:
+//   * size()     — elements per chunk (a power of two or a multiple of 64,
+//                  is_valid_chunk_size),
+//   * chunk_of(i) / offset_of(i) — i / size() and i % size(),
+//   * modulo()   — size - 1; shift() is log2(size), for a power of two only.
 //
-//   * StaticChunkSize  — compile-time geometry (-DCHUNK_SIZE), every accessor
-//     constexpr. The default.
-//   * DynamicChunkSize — run-time geometry, changed by set_size() (rechunk_to,
+//   * StaticChunkSize  — compile-time (-DCHUNK_SIZE), constexpr. The default.
+//   * DynamicChunkSize — run-time, changed by set_size() (rechunk_to,
 //     set_chunk_size). Selected by CHUNK_DYNAMIC.
 //
 // ActiveSizePolicy picks one; each array holds it once
-// (ArrayChunkCore::size_policy_, [[no_unique_address]]), never per chunk. The
-// shared constant buffers are sized by const_buffer_size (below).
+// (ArrayChunkCore::size_policy_, [[no_unique_address]]), never per chunk.
 
 #include <atomic>      // std::atomic (ChunkElems: the size cell)
 #include <bit>         // std::has_single_bit
@@ -57,16 +53,15 @@ namespace shrink_array
 {
 
 // -----------------------------------------------------------------------------
-// Runtime "active" chunk size (dynamic builds only). Two layers:
-//
-//   * g_active_chunk_size : PROCESS-WIDE seed, used at init and as the
-//     fallback when a thread has declared no size.
-//   * t_active_chunk_size : PER-THREAD size, set by the write/resize paths from
-//     the owning array right before an allocation may happen, so that each
-//     allocation goes to the allocator of the right size.
-//
+// Runtime "active" chunk size (dynamic builds only):
+//   * g_active_chunk_size : process-wide seed, used at init and when a thread
+//     has declared no size.
+//   * t_active_chunk_size : per-thread, set by the write/resize paths from the
+//     owning array before an allocation, which picks the allocator of that size.
 // Frees need neither: a slab block stores a back-pointer to its allocator.
-inline unsigned int              g_active_chunk_size = static_chunk_size;
+// Atomic: an array built by a thread of a region reads it while set_chunk_size() on
+// another thread's empty array writes it.
+inline std::atomic<unsigned int> g_active_chunk_size = static_chunk_size;
 inline thread_local unsigned int t_active_chunk_size = 0; // 0 = "unset, use global"
 // Set around rechunk_to()'s temporary, which the refill needs born at exactly
 // the active size: an array of packed bits is otherwise born larger
@@ -74,7 +69,7 @@ inline thread_local unsigned int t_active_chunk_size = 0; // 0 = "unset, use glo
 inline thread_local bool t_birth_at_active_size = false;
 
 /// @brief RAII: set t_birth_at_active_size for the scope (rechunk_to()'s
-///        temporary), reset it on exit -- an exception included.
+///        temporary), exceptions included.
 struct BirthAtActiveSize
 {
     /// @brief Set t_birth_at_active_size.
@@ -100,7 +95,7 @@ struct BirthAtActiveSize
 /**
  * @brief Seed the process-wide runtime geometry.
  *
- * @warning Every size in use, the STARTING one included, must be registered:
+ * @warning Every size in use, the starting one included, must be registered:
  *          an unregistered size's buffers go to the legacy store, which
  *          drain_reuse_list_for_size() never visits, so after a re-chunk they
  *          stay resident for good (a sizeable share of the array's footprint).
@@ -110,10 +105,16 @@ struct BirthAtActiveSize
  */
 void register_runtime_chunk_size(unsigned int size);
 
+/// @brief Whether register_runtime_chunk_size() has been given @p size. Registering a
+///        new size writes tables the threads of a region read without a lock: inside
+///        a region, only a size this answers true for may become an array's geometry.
+/// @note Defined in runtime.cpp, as register_runtime_chunk_size().
+[[nodiscard]] bool runtime_chunk_size_registered(unsigned int size);
+
 /**
  * @brief Whether @p size can be a chunk geometry: a power of two, or a
  *        multiple of 64; not 0.
- * @details A multiple of 64 keeps a buffer whole 64-bit words of packed bits
+ * @details A multiple of 64 keeps a buffer in whole 64-bit words of packed bits
  *          (and whole cache lines for 8-byte elements). rechunk_to,
  *          set_chunk_size and set_active_chunk_size refuse another size;
  *          set_size() stops on it in check builds.
@@ -131,8 +132,8 @@ enum class ChunkSizeError : std::uint8_t
     exceeds_buffer,  ///< wider than const_buffer_size, the shared constant buffers: raise CHUNK_DYN_MAX_SIZE
     fixed_geometry,  ///< a static-size build: no geometry but the compiled one (try_rechunk_to, try_set_chunk_size)
     has_chunks,      ///< another size on an array that has chunks: rechunk_to() moves the elements (try_set_chunk_size)
-    in_parallel_region, ///< called inside a parallel region: a re-chunk is a sequential-point operation
-                        ///< (try_rechunk_to)
+    in_parallel_region, ///< called inside a parallel region: a re-chunk (try_rechunk_to), or a size no array
+                        ///< has used yet (try_set_chunk_size)
 };
 
 /// @brief The reason @p err, in words.
@@ -160,26 +161,24 @@ enum class ChunkSizeError : std::uint8_t
 /// @brief The process-wide active chunk size.
 [[nodiscard]] inline unsigned int active_chunk_size() noexcept
 {
-    return g_active_chunk_size;
+    return g_active_chunk_size.load(std::memory_order_relaxed);
 }
 
 /// @brief Route the calling thread's next chunk allocations to the allocator of
 ///        @p size elements.
-/// @details The library sets it itself, from the array it is about to write,
-///          before every allocation (allocator routing, read by
-///          alloc_chunk_count()); falls back to the process-wide size when unset.
-///          It does NOT give a new array its geometry: an array is born at the
-///          process-wide set_active_chunk_size(), and a.set_chunk_size() sets an
-///          empty one's.
+/// @details The library sets it itself before every allocation (read by
+///          alloc_chunk_count()). It does NOT give a new array its geometry: an
+///          array is born at the process-wide set_active_chunk_size(), and
+///          a.set_chunk_size() sets an empty one's.
 /// @param size chunk size, in elements
 SHRINK_ARRAY_EXPORT inline void set_thread_chunk_size(unsigned int size) noexcept
 {
     t_active_chunk_size = size;
 }
 
-// Per-thread ALLOCATION KEY: affinity key of the array about to materialise a
-// chunk (0 = the rank's shared pool). Set together with the size, read by
-// get_chunk_allocator() and allocate_chunk_internal().
+// Per-thread allocation key: affinity key of the array about to materialise a chunk
+// (0 = the rank's shared pool). Set with the size, read by get_chunk_allocator()
+// and allocate_chunk_internal().
 inline thread_local unsigned int t_alloc_key = 0;
 /// @brief Set the calling thread's allocation key.
 /// @param key Affinity key (0 = the rank's shared pool).
@@ -197,7 +196,7 @@ inline void set_thread_alloc_key(unsigned int key) noexcept
 ///        the thread has not set it.
 [[nodiscard]] inline unsigned int thread_chunk_size() noexcept
 {
-    return t_active_chunk_size != 0u ? t_active_chunk_size : g_active_chunk_size;
+    return t_active_chunk_size != 0u ? t_active_chunk_size : g_active_chunk_size.load(std::memory_order_relaxed);
 }
 
 // Element count of a chunk's value buffer: the thread's size, or static_chunk_size (static).
@@ -215,8 +214,9 @@ inline void set_thread_alloc_key(unsigned int key) noexcept
 
 /// @brief RAII: pin the calling thread's active chunk size (dynamic builds
 ///        only) and restore the previous value on scope exit.
-/// @details For deferred replays: allocate at the op's FROZEN geometry, not the
-///          flusher's, without leaking it into the flusher's in-flight write.
+/// @details For deferred replays and re-chunks: allocate or free at another geometry
+///          than the thread's (an op's frozen one, an array's old one), without leaking
+///          it into the caller's in-flight write.
 class DynChunkSizeGuard
 {
   public:
@@ -252,25 +252,24 @@ class DynChunkSizeGuard
 
 /// @brief Strong type for a chunk's element count as it travels through the
 ///        compression pipeline.
-/// @details A plain `unsigned int` next to `int chunk_index` / `int array_id`
-///          lets positional mix-ups and stray defaults compile (a
-///          `= static_chunk_size` default under-scans runtime-sized chunks). No
-///          default constructor, explicit conversion: every count is visible.
+/// @details A plain `unsigned int` next to `int chunk_index` / `int array_id` lets
+///          positional mix-ups and stray defaults compile (a `= static_chunk_size`
+///          default under-scans runtime-sized chunks). Hence no default
+///          constructor and an explicit conversion.
 ///
-///          Two counts: count(), the chunk's geometry (its buffer's size, the pool a
-///          clear returns it to), and scan_count(), the elements below the array's
-///          size() that a compression scan compares. They differ only for the last
-///          chunk of an array whose size is not a multiple of the chunk size: its
-///          elements past size() keep whatever the materialisation left there (the
-///          old constant), and a scan of the whole buffer would never find the chunk
-///          uniform. Never pin a geometry to scan_count().
+///          count() is the chunk's geometry (its buffer's size, the pool a clear
+///          returns it to); scan_count() the elements below the array's size()
+///          that a compression scan compares. They differ only for a partial last
+///          chunk: its elements past size() keep the old constant, and a scan of
+///          the whole buffer would never find the chunk uniform. Never pin a
+///          geometry to scan_count().
 ///
-///          A queued candidate cannot carry the scan count itself: push_back() grows
-///          the size without emptying the candidate lists (resize() empties them), and
-///          a count taken at the enqueue would scan too few elements and fold a pushed
-///          one away. It carries the size's cell instead (ArrayChunkCore::size_cell(),
-///          which moves with the chunks), and the pass resolves it with at(): the size
-///          read when the chunk is scanned. Not resolved, scan_count() is count().
+///          A queued candidate cannot carry the scan count: push_back() grows the
+///          size without emptying the candidate lists (resize() empties them), and
+///          a count taken at the enqueue would fold a pushed element away. It
+///          carries the size's cell (ArrayChunkCore::size_cell(), which moves with
+///          the chunks), and the pass resolves it with at() when the chunk is
+///          scanned. Unresolved, scan_count() is count().
 class ChunkElems
 {
   public:
@@ -281,7 +280,7 @@ class ChunkElems
 
     /// @brief A chunk of @p count elements of which the first @p scan are below size().
     /// @param count The chunk's geometry.
-    /// @param scan  Elements a scan compares, 1 to @p count (0 or more: @p count).
+    /// @param scan  Elements a scan compares, 1 to @p count (0 or above @p count: @p count).
     CHUNK_HD constexpr ChunkElems(unsigned int count, unsigned int scan) noexcept
         : n_(count), scan_(scan == 0 || scan > count ? count : scan)
     {
@@ -302,15 +301,15 @@ class ChunkElems
         return n_;
     }
 
-    /// @brief The elements a compression scan compares: count(), less the tail past
-    ///        size() of an array's partial last chunk (once at() resolved it).
+    /// @brief Elements a compression scan compares: count() less the tail past size() of a
+    ///        partial last chunk (once at() resolved it).
     [[nodiscard]] CHUNK_HD constexpr unsigned int scan_count() const noexcept
     {
         return scan_;
     }
 
-    /// @brief This count for chunk @p chunk_index, its scan count read from the size
-    ///        cell now: the pass calls it right before the scan. Without a cell, itself.
+    /// @brief This count for chunk @p chunk_index, its scan count read from the size cell now
+    ///        (the pass calls it right before the scan). Without a cell, itself.
     /// @param chunk_index The chunk's index in its array.
     [[nodiscard]] ChunkElems at(int chunk_index) const noexcept;
 
@@ -368,10 +367,10 @@ class DynamicChunkSize
   public:
     static constexpr bool is_dynamic = true;
 
-    /// @brief Starts at the process-wide active size (see size_).
+    /// @brief Starts at the process-wide active size, read once.
     DynamicChunkSize() noexcept
     {
-        set_divider(size_);
+        set_own_size(g_active_chunk_size.load(std::memory_order_relaxed));
     }
 
     /// @brief Elements per chunk.
@@ -403,12 +402,14 @@ class DynamicChunkSize
     /// @brief Set a new geometry at run time, and make it the process-wide
     ///        active size. @p size: a power of two or a multiple of 64.
     void set_size(unsigned int size) noexcept;
+    /// @brief Set this geometry only: the process-wide active size is left alone
+    ///        (an array of packed bits born larger). @p size: as set_size().
+    void set_own_size(unsigned int size) noexcept;
 
   private:
-    // A new array adopts the process-wide active size (default static_chunk_size).
-    unsigned int  size_        = g_active_chunk_size;
-    unsigned int  shift_       = static_cast<unsigned int>(log2int(static_cast<std::size_t>(g_active_chunk_size)));
-    unsigned int  modulo_      = g_active_chunk_size - 1u;
+    unsigned int  size_        = 0;
+    unsigned int  shift_       = 0;
+    unsigned int  modulo_      = 0;
     bool          pow2_        = true; ///< size() is a power of two: chunk_of / offset_of shift and mask
     std::uint64_t m32_         = 0;    ///< chunk_of's multiplier, 32-bit index (set_divider)
     std::uint64_t magic_       = 0;    ///< chunk_of's multiplier, 64-bit index (set_divider)
@@ -429,10 +430,9 @@ using ActiveSizePolicy = std::conditional_t<build_config::chunk_dynamic, Dynamic
 
 // Extent of the shared constant buffers (first_value_buffer_ / second_value): a constant
 // chunk is read as buffer[elem_offset], so it MUST be >= every runtime chunk size. Not
-// the type ceiling (65535): one buffer per DISTINCT second value accumulates
-// (const_buffer_size * sizeof(T) each). Override with
-// -DCHUNK_DYN_MAX_SIZE=<power-of-two>; rechunk_to refuses a larger size
-// (array_chunk_rechunk_inline.h).
+// the type ceiling (65535): one buffer per distinct second value accumulates
+// (const_buffer_size * sizeof(T) each). Override with -DCHUNK_DYN_MAX_SIZE=<power-of-two>;
+// rechunk_to refuses a larger size (array_chunk_rechunk_inline.h).
 #ifndef CHUNK_DYN_MAX_SIZE
 inline constexpr unsigned int chunk_dyn_max_size = 4096u;
 #else
@@ -446,12 +446,11 @@ static_assert(!ActiveSizePolicy::is_dynamic || chunk_dyn_max_size >= static_chun
               "CHUNK_DYN_MAX_SIZE must be at least the starting chunk size: the shared constant buffers are read "
               "up to the chunk size");
 
-/// @brief Why @p size cannot be a geometry of this build, or nothing if it can:
-///        is_valid_chunk_size(), and at most const_buffer_size -- a chunk wider
-///        than that reads the shared constant buffers out of bounds.
-/// @details The one rule of every setter that takes a size (rechunk_to(),
-///          set_chunk_size(), set_active_chunk_size()) and of
-///          Runtime::check_chunk_size().
+/// @brief Why @p size cannot be a geometry of this build, if it cannot:
+///        is_valid_chunk_size(), and at most const_buffer_size (a wider chunk
+///        reads the shared constant buffers out of bounds).
+/// @details The one rule of rechunk_to(), set_chunk_size(),
+///          set_active_chunk_size() and Runtime::check_chunk_size().
 [[nodiscard]] constexpr std::optional<ChunkSizeError> chunk_size_error(unsigned int size) noexcept
 {
     if (!is_valid_chunk_size(size)) [[unlikely]]
@@ -504,7 +503,7 @@ inline std::expected<void, ChunkSizeError> try_set_active_chunk_size(unsigned in
     {
         return std::unexpected(*err);
     }
-    g_active_chunk_size = size;
+    g_active_chunk_size.store(size, std::memory_order_relaxed);
     register_runtime_chunk_size(size);
     return {};
 }

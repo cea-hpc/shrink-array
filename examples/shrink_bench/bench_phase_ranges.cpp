@@ -15,12 +15,12 @@
  */
 
 /// @file bench_phase_ranges.cpp
-/// @brief The four sibling range-fill regions of the re-chunk sweep.
+/// @brief The four sibling range-fill regions of the re-chunk sweep, its dispatcher
+///        (bench_phase_reset_sweep), and the concurrent fill_range_mt stress.
 ///
-/// Four `omp parallel` regions of ~28 lines, near-identical in shape: write a
-/// fixed pattern over [beg, end) across the thirteen arrays. They differ only by
-/// the values written and by which bound closes the range. Two of them take
-/// that bound as `i`.
+/// The four regions are near-identical in shape: write a fixed pattern over
+/// [beg, end) across fourteen arrays. They differ only by the values written and
+/// by the bound the dispatcher gives them (two of them name that bound `iter`).
 
 #include <algorithm> // std::min (bench_phase_range_mt, find_first)
 #include <atomic>    // std::atomic (find_first's window counter and lowest hit)
@@ -334,7 +334,7 @@ void bench_phase_reset_sweep(BenchArrays& bench_arr, Int iter, Int size, Int sta
     if (iter % 4 == 0)
     {
         // % 16 before % 8: every multiple of 16 is one of 8, so the other
-        // order never reached range_b.
+        // order would never reach range_b.
         if (iter % 16 == 0)
         {
             const Int beg = pos;
@@ -393,7 +393,8 @@ void bench_phase_range_mt(BenchArrays& bench_arr, Int iter, Int beg_s, Int end_s
         return;
     }
 
-    // Smaller than a chunk at every geometry: several threads per chunk.
+    // At most a chunk at every static geometry, and beg_s is not chunk-aligned:
+    // several threads per chunk.
     constexpr Int blk      = 64;
     const Int     n_blocks = (end_s - beg_s + blk - 1) / blk;
     // Every other run swaps the constants, so the same chunks go from one

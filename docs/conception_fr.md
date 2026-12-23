@@ -43,7 +43,8 @@ Un tableau est découpé en **chunks** de `S` éléments consécutifs (`S` une p
 multiple de 64). Chaque chunk tient un pointeur atomique, `values`, qui désigne soit un **buffer
 à lui** (le chunk est *matérialisé*), soit des **données partagées, en lecture seule**, d'où chaque
 élément se recalcule (le chunk est *comprimé*) : le buffer constant de `T{}`, un buffer rempli
-d'une seconde valeur ou, pour `pattern`, un motif auquel le chunk ajoute son décalage.
+d'une seconde valeur (`zero_or_value`), l'identifiant d'une seconde valeur (`zero_any`) ou, pour
+`pattern`, un motif auquel le chunk ajoute son décalage.
 
 ```mermaid
 stateDiagram-v2
@@ -56,9 +57,12 @@ stateDiagram-v2
 
 Quatre conséquences façonnent toute la bibliothèque :
 
-1. **Une lecture est un chargement de `values` puis un chargement indexé.** Elle ne branche jamais
-   sur l'état du chunk : les données partagées d'un chunk comprimé ont au moins autant d'éléments
-   qu'un chunk, donc `chunk[elem_offset]` est la même instruction dans tous les états. Seul `pattern` ajoute le décalage, dans une branche compilée pour lui seul.
+1. **Une lecture est un chargement de `values` puis un chargement indexé.** Pour `zero` et
+   `zero_or_value`, elle ne branche jamais sur l'état du chunk : les données partagées d'un chunk
+   comprimé ont au moins autant d'éléments qu'un chunk, donc `chunk[elem_offset]` est la même
+   instruction dans tous les états. `zero_any` ajoute un test, `values` pointe-t-il dans le registre
+   des secondes valeurs, puis lit la valeur dans la table du registre ; `pattern` en ajoute un
+   second, pour ses motifs, et le décalage.
 2. **Une écriture passe par un proxy.** L'`operator[]` non const renvoie un proxy qui connaît le
    tableau, le chunk et la position. Le proxy voit la valeur *avant* de la stocker : écrire la
    constante que le chunk contient déjà coûte une comparaison et n'alloue rien.
@@ -76,7 +80,7 @@ flowchart TB
     app["code de l'application<br/>a[i], a[i] = v, fill_range_mt, parallel_phase"]
     subgraph per_array["par tableau"]
         arr["tableau de la variante<br/>zero::Array, zero_or_value::Array,<br/>zero_any::Array, pattern::Array"]
-        base["ArrayChunkBase / ArrayChunkCore<br/>géométrie, items de chunks, dirty bitset, identité"]
+        base["ArrayChunkBase / ArrayChunkCore<br/>géométrie, liste de chunks, dirty bitset, identité"]
         chk["chunks + proxies<br/>état, lecture, moteur d'écriture"]
     end
     subgraph per_type["par (variante, type d'élément)"]
@@ -122,13 +126,13 @@ d'un même type doivent partager -- les pools où retourne un buffer comprimé, 
 candidats qu'une passe vide, le registre des secondes valeurs -- vit dans le manager de ce type,
 et rien n'est partagé entre types.
 
-Ce que voit un programme est bien plus étroit : les 18 en-têtes de `chunk/public/chunk/` hors
-`internal/` (les tableaux, les opérations par plage, l'export et l'import d'états de chunks, le
-démarrage et l'arrêt de la bibliothèque, les phases, la géométrie dynamique, la configuration, le
-journal, les threads et la sortie). Eux et les noms d'[api_fr.md](api_fr.md) forment l'interface, figée dans
-`scripts/public_api.txt` et vérifiée par `check_public_api` ; tout le reste, y compris les membres
-des classes publiques qui nomment la machinerie (`ManagerType`, `ChunkListType`…), peut changer
-d'une version à l'autre.
+Ce que voit un programme est bien plus étroit : les en-têtes de `chunk/public/chunk/` hors
+`internal/` (les tableaux, les opérations par plage, l'export et l'import d'états de chunks,
+l'identité des valeurs, le démarrage et l'arrêt de la bibliothèque, les phases, la géométrie
+dynamique, la configuration, le journal, les threads et la sortie). Eux et les noms
+d'[api_fr.md](api_fr.md) forment l'interface, figée dans `scripts/public_api.txt` et vérifiée par
+`check_public_api` ; tout le reste, y compris les membres des classes publiques qui nomment la
+machinerie (`ManagerType`, `ChunkListType`…), peut changer d'une version à l'autre.
 
 ## 4. Polymorphisme statique
 
@@ -178,8 +182,8 @@ tourne :
 |---|---|---|
 | variante | une bibliothèque par variante (`shrink_array::zero`, `shrink_array::zero_or_value`, `shrink_array::zero_any`), qui définit `CHUNK_VARIANT_ZERO`, `CHUNK_VARIANT_ZERO_OR_VALUE` ou `CHUNK_VARIANT_ZERO_ANY` ; `CHUNK_VARIANTS` | la variante change la disposition du chunk et le chemin d'écriture |
 | géométrie | tailles statiques (`CHUNK_STATIC_SIZES`, bibliothèques `_256`, `_1024`…) ou dynamique (`CHUNK_BUILD_DYN`, bibliothèques `_dyn`, `CHUNK_DYNAMIC`) | une taille statique fait de `i >> shift` et `i & mask` des immédiats ; une dynamique les lit dans le tableau |
-| backend de threads | `CHUNK_THREADS` : `openmp`, `std` ou `serial` | les structures par rang, les protocoles d'échange et les compteurs n'existent que dans les builds threadés |
-| qui marque les phases | `CHUNK_OPT_OMPT` | avec OMPT le runtime marque les phases ; sans, c'est le programme |
+| backend de threads | `CHUNK_THREADS` : `openmp`, `std` ou `serial` | les structures par rang, les protocoles d'échange et les compteurs d'opérations en attente n'existent que dans les builds threadés, les compteurs d'éléments constants que dans les builds série |
+| phases | `CHUNK_PHASES` : `manual`, `auto` ou `between` ; OMPT est détecté | qui marque les phases (le programme, ou la bibliothèque, par OMPT ou la libgomp), et si des passes tournent dans les régions : avec `between` aucune, donc un accès n'a besoin ni de protocole d'échange, ni d'écriture différée, ni de barrière de lecture |
 | allocateur | fast allocators (par défaut) ou `CHUNK_STD_ALLOC` | l'allocateur standard est celui que comprend AddressSanitizer ; les fast allocators ne démappent jamais un slab de valeurs, ce dont les lectures optimistes ont besoin (une lecture qui perd la course charge dans un buffer rendu et ne doit pas fauter), si bien que sous `CHUNK_STD_ALLOC` chaque lecture pure s'annonce, une écriture et une barrière : les lectures d'éléments prennent 27 à 54 % de temps en moins avec les fast allocators sur Grace |
 | vérifications | les builds de vérification (`any_check`, `CHUNK_DO_CHECK`) | les contrôles d'invariants et les assertions de protocole coûtent à chaque accès |
 
@@ -214,6 +218,17 @@ flowchart LR
   l'allocateur du rang, est rempli avec la constante que le chunk quitte, puis publié par un CAS
   sur `values`. Un lecteur voit l'ancienne constante ou le buffer complet ; le perdant d'une course
   au CAS recycle son buffer.
+- **Budget de réemploi** (fast allocator) : le buffer qu'une compression libère n'est gardé sur sa
+  liste que tant qu'elle en tient moins que son budget, une part par thread des chunks vivants, avec
+  un plancher ; au-delà il retourne à son slab. La destruction ou le rétrécissement d'un tableau, et
+  la compression de `zero`, gardent tous les buffers quel que soit le budget. Essayé sur les deux
+  premiers (audit T3, branche `exp-t3-budget`) : moins de buffers gardés, mais même mémoire
+  résidente et mêmes temps.
+- **La liste de qui** : un rang ne puise que dans sa liste, un buffer se range donc sur celle du rang
+  propriétaire de son slab. Un thread qui détruit ou rétrécit seul un tableau, hors région (builds
+  OpenMP), l'y met tout de suite. Ailleurs un rang ne touche qu'à sa liste : les buffers rangés loin
+  de leur propriétaire sont comptés, et la première fin de phase au-delà du budget les déplace
+  (`ReusePools::rehome_parked()`).
 - **Candidats** : une écriture qui fait d'un élément une constante comprimable met le chunk en
   file une seule fois (un drapeau atomique par chunk) dans la liste de candidats du rang. Une liste
   qui dépasse son seuil fait lancer une passe à son rang, sur son chemin lent ; la fin de phase
@@ -235,9 +250,10 @@ autrement.
 Une passe prend la liste de candidats d'un rang, s'annonce aux écrivains (section 7.3), compare
 chaque chunk candidat aux constantes que la variante sait exprimer, fait pointer `values` des
 chunks uniformes vers les données partagées, et rend leurs buffers aux pools de réemploi **à la
-taille propre du chunk**. Dans les builds série, la même décision se prend en ligne à partir de
-compteurs par chunk (`chunk_config::use_compression_with_counter`), puisqu'aucun autre thread ne
-peut interférer.
+taille propre du chunk**. Dans les builds série, `zero` et `zero_or_value` prennent la même décision
+en ligne à partir de compteurs par chunk (`chunk_config::use_compression_with_counter`), puisqu'aucun
+autre thread ne peut interférer ; `zero_any` et `pattern` gardent la liste de candidats, que les
+écritures vident au-delà de la moitié du seuil et que `finalize_parallel_phase()` finit de vider.
 
 ## 7. Modèle de concurrence
 
@@ -275,9 +291,13 @@ Le **contrat de phase** (`chunk/phases.h`) : chaque thread qui écrit appelle
 `begin_parallel_phase()` avant sa première écriture (il met son rang en cache), et un thread
 appelle `finalize_parallel_phase()` une fois tous les écrivains arrêtés : il vide la file
 d'écritures différées de chaque rang et lance les passes restantes. Dans un build OMPT, c'est le
-runtime OpenMP qui fait ces appels ; sinon `parallel_phase()`, l'adaptateur TBB
-(`chunk/tbb_adaptor.h`) ou le programme. Tout ce qui a été différé y progresse, en un point sans
-concurrence : c'est ce qui permet que toute attente à l'intérieur d'une phase soit bornée.
+runtime OpenMP qui fait ces appels, et `CHUNK_PHASES=auto` fait de même avec la libgomp de GCC ;
+sinon `parallel_phase()`, l'adaptateur TBB (`chunk/tbb_adaptor.h`) ou le programme. Avec
+`CHUNK_PHASES=between`, aucune passe ne tourne dans une région : aucune écriture n'est différée et
+aucun appel n'est nécessaire ; les passes ont lieu à la fin des régions avec la libgomp, à
+`compress_all()` ailleurs ([getting_started_fr.md](getting_started_fr.md), section 5). Tout ce qui a
+été différé progresse à la fin de la phase, en un point sans concurrence : c'est ce qui permet que
+toute attente à l'intérieur d'une phase soit bornée.
 
 Une seule équipe de premier niveau écrit des tableaux à la fois (deux équipes concurrentes
 partageraient les rangs, donc les files) : `phase_guard` le refuse dès qu'un tableau existe. Les
@@ -309,11 +329,14 @@ et un vidage, tous deux rares, les deux côtés paient :
 | lecteurs ↔ récupération | lecteur : `ReadSection` -- optimiste sur x86-64 et AArch64, avec les fast allocators, hors ThreadSanitizer (revérifie l'époque de récupération après ses chargements, relit si elle a bougé ; la section 5.5 de [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) dit pourquoi chaque condition), sinon un numéro de séquence impair pendant une lecture | passe dans une région : `PassScope`, incrémente l'époque, une barrière `seq_cst` (`heavy_barrier()` quand les lectures s'annoncent), attente des lecteurs impairs (annoncés) | un lecteur qui charge dans un buffer déjà réemployé |
 
 Sans `membarrier` (noyau trop ancien, seccomp, TSan), les deux côtés se replient sur des barrières
-`seq_cst`. Toute attente est bornée et chaque côté a une issue -- un écrivain diffère, une passe
-abandonne, un lecteur n'est attendu que pendant sa lecture en cours -- si bien qu'aucun thread ne
-peut en bloquer un autre longtemps. La matérialisation n'a pas besoin de protocole : remplir, puis
-publier par CAS. [synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) donne l'algorithme, les
-preuves et les règles pour modifier ce code.
+`seq_cst`. Sous OpenMP, la forme est aussi choisie phase par phase : une phase qui a passé plus de
+10 % de son temps en appels à `membarrier` est suivie d'une phase symétrique (`CHUNK_DEKKER` impose
+une forme). Avec `CHUNK_PHASES=between`, il n'y a pas de protocole. Toute attente est bornée et
+chaque côté a une issue -- un écrivain diffère, une passe abandonne, un lecteur n'est attendu que
+pendant sa lecture en cours -- si bien qu'aucun thread ne peut en bloquer un autre longtemps. La
+matérialisation n'a pas besoin de protocole : remplir, puis publier par CAS.
+[synchronisation_dekker_fr.md](synchronisation_dekker_fr.md) donne l'algorithme, les preuves et les
+règles pour modifier ce code.
 
 ### 7.4 Comment c'est vérifié
 
@@ -341,7 +364,7 @@ Changer un atomique ou un ordre dans un protocole, c'est changer son modèle aus
 
 | sorte | où | proportionnelle à |
 |---|---|---|
-| **métadonnées** | l'objet chunk (16 octets dans un build OpenMP), le drapeau de candidat, le dirty bitset et, pour `zero_any`, l'octet de type de constante et l'emplacement de seconde valeur | le nombre de chunks, comprimés ou non |
+| **métadonnées** | l'objet chunk (16 octets dans un build à threads), le drapeau de candidat, le dirty bitset et, pour `zero_any`, l'octet de type de constante et l'emplacement de seconde valeur | le nombre de chunks, comprimés ou non |
 | **buffers** | un par chunk matérialisé, issu des fast allocators | le nombre de chunks matérialisés × `S` |
 | **données partagées** | le buffer de `T{}`, le registre des secondes valeurs, la région des motifs | le nombre de constantes ou de motifs distincts, par type d'élément |
 
@@ -356,15 +379,18 @@ chunks, opérations différées, leurs contextes : `ArenaKind`), jamais démapp�
 disjointes rendent impossible que la mémoire d'une opération libérée revienne comme buffer de
 valeurs pendant que l'opération y vit encore ; ne jamais les démapper les fait survivre à tout
 objet statique ou `thread_local` qui pourrait y libérer au démontage. Le prix : la mémoire libérée
-reste résidente jusqu'à ce que `EmptySlabSweep` rende les pages des dalles vidées.
+reste résidente, réutilisable par les allocations suivantes, jusqu'à ce qu'un balayage
+(`EmptySlabSweep`) rende les pages des dalles vidées ; un rechunk n'en fait pas, sauf avec
+`CHUNK_RECHUNK_SWEEP_ADVISE=1`.
 
 Autour d'elles, les **pools de réemploi** du manager gardent les buffers qu'une passe a rendus, par
 rang, **clés par géométrie** (un buffer taillé pour une taille de chunk n'est jamais repris à une
 autre). Un buffer libéré par un autre rang que son propriétaire est mis de côté puis rendu au pool
-du propriétaire. Un tableau au-dessus de `CHUNK_ALLOC_AFFINITY_MIN_BYTES` (16 Mio par défaut) peut
-avoir son propre jeu d'allocateurs (une *clé d'affinité*), pour que sa mémoire parte par dalles
-entières quand il est reconstruit ou détruit -- d'emblée pour `zero`, à la demande (à son premier
-rechunk) pour `zero_or_value` et `zero_any`, dont la mémoire est surtout faite de métadonnées.
+du propriétaire. Un tableau dont les objets chunk occupent au moins
+`CHUNK_ALLOC_AFFINITY_MIN_BYTES` (16 Mio par défaut) peut avoir son propre jeu d'allocateurs (une
+*clé d'affinité*), pour que sa mémoire parte par dalles entières quand il est reconstruit ou détruit
+-- d'emblée pour `zero`, à la demande (à son premier rechunk) pour `zero_or_value` et `zero_any`,
+dont la mémoire est surtout faite de métadonnées.
 
 ### 8.3 Constantes partagées
 
@@ -373,9 +399,10 @@ rechunk) pour `zero_or_value` et `zero_any`, dont la mémoire est surtout faite 
   registre du type et recopié en miroir dans le tableau.
 - `zero_any` : le **registre des secondes valeurs** du type d'élément, des segments chaînés de 64
   emplacements (enregistrer une valeur n'en déplace jamais une autre), une recherche hachée sans
-  verrou pour une valeur connue, un verrou d'insertion pour une nouvelle ; les valeurs sont
-  remplies avant d'être publiées. `reclaim_second_values()`, en un point séquentiel, libère les
-  valeurs qu'aucun chunk ne désigne plus.
+  verrou pour une valeur connue, un verrou d'insertion pour une nouvelle ; un chunk pointe sur un
+  identifiant, dont la valeur est écrite dans la table du registre avant qu'il soit publié.
+  `reclaim_second_values()`, en un point séquentiel, libère les valeurs qu'aucun chunk ne désigne
+  plus.
 - `pattern` : la **région des motifs**, les motifs partagés par tous les chunks de même forme,
   admis quand un second chunk présente le même motif.
 
@@ -395,7 +422,8 @@ d'après l'environnement :
   attente, construire un nouveau stockage à la nouvelle taille, le remplir en parallèle par
   tranches, replier les chunks dont toutes les sources étaient comprimées, échanger les identités
   (`array_id`, clés du registre), détruire l'ancien stockage -- en libérant, pas en vidant, tout ce
-  qui est indexé par son identité.
+  qui est indexé par son identité. Il refuse, avec un avertissement, un appel dans une région parallèle
+  ou une taille invalide ; [api_fr.md](api_fr.md) section 3 traite du manque de mémoire.
 
 La mémoire de l'ancienne géométrie ne part que par dalle entière : c'est pourquoi les clés
 d'affinité existent, et pourquoi un rechunk devrait couvrir tous les grands tableaux d'un type.
@@ -410,7 +438,7 @@ fin de phase, parcours du conseiller) est écrit une fois contre la couche `pmp`
 
 | backend | `CHUNK_THREADS` | les threads de la bibliothèque | les threads de l'application |
 |---|---|---|---|
-| OpenMP | `openmp` | ceux d'OpenMP | ceux d'OpenMP (build OMPT : phases marquées automatiquement) |
+| OpenMP | `openmp` | ceux d'OpenMP | ceux d'OpenMP (OMPT ou `CHUNK_PHASES=auto` : phases marquées automatiquement) |
 | std | `std` | ses propres workers `std::jthread` | n'importe lesquels : `std::thread`, un pool, TBB via `chunk/tbb_adaptor.h` |
 | série | `serial` | aucun | un seul |
 
@@ -440,7 +468,7 @@ les étapes, comme plan de la branche ; le contrat de phase en vigueur est celui
 
 | besoin | mécanisme |
 |---|---|
-| avertissements et erreurs | une ligne chacun sur stderr ; `CHUNK_LOG` monte un canal (`rechunk`, `memory`, `advisor`, `compress`, `ompt`), `CHUNK_LOG_FILE` redirige, `shrink_array::logging::set_sink()` les confie au programme |
+| avertissements et erreurs | une ligne chacun sur stderr ; `CHUNK_LOG` monte un canal (`rechunk`, `memory`, `advisor`, `compress`, `ompt`, entre autres), `CHUNK_LOG_FILE` redirige, `shrink_array::logging::set_sink()` les confie au programme |
 | compteurs | le build `CHUNK_STATS` et `Runtime::chunk_stats()` : passes, abandons, écritures différées, réemploi, octets mis de côté |
 | mémoire | mesurée exactement, pas par `VmRSS` seul ([mesures_performance_fr.md](mesures_performance_fr.md)) |
 | autopsie d'une course | le journal circulaire des builds de débogage (`chunk/internal/ring_log_debug.h`) |

@@ -17,7 +17,7 @@
 /**
  * @file ComputeInterval.cpp
  * @brief Simu::compute_interval(): the largest interval of a chunk and of a
- *        vector material, from their average occupation of the mesh.
+ *        vector material, from pc_chunk and pc_vector (% of the mesh).
  */
 
 #include <cmath> // std::round
@@ -31,13 +31,13 @@ void Simu::compute_interval()
     {
         interval_chunk = static_cast<int>(std::round(static_cast<double>(mesh_size) * pc_chunk / 100));
 
-        std::println("\nAverage interval chunk : {}", interval_chunk);
+        std::println("\nLargest interval chunk : {}", interval_chunk);
     }
 
     if (!all_chunk)
     {
         interval_vector = static_cast<int>(std::round(static_cast<double>(mesh_size) * pc_vector / 100));
 
-        std::println("\nAverage interval vector : {}", interval_vector);
+        std::println("\nLargest interval vector : {}", interval_vector);
     }
 }

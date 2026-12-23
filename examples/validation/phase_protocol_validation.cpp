@@ -30,12 +30,13 @@
 //   - the correct uses run to the end and read back what a std::vector does:
 //     the brackets by hand, parallel_phase() (a reduction in its body),
 //     the only_flush / after_flush pair, a begin in a nested region, a begin
-//     outside any region;
+//     outside any region, a smaller team between the writes and the finalize
+//     (libgomp then ends threads whose deferred writes are still queued);
 //   - a forgotten finalize stops at the next begin, in every build (release
 //     included: the check is per region, not per write);
 //   - a forgotten begin stops at the first deferred write, in every build,
 //     and so does a bare `#pragma omp parallel` (begin and finalize both
-//     forgotten: wrong values, no message, before the check ran in release);
+//     forgotten);
 //   - check builds: release_chunk_pools() inside a region stops, as does an explicit
 //     make_block_compression() (a sequential point: without a proxy it takes
 //     no writer handshake and no reader grace period);
@@ -43,13 +44,16 @@
 //     thread's rank, as a team that changed would leave it): check builds stop
 //     on the stale cache, release builds at the first deferred write.
 //
-// OpenMP without OMPT only (the protocol is manual there); 77 = skipped.
+// Needs OpenMP, a manual protocol (neither OMPT nor CHUNK_PHASES=auto), passes
+// inside the regions (not CHUNK_PHASES=between) and the test hooks; 77 = skipped.
 // ============================================================================
 
+#include <chrono>   // std::chrono::milliseconds
 #include <cstdlib>  // std::atoi
 #include <cstring>  // std::strcmp
 #include <iterator> // std::size
 #include <string>   // std::string
+#include <thread>   // std::this_thread::sleep_for
 #include <utility>  // std::as_const
 #include <vector>   // std::vector, the reference
 
@@ -79,21 +83,21 @@ static_assert(chunk_config::use_zero || chunk_config::use_zero_or_value || chunk
 constexpr int n_items   = 1 << 18;
 constexpr int n_regions = 6;
 
-/// Region r's value of element i: a third of the chunks constant (they
+/// Region @p round's value of element @p index: a third of the chunks constant (they
 /// compress between regions), the rest varied.
 int value(int round, int index)
 {
     return ((index >> 8) % 3 == 0) ? round : (index % 5) + round;
 }
 
-/// Region r's team: 2 to 8 threads, a different size from one region to the
+/// Region @p round's team: 2 to 8 threads, a different size from one region to the
 /// next -- what makes a forgotten call spring.
 int team(int round)
 {
     return 2 + (round * 5) % 7;
 }
 
-/// Region r's schedule chunk: the owner of an element changes too.
+/// Region @p round's schedule chunk: the owner of an element changes too.
 int sched(int round)
 {
     return 1 << (4 + round % 5);
@@ -110,6 +114,7 @@ enum class Bracket
     no_finalize,  ///< begin, never finalize
     no_begin,     ///< finalize, never begin
     neither,      ///< no begin, no finalize: a bare #pragma omp parallel
+    smaller_team, ///< by_hand, plus a region of 2 threads before finalize
     stale_rank,   ///< no_begin, each thread's rank cache set to another thread's rank
 };
 
@@ -124,6 +129,8 @@ long regions(Bracket how)
 {
     Array<int>  arr(n_items);
     std::vector ref(n_items, 0);
+    Array<int>  other(n_items); // written between the region and its finalize (smaller_team)
+    std::vector other_ref(n_items, 0);
     helper_sum = 0;
     for (int r = 0; r < n_regions; ++r)
     {
@@ -182,6 +189,22 @@ long regions(Bracket how)
         }
         else if (how != Bracket::no_finalize && how != Bracket::neither)
         {
+            if (how == Bracket::smaller_team)
+            {
+                // libgomp ends the threads the smaller team does not need,
+                // their deferred writes still queued; the same phase then
+                // queues more, whose blocks must not be those writes'.
+#pragma omp parallel num_threads(2)
+                {
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20)); // the threads exit on their own time
+#pragma omp          parallel for schedule(static) num_threads(2)
+                for (int i = 0; i < n_items; ++i)
+                {
+                    other[i]     = value(r, i) + 1;
+                    other_ref[i] = value(r, i) + 1;
+                }
+            }
             finalize_parallel_phase();
         }
     }
@@ -190,6 +213,7 @@ long regions(Bracket how)
     for (int i = 0; i < n_items; ++i)
     {
         bad += (ca[i] != ref[i]) ? 1 : 0;
+        bad += (std::as_const(other)[i] != other_ref[i]) ? 1 : 0;
     }
     if (how == Bracket::helper)
     {
@@ -248,6 +272,7 @@ const Case case_table[] = {
     {"only_flush / after_flush pair", Bracket::split, InRegion::nothing, Builds::all, nullptr},
     {"begin in a nested region", Bracket::nested_begin, InRegion::nothing, Builds::all, nullptr},
     {"begin outside any region", Bracket::begin_serial, InRegion::nothing, Builds::all, nullptr},
+    {"smaller team before finalize", Bracket::smaller_team, InRegion::nothing, Builds::all, nullptr},
     {"finalize forgotten", Bracket::no_finalize, InRegion::nothing, Builds::all, msg_twice},
     {"begin forgotten (deferred write)", Bracket::no_begin, InRegion::nothing, Builds::all, msg_deferred},
     {"release_chunk_pools() in a region", Bracket::by_hand, InRegion::release_pools, Builds::check_only, msg_in_region},
@@ -293,8 +318,8 @@ int check_case(const char* self, int case_idx)
 
     const bool ran_ok   = child.ok();
     const bool must_run = test_case.must_print == nullptr;
-    const bool pass     = must_run ? (ran_ok && out.find("[PHASE PROTOCOL]") == std::string::npos)
-                                   : (!ran_ok && out.find(test_case.must_print) != std::string::npos);
+    const bool pass =
+        must_run ? (ran_ok && !out.contains("[PHASE PROTOCOL]")) : (!ran_ok && out.contains(test_case.must_print));
     println("[{}/phase-protocol] {:<36} {}{}", variant_name(), test_case.name,
             must_run ? (ran_ok ? "ran" : "STOPPED") : (ran_ok ? "RAN ON" : "stopped"), pass ? "" : "   <-- FAIL");
     if (!pass)

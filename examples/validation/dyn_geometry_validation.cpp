@@ -21,10 +21,9 @@
 // ============================================================================
 //
 // Guards ONE property, at every runtime chunk size: an array must read back
-// exactly what was written into it. No re-chunk, no compression pass driven by
-// hand, no second phase — write, read, compare. That deliberate narrowness is
-// the point: when this fails, the cause is in the geometry/allocation pairing
-// and nowhere else.
+// exactly what was written into it. The round trip has no re-chunk, no
+// compression pass driven by hand, no second phase: write, read, compare. When it
+// fails, the cause is in the geometry/allocation pairing and nowhere else.
 //
 // WHAT IT CATCHES
 //
@@ -34,26 +33,23 @@
 //     - the buffer comes from the per-size allocator pool, which only knows the
 //       sizes declared to it through Runtime::register_chunk_size().
 //   Declare one without the other and the two disagree silently: chunks claim n
-//   elements while holding a buffer sized for a different geometry, so every
-//   read past that width returns a neighbouring chunk's data. Nothing asserts,
-//   nothing crashes — the values are simply wrong.
-//
-//   The failure looks like a re-chunk bug when the only harness exercising
-//   several geometries is rechunk_validation; it is about neither re-chunk
-//   nor any one variant.
+//   elements while holding a buffer sized for a different geometry, so an access
+//   past that width reaches a neighbouring chunk's data. Nothing asserts.
 //
 //   One path allocates outside the proxy: zero_or_value's set_second_value()
 //   gives the chunks folded to the old value a buffer each. Those must take the
 //   array's geometry, not the one the last array the thread served left
 //   (second_value_geometry(), the only case with a compression pass).
 //
+//   refused_sizes(): a size the library cannot serve is refused with one warning,
+//   and changes nothing.
+//
 // WHAT IT DOES NOT COVER
 //
 //   Only the supported usage is asserted (register, then use). The unregistered
-//   path is left untested on purpose: pinning down today's corruption pattern
-//   would turn a bug into a specification.
+//   path is left untested on purpose: its outcome is no contract.
 //
-// Compile OMP or non-OMP, dyn, check. Exit 0 = every size round-trips.
+// Dyn builds only, any threading backend. Exit 0 = every check holds.
 
 #include <string>      // std::to_string
 #include <string_view> // std::string_view (to_string)
@@ -221,7 +217,7 @@ static int second_value_geometry()
 // const_buffer_size, or not a power of two nor a multiple of 64. Each setter
 // refuses it with one warning on the rechunk channel and keeps the geometry
 // (set_active_chunk_size, an array's rechunk_to); chunk_size_error says why,
-// to_string in words. The coverage report had these refusals at 0 %.
+// to_string in words.
 static int g_rechunk_warnings = 0;
 
 static void count_rechunk_warnings(const logging::Record& record, void* /*user*/) noexcept
@@ -306,8 +302,7 @@ static int run_body(int argc, char** argv)
     int fails = 0;
 
     // Up to const_buffer_size: past that ceiling the shared constant buffers are
-    // too narrow and the library refuses the geometry by design: refused_sizes()
-    // tests that refusal, apart.
+    // too narrow and the library refuses the geometry (refused_sizes()).
     for (unsigned int csz = 64; csz <= shrink_array::const_buffer_size; csz <<= 1)
     {
         fails += round_trip_at(csz, count);
@@ -317,7 +312,7 @@ static int run_body(int argc, char** argv)
 
     println("\n[{}] {}", variant_name(),
             fails == 0 ? "=== ALL GEOMETRIES ROUND-TRIP ===" : "=== GEOMETRY FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 int run(int argc, char** argv)

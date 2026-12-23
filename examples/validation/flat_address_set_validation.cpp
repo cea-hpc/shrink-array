@@ -21,13 +21,15 @@
 //   1. random inserts, erases and lookups of slab-aligned addresses (the
 //      arena's case: 64 KiB alignment, low bits zero), every result compared,
 //      and every tag (log2 of the slab size) as it was inserted;
-//   2. the same at the least alignment a key may have (FlatAddressSet::tag_align);
+//   2. the same at the least alignment a key may have (FlatAddressSet::tag_align),
+//      and at twice that;
 //   3. growth from an empty table, then erase everything, then refill: the
 //      backward-shift erase must leave no chain broken;
-//   4. dense runs of consecutive slabs (one region carved back to back).
+//   4. reserve_more(n) keeps the keys, and the next n insert() succeed;
+//   5. dense runs of consecutive slabs (one region carved back to back).
 //
 // `--bench [n]`: insert then erase n slab addresses, both containers.
-// Exit status 0 when every check passes.
+// Exit status 0 when every check passes, 1 otherwise.
 // ============================================================================
 
 #include <chrono>        // std::chrono::steady_clock (--bench)
@@ -143,6 +145,28 @@ void grow_erase_refill()
     check(ok, "grow / erase all / refill");
 }
 
+/// @brief reserve_more(n): the keys stay, and the next n insert() fit.
+void reserve_keeps_keys()
+{
+    constexpr std::uintptr_t align = 1U << 16U;
+    FlatAddressSet           flat;
+    bool                     ok = true;
+    std::uintptr_t           k  = 0;
+    for (const std::size_t n : {0, 1, 8, 9, 100, 5000})
+    {
+        flat.reserve_more(n);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            ok = ok && flat.insert(++k * align);
+        }
+        for (std::uintptr_t i = 1; i <= k; ++i)
+        {
+            ok = ok && flat.contains(i * align);
+        }
+    }
+    check(ok && flat.size() == k, "reserve_more");
+}
+
 void dense_runs()
 {
     // One region carved back to back: consecutive multiples of the slab size.
@@ -239,6 +263,7 @@ int main(int argc, char** argv)
     random_ops(FlatAddressSet::tag_align, 3000, 2000000, 3);
     random_ops(FlatAddressSet::tag_align * 2, 100000, 2000000, 4);
     grow_erase_refill();
+    reserve_keeps_keys();
     dense_runs();
     std::println("flat_address_set_validation: {}", g_fails == 0 ? "OK" : "FAILED");
     return g_fails == 0 ? 0 : 1;

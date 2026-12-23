@@ -32,8 +32,8 @@
 // Compiled with -Wno-deprecated-declarations (CMakeLists.txt): the HPC
 // warnings these operands raise are the point, not a mistake.
 //
-// EXIT STATUS: 0 when both runs follow that rule, 1 otherwise; the
-// deferred run is skipped (noted) in builds without the hook.
+// EXIT STATUS: 0 when both runs follow that rule, 1 otherwise; the deferred run
+// is skipped (noted) outside OpenMP builds and in those without the hook.
 
 #include <type_traits> // std::declval
 #include <utility>     // std::as_const, std::forward

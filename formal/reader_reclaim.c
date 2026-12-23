@@ -27,10 +27,12 @@
  *
  *   model                         source (chunk/public/chunk/internal/)
  *   ---------------------------   -------------------------------------------------------
- *   slot[r].seq                   read_reclaim.h  ReaderSlot::seq (odd while a read is in flight)
+ *   slot[i].seq                   read_reclaim.h  ReaderSlot::seq (odd while a read is in flight)
+ *   taken[i], nslots              read_reclaim.h  ReaderSlot::taken, g_nslots (SLOT_HANDOFF)
+ *   claim_slot() / give_back()    read_reclaim.h  claim_slot(), SlotReturn::~SlotReturn()
  *   overflow                      read_reclaim.h  g_overflow_readers (readers past slot_count)
  *   read_enter() / read_leave()   read_reclaim.h  ReadSection ctor / dtor
- *   light_fence()                 read_reclaim.h  light_fence(): the reader's side of the Dekker
+ *   light_fence()                 read_reclaim.h  announce_fence(): the reader's side of the Dekker
  *   wait_for_readers()            read_reclaim.h  wait_for_readers(): heavy barrier, then the slots
  *   steal(), recycle              zero_any_chunk.h   try_mark_cst_and_get_old(); PassScope::~PassScope
  *   reader()                      chunk_base.h    element_at(): values_load() then the element load
@@ -50,6 +52,10 @@
  *   -DOVERFLOW_READER          reader 0 takes the overflow path (no slot: the shared seq_cst
  *                              counter, as a program with more reader threads than
  *                              CHUNK_READ_RECLAIM_SLOTS).
+ *   -DSLOT_HANDOFF             a reader claims the lowest free slot of NSLOTS (default 1),
+ *                              raises the high-water mark the pass walks, and gives the slot
+ *                              back when it ends, so that another reader takes it over; a
+ *                              reader that finds none goes through the overflow counter.
  *
  * MUTATIONS -- each must be refused:
  *   -DMUT_NO_GRACE             the pass frees without waiting for the readers: the hazard itself.
@@ -61,6 +67,11 @@
  *                              the library was before the model (docs/formal_models.md, F4): a
  *                              seq_cst RMW followed by an acquire load is not a Dekker announce in
  *                              C11 (it is on the AArch64 and x86 mappings).
+ *   -DMUT_HANDOFF_RELAXED      SLOT_HANDOFF: the slot given back and claimed relaxed. The new
+ *                              owner may continue from an old sequence number, and its odd store
+ *                              be ordered before the previous owner's even one.
+ *   -DMUT_MARK_AFTER_ANNOUNCE  SLOT_HANDOFF: the high-water mark raised after the announce fence:
+ *                              the pass does not walk the slot.
  *
  *   -DMUT_ENTER_RELAXED        the odd entry store relaxed, as the library was before the model
  *                              (docs/formal_models.md, F3). With NREADS=2 it FAILS: the pass,
@@ -93,6 +104,9 @@
 #ifndef NREADS
     #define NREADS 1
 #endif
+#ifndef NSLOTS
+    #define NSLOTS 1                                    /* SLOT_HANDOFF only */
+#endif
 #define NELEMS 1
 #define POISON 77                                       /* a value the chunk never holds */
 
@@ -109,7 +123,15 @@ typedef struct
 {
     atomic_uint_fast64_t seq;                           /* ReaderSlot::seq: odd while reading */
 } slot_t;
-static slot_t     slot[NREADERS];
+#ifdef SLOT_HANDOFF
+static slot_t      slot[NSLOTS];
+static atomic_bool taken[NSLOTS];                       /* ReaderSlot::taken */
+static atomic_int  nslots;                              /* g_nslots */
+    #define SLOTS NSLOTS
+#else
+static slot_t slot[NREADERS];
+    #define SLOTS NREADERS
+#endif
 static atomic_long overflow;                            /* g_overflow_readers */
 
 #ifdef NATIVE
@@ -118,7 +140,7 @@ static _Atomic(atomic_int*) freed_buffer;
 
 /* ───────────────────────── the reader's side ───────────────────────── */
 
-static void light_fence(void)                           /* read_reclaim.h light_fence() */
+static void light_fence(void)                           /* read_reclaim.h announce_fence() */
 {
 #ifdef SHAPE_ASYMMETRIC_NAKED
     /* the membarrier shape: a compiler barrier only (left out: GenMC would read it as a fence) */
@@ -127,19 +149,76 @@ static void light_fence(void)                           /* read_reclaim.h light_
 #endif
 }
 
-static bool uses_overflow(int r)
+#ifdef SLOT_HANDOFF
+    #ifdef MUT_HANDOFF_RELAXED
+        #define CLAIM_ORDER memory_order_relaxed
+        #define GIVE_ORDER memory_order_relaxed
+    #else
+        #define CLAIM_ORDER memory_order_acquire
+        #define GIVE_ORDER memory_order_release
+    #endif
+
+static void raise_mark(int i)                           /* claim_slot(): the high-water mark */
 {
-#ifdef OVERFLOW_READER
-    return r == 0;
-#else
-    (void)r;
-    return false;
-#endif
+    int n = atomic_load_explicit(&nslots, memory_order_acquire);
+    /* The library's loop, bounded: a CAS fails only after another one raised the mark, at most
+     * NSLOTS times. Written unbounded, GenMC takes the failed iteration for a spin that never ends. */
+    for (int k = 0; k <= NSLOTS && n <= i; ++k)
+    {
+        if (atomic_compare_exchange_strong_explicit(&nslots, &n, i + 1, memory_order_acq_rel, memory_order_acquire))
+        {
+            break;
+        }
+    }
 }
 
-static uint_fast64_t read_enter(int r)                  /* ReadSection::ReadSection() */
+static int claim_slot(int r)                            /* -1: the overflow */
 {
-    if (uses_overflow(r))
+    (void)r;
+    for (int i = 0; i < NSLOTS; ++i)
+    {
+        /* The library's exchange(), as a CAS: a failed one writes nothing here, where an exchange
+         * rewrites true beside the owner's store, which GenMC reports as unordered writes. */
+        bool free_slot = false;
+        if (atomic_compare_exchange_strong_explicit(&taken[i], &free_slot, true, CLAIM_ORDER, memory_order_relaxed))
+        {
+    #ifndef MUT_MARK_AFTER_ANNOUNCE
+            raise_mark(i);
+    #endif
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void give_back(int i)                            /* SlotReturn::~SlotReturn() */
+{
+    if (i >= 0)
+    {
+        atomic_store_explicit(&taken[i], false, GIVE_ORDER);
+    }
+}
+#else
+static int claim_slot(int r)                            /* a slot of its own, or the overflow */
+{
+    #ifdef OVERFLOW_READER
+    if (r == 0)
+    {
+        return -1;
+    }
+    #endif
+    return r;
+}
+
+static void give_back(int i)
+{
+    (void)i;
+}
+#endif
+
+static uint_fast64_t read_enter(int i)                  /* ReadSection::ReadSection() */
+{
+    if (i < 0)
     {
         atomic_fetch_add_explicit(&overflow, 1, memory_order_seq_cst);
 #ifndef MUT_OVERFLOW_NO_FENCE
@@ -147,44 +226,48 @@ static uint_fast64_t read_enter(int r)                  /* ReadSection::ReadSect
 #endif
         return 0;
     }
-    const uint_fast64_t s = atomic_load_explicit(&slot[r].seq, memory_order_relaxed) + 1; /* odd */
+    const uint_fast64_t s = atomic_load_explicit(&slot[i].seq, memory_order_relaxed) + 1; /* odd */
 #ifdef MUT_ENTER_RELAXED
-    atomic_store_explicit(&slot[r].seq, s, memory_order_relaxed);  /* before F3 */
+    atomic_store_explicit(&slot[i].seq, s, memory_order_relaxed);  /* before F3 */
 #else
-    atomic_store_explicit(&slot[r].seq, s, memory_order_release);  /* F3: the previous read's loads are ordered before it */
+    atomic_store_explicit(&slot[i].seq, s, memory_order_release);  /* F3: the previous read's loads are ordered before it */
 #endif
     light_fence();
+#if defined(SLOT_HANDOFF) && defined(MUT_MARK_AFTER_ANNOUNCE)
+    raise_mark(i);
+#endif
     return s;
 }
 
-static void read_leave(int r, uint_fast64_t s)          /* ReadSection::~ReadSection() */
+static void read_leave(int i, uint_fast64_t s)          /* ReadSection::~ReadSection() */
 {
-    if (uses_overflow(r))
+    if (i < 0)
     {
         atomic_fetch_sub_explicit(&overflow, 1, memory_order_release);
         return;
     }
 #ifdef MUT_LEAVE_RELAXED
-    atomic_store_explicit(&slot[r].seq, s + 1, memory_order_relaxed);
+    atomic_store_explicit(&slot[i].seq, s + 1, memory_order_relaxed);
 #else
-    atomic_store_explicit(&slot[r].seq, s + 1, memory_order_release);  /* even: the element load is done */
+    atomic_store_explicit(&slot[i].seq, s + 1, memory_order_release);  /* even: the element load is done */
 #endif
 }
 
 static void* reader(void* arg)                          /* element_at(), NREADS times */
 {
-    const int r = (int)(long)arg;
+    const int i = claim_slot((int)(long)arg);
     for (int k = 0; k < NREADS; ++k)
     {
-        const uint_fast64_t s    = read_enter(r);
+        const uint_fast64_t s    = read_enter(i);
         atomic_int* const   vals = atomic_load_explicit(&values, memory_order_acquire); /* values_load() */
 #ifdef NATIVE
         assert(vals != atomic_load_explicit(&freed_buffer, memory_order_seq_cst));     /* P1 */
 #endif
         const int v = atomic_load_explicit(&vals[0], memory_order_relaxed);            /* load_element_relaxed() */
-        read_leave(r, s);
+        read_leave(i, s);
         assert(v == 0);                                 /* P2: never the poison of a recycled block */
     }
+    give_back(i);                                       /* the thread ends */
     return NULL;
 }
 
@@ -200,7 +283,12 @@ static void heavy_barrier(void)
 static void wait_for_readers(void)                      /* read_reclaim.h wait_for_readers() */
 {
     heavy_barrier();
-    for (int i = 0; i < NREADERS; ++i)
+#ifdef SLOT_HANDOFF
+    const int walked = atomic_load_explicit(&nslots, memory_order_acquire);
+#else
+    const int walked = NREADERS;
+#endif
+    for (int i = 0; i < walked; ++i)
     {
         const uint_fast64_t v = atomic_load_explicit(&slot[i].seq, memory_order_acquire);
         if ((v & 1U) == 0U)
@@ -261,10 +349,17 @@ int main(void)
     atomic_int* b = malloc(sizeof(atomic_int) * NELEMS);
     atomic_init(&b[0], 0);
     atomic_init(&values, b);
-    for (int i = 0; i < NREADERS; ++i)
+    for (int i = 0; i < SLOTS; ++i)
     {
         atomic_init(&slot[i].seq, 0);
     }
+#ifdef SLOT_HANDOFF
+    for (int i = 0; i < NSLOTS; ++i)
+    {
+        atomic_init(&taken[i], false);
+    }
+    atomic_init(&nslots, 0);
+#endif
     atomic_init(&overflow, 0);
 #ifdef NATIVE
     atomic_init(&freed_buffer, NULL);
@@ -284,7 +379,7 @@ int main(void)
 
     assert(atomic_load_explicit(&values, memory_order_seq_cst) == cst1);
     assert(atomic_load_explicit(&overflow, memory_order_seq_cst) == 0);
-    for (int i = 0; i < NREADERS; ++i)
+    for (int i = 0; i < SLOTS; ++i)
     {
         assert((atomic_load_explicit(&slot[i].seq, memory_order_seq_cst) & 1U) == 0U);
     }

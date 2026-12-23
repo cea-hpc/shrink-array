@@ -27,9 +27,9 @@
 //
 // One run (a seed) holds two arrays, a and b, and their references. A step
 // draws one operation among:
-//   element writes   a[i] = v, runs of one value over whole chunks, the
-//                    compound operations (+= -= *= ++ -- and a[i]++),
-//                    a[i] = a[j], a[i] = b[j], front() / back() / at();
+//   element writes   a[i] = v, runs of one value, the compound operations
+//                    (+= -= *= ++ -- and a[i]++), a[i] = a[j], a[i] = b[j],
+//                    front() / back() / at();
 //   size             resize, reserve, push_back, emplace_back, pop_back,
 //                    clear, assign(n, v), assign(first, last);
 //   whole array      swap, copy- and move-construction and assignment;
@@ -715,14 +715,23 @@ template <typename T>
 bool op_exchange(Run<T>& run)
 {
     run.trace.emplace_back("export_array(a), import_array into a third array");
-    const auto state = export_array(run.a);
+    // Refused only when a fresh array has another chunk size (dyn, after a re-chunk of a).
+    // Before the export: destroying this temporary runs a compression pass, which releases
+    // the buffers of a that an export points into.
+    const bool same_geometry = Array<T>(run.a.size()).chunk_size() == run.a.chunk_size();
+    const auto state         = export_array(run.a);
     Array<T>   imported(0);
     if (run.with_second)
     {
         maybe_set_second_value(imported, run.second);
     }
-    // false: another chunk size (dyn, after a re-chunk of a), nothing imported.
-    return !import_array(imported, state) || same(run, imported, run.ra, "the import of a");
+    if (import_array(imported, state) != same_geometry)
+    {
+        report(run, std::format("import_array {} a state of chunk size {}", same_geometry ? "refused" : "accepted",
+                                state.chunk_size));
+        return false;
+    }
+    return !same_geometry || same(run, imported, run.ra, "the import of a");
 }
 
 /// @brief What the parallel phase writes at @p index: blocks of 300 elements,

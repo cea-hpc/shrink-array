@@ -29,12 +29,13 @@
 // This table records, per array (array_id), whether that is the case: no rank
 // yet, one rank, or several. A rank notes itself when it queues a chunk of the
 // array (the first time only: a relaxed load afterwards) and when it defers a
-// write to it. An exchange of identities (swap, re-chunk) marks both arrays
-// shared: their candidates may carry the other's array_id.
+// write to it. A re-chunk, which exchanges identities with its temporary array,
+// marks both shared: their candidates may carry the other's array_id. (swap()
+// and the moves need no mark: the id travels with the storage.)
 //
 // The teardown reads it (only()): inside a region, an array that only the
-// calling rank has used takes the own-rank path; any other keeps the
-// sequential-point path, as before.
+// calling rank has used takes the own-rank path; any other takes the
+// sequential-point path.
 
 #include <atomic>  // std::atomic
 #include <cstddef> // std::size_t
@@ -95,6 +96,13 @@ class ArrayUsers
         }
     }
 
+    /// @brief Array @p array_id is destroyed: the next array to take its id starts with no rank.
+    /// @details Left at `several`, a work array would lose the own-rank teardown.
+    static void forget(int array_id) noexcept
+    {
+        table[static_cast<std::size_t>(array_id)].store(none, std::memory_order_relaxed);
+    }
+
     /// @brief Has no rank other than @p rank queued a chunk of array @p array_id
     ///        or deferred a write to it?
     [[nodiscard]] static bool only(int array_id, int rank) noexcept
@@ -115,7 +123,7 @@ class ArrayUsers
     static StableTable<std::atomic<int>>&                           table; // defined below the class (nvc++)
 };
 
-// The references, out of the class for nvc++ (chunk/internal/immortal.h).
+// The reference, out of the class for nvc++ (chunk/internal/immortal.h).
 template <typename ChunkT>
 StableTable<std::atomic<int>>& ArrayUsers<ChunkT>::table = ArrayUsers<ChunkT>::table_storage_.value;
 

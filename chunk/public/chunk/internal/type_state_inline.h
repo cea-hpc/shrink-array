@@ -163,8 +163,7 @@ bool TypeState<ChunkT, T>::register_alloc_key([[maybe_unused]] unsigned int key,
         std::erase(*keys_to_retire_, Pools::keyed_index(key, size));
         ChunkT<T>::register_chunk_size(size, capacity, registered_block_size_, key);
         Pools::register_free_list_key(key, size, capacity);
-        // The array's own share per rank, where the global budget uses the
-        // process-wide total_chunk_create.
+        // The array's own share per rank; the global budget uses total_chunk_create.
         Pools::set_max_parked_buffers(key, static_cast<int>(chunk_count / (Pools::reuse_share_div() * max_thr)));
         CHUNK_LOG(debug, affinity, "key={} size={} chunk_count={} budget={} threads={}", key, size, chunk_count,
                   Pools::get_max_parked_buffers(key), max_thr);
@@ -216,9 +215,26 @@ void TypeState<ChunkT, T>::retire_alloc_key([[maybe_unused]] unsigned int key, [
     }
 }
 
+template <template <typename> typename ChunkT, typename T>
+void TypeState<ChunkT, T>::retire_alloc_key_later([[maybe_unused]] unsigned int key, [[maybe_unused]] unsigned int size)
+{
+    if constexpr (build_config::chunk_dynamic && build_config::use_fast_alloc && build_config::threaded)
+    {
+        if (key == 0)
+        {
+            return;
+        }
+        const internal::ColdPathLock cold_path_lock(internal::cold_path_mutex());
+        if (const auto index = Pools::keyed_index(key, size); !std::ranges::contains(*keys_to_retire_, index))
+        {
+            keys_to_retire_->push_back(index);
+        }
+    }
+}
+
 // compute_max_parked_buffers (documented in type_state.h): derives ReusePools' reuse
-// budget from the number of chunks created so far, so a program that allocates
-// more keeps proportionally more buffers parked for reuse.
+// budget from the number of chunks alive, so a program with more of them keeps
+// proportionally more buffers parked for reuse.
 template <template <typename> typename ChunkT, typename T>
 void TypeState<ChunkT, T>::compute_max_parked_buffers()
 {
@@ -235,8 +251,6 @@ void TypeState<ChunkT, T>::compute_max_parked_buffers()
 template <template <typename> typename ChunkT, typename T>
 void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
 {
-    auto& global_stats = Singleton<GlobalStatsChunkList>::get_ref();
-
     // Take the tuning constants from THIS manager's own variant: they differ a great deal
     // (see ChunkDef / zero_or_value::ChunkDef / zero_any::ChunkDef). The value is divided by the thread count, so at
     // high thread counts the floor IS the threshold. Another variant's higher floor means a
@@ -253,7 +267,16 @@ void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
     Candidates::set_size_max_number_of_chunk_to_check_compress(threshold);
     const size_t element_size = sizeof(std::tuple<ChunkT<T>*, int, int>);
 
-    global_stats.record(type_name<ChunkT<T>>(), total_chunk_create, threshold, element_size);
+    // A line of the memory report: given up without memory, resize() and the
+    // destructors call this once the array has changed. get_ref() too: the first call allocates.
+    try
+    {
+        Singleton<GlobalStatsChunkList>::get_ref().record(type_name<ChunkT<T>>(), total_chunk_create, threshold,
+                                                          element_size);
+    }
+    catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): see above
+    {
+    }
 }
 
 } // namespace shrink_array

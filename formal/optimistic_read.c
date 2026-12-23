@@ -37,26 +37,28 @@
  *
  * SHAPES -- how the re-check is ordered after the element load(s):
  *   -DSHAPE_DEP (default)  the library's: the epoch's address depends on the value (one element)
- *                          or on the OR of the values (a block, NELEMS=2). An ordering the C11
- *                          model does not give (dependencies order nothing in RC11): checked
- *                          under IMM, which keeps address dependencies as AArch64 does; under
- *                          RC11 this shape is EXPECTED to fail -- the calibration that the
- *                          argument is the hardware's, not the standard's.
+ *                          or on the OR of the values (a block, NELEMS=2). Checked under ARMv8
+ *                          and TSO; under RC11 (dependencies order nothing there) and IMM this
+ *                          shape is EXPECTED to fail -- the calibration that the argument is the
+ *                          hardware's, not the standard's.
  *   -DSHAPE_FENCE          an acquire fence before a relaxed re-check (the block reads where
- *                          read_reclaim::fold_block is false, x86): ordered in C11 itself, must
- *                          pass under RC11 too.
+ *                          read_reclaim::fold_block is false, x86). Must pass under TSO; under
+ *                          RC11 and IMM only with -DPASS_RELEASE_FENCE.
  *
  * CONFIGURATIONS: -DNREADERS=n, -DNREADS=k, -DNELEMS=1|2 (2: the block read and its fold).
  *   -DPASS_RELEASE_FENCE   a release fence between the epoch bump and the release of the block
- *                          (the seqlock writer's fence): what IMM and C11 need, ARMv8 does not.
+ *                          (the seqlock writer's fence): with SHAPE_FENCE, what IMM and C11
+ *                          need and ARMv8 does not.
  *   -DRECYCLER_THREAD      the block is reused by ANOTHER thread, handed over through a flag
  *                          (release / acquire), as a materialisation on another rank would.
  *   -DENTRY_DEP            element_at's entry under chunk_config::optimistic_dep_entry (clang,
- *                          ReadSection(DepEntry)):
- *                          the epoch loaded RELAXED and `values` loaded relaxed at an address
- *                          that depends on it (dep()), instead of two acquires.
+ *                          ReadSection(DepEntry)): the epoch loaded relaxed and `values` loaded
+ *                          relaxed at an address that depends on it (dep()), instead of two
+ *                          acquires.
  *
- * MUTATIONS -- each must be refused:
+ * MUTATIONS -- each must be refused under ARMv8. TSO keeps the load order: it refuses
+ * MUT_NO_RECHECK and MUT_BUMP_AFTER_RELEASE, and accepts MUT_RECHECK_UNORDERED,
+ * MUT_ENTER_RELAXED and MUT_ENTRY_NO_DEP:
  *   -DMUT_NO_RECHECK           no re-check: accept whatever was read.
  *   -DMUT_RECHECK_UNORDERED    a relaxed re-check with no dependency and no fence: the CPU may
  *                              take it before the element load.
@@ -69,19 +71,19 @@
  *   -DMUT_FOLD_FIRST_ONLY      NELEMS=2: the block's dependency on element 0 only, as if fold()
  *                              were skipped for the others.
  *
- * VERDICTS (GenMC 0.20, 2026-11-25; formal/run_genmc.sh):
+ * VERDICTS (GenMC 0.20; formal/run_genmc.sh):
  *   ARMv8 (--arm8) and TSO (--tso): the source shape is correct, the block reused by the pass's
  *     own thread or by another one; every mutation refused under ARMv8.
- *   RC11 and IMM: the source shape FAILS -- the reader accepts the poison. The optimistic read is a hardware
- *     argument (AArch64, x86), not a C++ one, like rcu_dereference(): it needs the compiler to keep
- *     the dependency (the asm barrier of retry_after()). The C11 seqlock -- an acquire fence before
- *     the re-check (SHAPE_FENCE) AND a release fence after the bump (PASS_RELEASE_FENCE) -- passes
- *     RC11 and IMM only when the pass's own thread reuses the block; reused by another thread, its
- *     stores need a release as well (one per materialisation), and the reader's dmb ishld per
- *     element cost +50 % on Grace (measured on branch exp/optimistic-read).
+ *   RC11 and IMM: the source shape FAILS -- the reader accepts the poison. The optimistic read is
+ *     a hardware argument (AArch64, x86), not a C++ one, like rcu_dereference(): it needs the
+ *     compiler to keep the dependency (the asm barrier of retry_after()). The C11 seqlock -- an
+ *     acquire fence before the re-check (SHAPE_FENCE) and a release fence after the bump
+ *     (PASS_RELEASE_FENCE) -- passes RC11 and IMM only when the pass's own thread reuses the
+ *     block; reused by another thread, its stores need a release as well (one per
+ *     materialisation), and the reader's dmb ishld per element costs +50 % on Grace.
  *
  * Build for GenMC:   genmc --arm8 -- optimistic_read.c       (SHAPE_DEP)
- *                    genmc -- -DSHAPE_FENCE optimistic_read.c
+ *                    genmc --tso -- -DSHAPE_FENCE optimistic_read.c
  * Build natively:    cc -O2 -pthread -DNATIVE optimistic_read.c && ./a.out
  */
 
@@ -224,7 +226,7 @@ static void* reader(void* arg) /* element_at() / read_block(), NREADS times */
 
 /* ───────────────────────── the pass's side ───────────────────────── */
 
-static atomic_int* steal(void) /* try_mark_cst_and_get_old(): CAS to the constant */
+static atomic_int* steal(void) /* try_mark_const_and_get_old(): CAS to the constant */
 {
     atomic_int* old = atomic_load_explicit(&values, memory_order_acquire);
     if (old == cst1)

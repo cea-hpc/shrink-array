@@ -20,8 +20,8 @@ namespace shrink_array
 {
 /**
  * @brief zero_or_value's per-array second-value record (its `ArrayInfo`): the
- *        second constant, its slot in the second-value registry, the array's table
- *        number.
+ *        second constant, its index in the shared value table
+ *        (ChunkSpec::second_value_buffers), the array's table number.
  * @details A named aggregate rather than a tuple so the two ints cannot be
  *          confused; brace-initialised in member order, structured bindings work.
  * @tparam T element type
@@ -30,7 +30,7 @@ template <typename T>
 struct SecondValueInfo
 {
     T   second_value{};   ///< the array's second constant
-    int second_index = 0; ///< its slot in the second-value registry (chunk_config::no_second_value_index: none)
+    int second_index = 0; ///< its index in the shared value table (chunk_config::no_second_value_index: none)
     int array_id     = 0; ///< the array's table number
 };
 } // namespace shrink_array

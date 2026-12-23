@@ -11,13 +11,13 @@
 # (ctest -L examples), the library
 # installed and getting_started built against it (find_package), the library
 # consumed by another project's build (FetchContent), the native runs
-# of the GenMC models (ctest -L formal) and the std backend under
+# of the GenMC models (ctest -L formal), the same models under GenMC
+# (formal/run_genmc.sh) and the std backend under
 # ThreadSanitizer. The OpenMP build runs on AArch64 as well (ubuntu-24.04-arm,
 # Neoverse): the lock-free handshakes were written for that weak memory model,
 # and x86 cannot see them fail. The long builds -- the other sanitizers, the
 # OpenMP _dyn build, clang, the oldest compilers, the Spack recipe, the
 # AArch64 ThreadSanitizer and _dyn builds -- belong to nightly.yml, not here.
-# GenMC itself is in neither: formal/run_genmc.sh, by hand.
 
 name: CI
 
@@ -189,6 +189,13 @@ jobs:
             runner: ubuntu-24.04
             cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_STD_ALLOC=ON
             install: true
+          # The phase calls made by the library: private/gomp_region_end.cpp defines
+          # libgomp's entry points in front of the runtime's, and depends on what
+          # GCC lowers the regions to. automatic_phases_validation and
+          # getting_started_ompt are skipped or absent in every other GCC build.
+          - name: OpenMP, automatic phases
+            runner: ubuntu-24.04
+            cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_PHASES=auto
           # The std backend (the library's own std::jthread team, no OpenMP) and
           # the TBB adaptor: std_thread_validation and tbb_validation. Installed
           # too: the std backend's headers (pmp_std*.h) and its Threads
@@ -226,7 +233,9 @@ jobs:
       # the programs behind the `examples` label: they are built here.
       - name: Examples (ctest -L examples)
         run: |
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo
+          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
+          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
       # What a user project does: the library alone, installed, and
       # examples/getting_started configured on its own with find_package(shrink_array).
@@ -337,6 +346,48 @@ jobs:
       # ThreadSanitizer to see, and its cost all the same.
       - name: Run the validation harnesses (check target)
         run: cmake --build build --target check
+
+  # The models of formal/ under GenMC: every configuration must pass and every
+  # mutation must be refused (run_genmc.sh, which names the memory model of
+  # each case). The runs take under a minute; building GenMC takes longer, so
+  # its installation is cached, keyed by its commit and by the LLVM it is
+  # linked to. LLVM 19 from Ubuntu, the build docs/formal_models.md gives: a
+  # GenMC built otherwise is not to be believed before its verdicts are.
+  genmc:
+    name: GenMC models, model checking
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # v0.20.0, by its commit: a tag can be moved.
+      GENMC_COMMIT: fab5bba7d9efaf76990227c2f59d62c11c7ea2a3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        id: llvm
+        run: |
+          .github/apt_install.sh g++-14 llvm-19-dev clang-19 libclang-19-dev libffi-dev zlib1g-dev libedit-dev
+          echo "version=$(dpkg-query -W -f='${Version}' llvm-19-dev)" >> "$GITHUB_OUTPUT"
+          # GenMC compiles the models with the clang it finds on the PATH.
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: ${{ runner.temp }}/genmc
+          key: genmc-${{ env.GENMC_COMMIT }}-llvm-${{ steps.llvm.outputs.version }}
+      - name: Build GenMC
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          src="$RUNNER_TEMP/genmc-src"
+          git init --quiet "$src"
+          git -C "$src" fetch --quiet --depth 1 https://github.com/MPI-SWS/genmc.git "$GENMC_COMMIT"
+          git -C "$src" checkout --quiet FETCH_HEAD
+          cmake -S "$src" -B "$src/build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
+            -DLLVM_DIR=/usr/lib/llvm-19/lib/cmake/llvm -DClang_DIR=/usr/lib/llvm-19/lib/cmake/clang \
+            -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/genmc"
+          cmake --build "$src/build" -j "$(nproc)"
+          cmake --install "$src/build"
+      - name: formal/run_genmc.sh
+        run: GENMC="$RUNNER_TEMP/genmc/bin/genmc" formal/run_genmc.sh
 
   # The cpp26 branch, in the official gcc image: GCC 16 (-freflection, the
   # contracts) on Debian. OpenMP and serial only: ThreadSanitizer needs the

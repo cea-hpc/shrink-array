@@ -29,7 +29,7 @@ namespace shrink_array
 {
 
 // ---------------------------------------------------------------------------
-// shrink_array::Array<T, IntType>
+// shrink_array::pattern::Array<T, IntType>
 // ---------------------------------------------------------------------------
 
 template <ArrayChunkElement T, typename IntType>

@@ -22,10 +22,12 @@
 #include <cstring> // std::memcpy, std::strerror
 #include <memory>  // std::unique_ptr
 #include <mutex>   // std::mutex, std::scoped_lock
+#include <new>     // std::bad_alloc
 #include <vector>  // std::vector
 
 #include "chunk/internal/second_value_registry.h" // the class these bodies belong to
 #include "chunk/internal/same_value.h"            // same_value
+#include "chunk/internal/test_hooks.h"            // forced_alloc_failure (reclaim_unmarked)
 
 namespace shrink_array
 {
@@ -66,7 +68,7 @@ template <typename T>
 void SecondValueRef<T>::set_from_array(const T* src) const noexcept
 {
     // bool has no registry (SecondValueRegistry<bool>): value_of_ptr would index
-    // value_by_id with an address-sized id. Never called for bool today.
+    // value_by_id with an address-sized id.
     static_assert(!std::is_same_v<T, bool>, "SecondValueRef<bool>::set_from_array: bool has no registry");
     if constexpr (SecondValueTraits<T>::indexed)
     {
@@ -174,8 +176,19 @@ std::size_t GlobalVecHolder<T>::reclaim_unmarked(const std::vector<std::uint8_t>
     const ReclaimScope     scope;            // check builds: no lookup in flight (nests in the caller's)
     const std::scoped_lock lk(insert_mutex); // the contract excludes appenders: uncontended
 
-    std::vector<T*> kept;
-    std::size_t     freed = 0;
+    // Everything that allocates first: a std::bad_alloc leaves the registry as it was. An
+    // identifier listed free with its slot still in the chain would be freed again by the next
+    // reclaim, and handed to two values.
+    const auto may_fail = [] // TEST KNOB (test_hooks.h)
+    {
+        if (test_hooks::forced_alloc_failure()) [[unlikely]]
+        {
+            throw std::bad_alloc{};
+        }
+    };
+    may_fail();
+    std::vector<T*>            kept;
+    std::vector<std::uint32_t> freed;
     for (const Segment<T>* s = head.load(std::memory_order_acquire); s != nullptr; s = s->next)
     {
         for (int i = 0; i < s->used; ++i)
@@ -184,9 +197,7 @@ std::size_t GlobalVecHolder<T>::reclaim_unmarked(const std::vector<std::uint8_t>
             const std::uint32_t id   = slot_id(slot);
             if (id < referenced.size() && referenced[id] == 0)
             {
-                free_ids.push_back(id);
-                free_ids_count.fetch_add(1, std::memory_order_relaxed);
-                ++freed;
+                freed.push_back(id);
             }
             else
             {
@@ -194,42 +205,65 @@ std::size_t GlobalVecHolder<T>::reclaim_unmarked(const std::vector<std::uint8_t>
             }
         }
     }
-    if (freed == 0)
+    if (freed.empty())
     {
         return 0;
     }
+    may_fail();
+    free_ids.reserve(free_ids.size() + freed.size());
 
     // The chain again, packed: occupancy stays contiguous (Segment's note).
-    auto* const first = new Segment<T>();
-    Segment<T>* last  = first;
+    const auto delete_chain = [](const Segment<T>* seg) noexcept
+    {
+        while (seg != nullptr)
+        {
+            const Segment<T>* next = seg->next;
+            delete seg;
+            seg = next;
+        }
+    };
+    may_fail();
+    std::unique_ptr<Segment<T>, decltype(delete_chain)> chain(new Segment<T>(), delete_chain);
+    Segment<T>*                                         last = chain.get();
     for (T* const slot : kept)
     {
         if (last->used == Segment<T>::slots_per_segment)
         {
+            may_fail();
             last->next = new Segment<T>();
             last       = last->next;
         }
         last->slots[last->used] = slot;
         ++last->used;
     }
-    const Segment<T>* old = head.exchange(first, std::memory_order_acq_rel);
-    while (old != nullptr)
-    {
-        const Segment<T>* next = old->next;
-        delete old;
-        old = next;
-    }
 
     // The index again, from the survivors only: an entry left for a freed
     // slot would answer a lookup of the old value with an identifier that
-    // has gone to another one.
+    // has gone to another one. Large enough for index_publish() not to grow it.
+    std::size_t cap = index_cap;
+    while (kept.size() * 2 > cap)
+    {
+        cap *= 2;
+    }
+    may_fail();
+    auto                                     table = std::make_unique<IndexTable>(cap);
+    std::vector<std::unique_ptr<IndexTable>> generations;
+    generations.reserve(1);
+
+    // Nothing below throws.
+    free_ids.insert(free_ids.end(), freed.begin(), freed.end());
+    free_ids_count.fetch_add(freed.size(), std::memory_order_relaxed);
+    delete_chain(head.exchange(chain.release(), std::memory_order_acq_rel));
     index_clear(); // also drops index_degraded and the cached tail
+    index_generations.swap(generations);
+    index_table.store(table.get(), std::memory_order_release);
+    index_generations.push_back(std::move(table));
     for (T* const slot : kept)
     {
         index_publish(value_of_ptr(slot), slot);
     }
     tail = last;
-    return freed;
+    return freed.size();
 }
 
 template <typename T>
@@ -433,10 +467,8 @@ void GlobalVecHolder<T>::install_head()
 
     // Install the initial segment, once. The CAS is the transfer: once it
     // succeeds #head owns the segment (clear_if_last(), reclaim_unmarked()
-    // and cleanup_all() free the chain). A plain new, as in
-    // append_segment(), rather than a unique_ptr released after the CAS:
-    // the dropped release() hid the transfer from static analysis
-    // (Coverity CID 661140).
+    // and cleanup_all() free the chain). A plain new, as in append_segment():
+    // a unique_ptr's dropped release() would hide the transfer from static analysis.
     if (head.load(std::memory_order_relaxed) == nullptr)
     {
         auto* const seg      = new Segment<T>();
@@ -508,6 +540,12 @@ void GlobalVecHolder<T>::clear_if_last(int& n_second_values)
 template <typename T>
 void GlobalVecHolder<T>::cleanup_all()
 {
+    // A global array filled after its constructor ran outlives the Sentinel: the values stay for
+    // the reads to come, and its destructor frees them (clear_if_last()).
+    if (users() > 0)
+    {
+        return;
+    }
     const Segment<T>* seg = head.exchange(nullptr, std::memory_order_relaxed);
     while (seg != nullptr)
     {
@@ -735,8 +773,8 @@ template <typename T>
     const T* const slot = find_or_register(value);
     if (slot == nullptr) [[unlikely]]
     {
-        // Only pattern's install_motif() sets a value through the slot, and its slots
-        // hold the value, not an identifier: never reached today.
+        // Only pattern's install_motif() sets a value other than T{} through the slot, and
+        // its slots hold the value, not an identifier: never reached.
         CHUNK_INVARIANT_FAILED("[second_value] SecondValueRef::set(): no identifier left for a new value");
     }
     return id_of_ptr(slot);
@@ -776,7 +814,7 @@ template <typename T>
     // Every identifier handed out and none freed: refused without the lock. A chunk whose
     // constant was refused stays materialised and comes back at every pass. Not when the
     // index is degraded: the value may be registered and unindexed (the chain scan below).
-    // No reclaim frees one meanwhile: it waits for the lookups in flight (LookupGuard).
+    // No reclaim frees one meanwhile: it runs at a sequential point (checked by LookupGuard).
     if (VecHolder::free_id_count() == 0 && VecHolder::ids_handed_out() >= VecHolder::id_capacity() &&
         !VecHolder::index_degraded.load(std::memory_order_relaxed)) [[unlikely]]
     {
@@ -828,15 +866,16 @@ template <typename T>
     // Not present: append. The list is append-only between clears, so the
     // first free slot is last_seg->used (or slot 0 of a fresh segment).
     // create() guarantees head is never nullptr here.
-    T* const buf = alloc_chunk(second_v); // value_by_id[] BEFORE publication
-    if (buf == nullptr) [[unlikely]]
-    {
-        return nullptr; // no identifier left: nothing registered, nothing appended
-    }
+    // The segment first: it can throw, and an identifier carved before would be lost.
     SegmentT* seg = last_seg;
     if (seg->used == SegmentT::slots_per_segment)
     {
         seg = VecHolder::append_segment(last_seg);
+    }
+    T* const buf = alloc_chunk(second_v); // value_by_id[] BEFORE publication
+    if (buf == nullptr) [[unlikely]]
+    {
+        return nullptr; // no identifier left: nothing registered
     }
     seg->slots[seg->used] = buf;
     ++seg->used;

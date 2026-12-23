@@ -129,15 +129,17 @@ inline constexpr bool finalize_apart = false;
  *          threads; how busy they are is not split). Between a finalize and the
  *          next region the calling thread alone runs the bench's serial code: its
  *          time, x (threads - 1), is the serial share of the idle workers. The
- *          three wall times sum to the run's. Totals per call site (file:line of the region()
- *          call), printed on stderr at exit, the costliest idle first.
+ *          three wall times sum to the time from the first region to the end of
+ *          the last. Totals per call site (file:line of the region() call),
+ *          printed on stderr at exit, the costliest idle first.
  *          OpenMP and the std backend (region() is a pmp::team): t0 before the
  *          team, W when it returns, each rank from inside it; the team may be
- *          smaller than asked (its real size is used). Under OMPT the phase
- *          ends INSIDE the region (finalize_parallel_phase() at its end, after
- *          the implicit barrier): it falls in the tail, and the finalize line
- *          is 0. Under the std backend without OMPT the bench ends the phase
- *          between regions: it falls in the serial share.
+ *          smaller than asked (its real size is used); the finalize line is 0.
+ *          Where the library sees the regions (OMPT, or libgomp interposed:
+ *          CHUNK_PHASES=auto or between), it ends the phase before region()
+ *          returns, once the ranks are done: in the tail. Where the bench makes
+ *          the calls (bench_phases.h), OpenMP's flush inside the region is in the
+ *          ranks' busy time; what follows the region is in the serial share.
  *          Two more columns tell late workers apart: "late ms", the mean over
  *          the calls of the latest rank start (max s_k), and, TBB only,
  *          "shared%", the calls in which one TBB thread ran two ranks or more
@@ -266,11 +268,12 @@ inline void lap(int rank, const char* label) noexcept
 
 /**
  * @brief TBB: the library's teams, timed by the bench's team launcher
- *        (detail::timed_team_launch(), BENCH_RANK_TIMING only).
- * @details A team of the std backend on TBB (Pool::try_run_launched()) enqueues
- *          its n - 1 tasks, waits until they have all started (up to
- *          CHUNK_PMP_JOIN_US), then works. Per team: the enqueues' time, and
- *          the wait for its last task -- the start of the last task that came
+ *        (detail::bench_team_launch(), BENCH_RANK_TIMING only).
+ * @details For a team of the std backend on TBB (Pool::try_run_launched()) the
+ *          launcher enqueues n - 1 tasks; the team waits until they have all
+ *          started (up to CHUNK_PMP_JOIN_US), then works. Per team: the launcher's
+ *          time (with the launch tree, its own few enqueues only), and the wait for
+ *          the team's last task -- the start of the last task that came
  *          within the join budget, or the whole budget when one never came.
  *          The finalize's teams (those opened while region() runs
  *          finalize_parallel_phase()) are split from the others. The launcher
@@ -900,7 +903,7 @@ static_assert(shrink_array::pmp::backend == shrink_array::pmp::BackendKind::std_
               "the TBB bench needs the std backend: TBB's threads write the arrays (CHUNK_THREADS=std)");
 
 /// @brief false: the regions are TBB tasks, not a team of the library -- a
-///        team-wide pass of the library (compress()) cannot run inside one.
+///        compress() whose work the team shares cannot run inside one.
 inline constexpr bool team_regions = false;
 
 /// @brief true: region() begins and ends the library's phase itself, as OMPT
@@ -1087,9 +1090,6 @@ class Team
 
 namespace detail
 {
-/// @brief The bench's TBB threads: CHUNK_PMP_MAX_THREADS of them (the
-///        backend's team size: CHUNK_NUM_THREADS, else OMP_NUM_THREADS, as the
-///        scripts set it), the calling thread among them. Immortal.
 /**
  * @brief BENCH_TBB_PARALLEL_PHASE=1: the bench's arena in one oneTBB parallel
  *        phase for the whole run (task_arena::start_parallel_phase(), a preview
@@ -1127,6 +1127,7 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
     #endif
 }
 
+    #if defined(__linux__)
 /**
  * @brief BENCH_TBB_PIN (on by default, 0 turns it off): each thread of the bench's
  *        arena pinned to one CPU, the one of its arena slot -- the TBB counterpart
@@ -1143,10 +1144,10 @@ inline void start_parallel_phase_if_asked(oneapi::tbb::task_arena& a)
  *          neither the main thread's serial code nor a worker gone to another
  *          arena stays tied to a slot's CPU. Not back to every CPU of the
  *          process: on a 288-CPU node (4 sockets) the main thread, out of the
- *          arena between every two regions, then ran the serial code (the
+ *          arena between every two regions, would run the serial code (the
  *          reset sweep's scans, the library teams it opens) wherever the kernel
- *          put it, often a socket away from the data first touched by the
- *          arena's -- OpenMP's master stays on its place. On by default;
+ *          puts it, often a socket away from the data first touched by the
+ *          arena's threads -- OpenMP's master stays on its place. On by default;
  *          BENCH_TBB_PIN=0 for a machine the run shares: a pinned thread
  *          cannot flee a core another process uses, and since every thread
  *          spins at the joins, the whole team waits for it -- with a 3-job
@@ -1173,7 +1174,6 @@ class ArenaPin final : public oneapi::tbb::task_scheduler_observer
 
     void on_scheduler_entry(bool /*worker*/) override
     {
-    #if defined(__linux__)
         const int slot = oneapi::tbb::this_task_arena::current_thread_index();
         if (slot < 0 || cpus_.empty())
         {
@@ -1184,20 +1184,19 @@ class ArenaPin final : public oneapi::tbb::task_scheduler_observer
         CPU_ZERO(&set);
         CPU_SET(cpu, &set);
         (void)pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
-    #endif
     }
 
     void on_scheduler_exit(bool /*worker*/) override
     {
-    #if defined(__linux__)
         (void)pthread_setaffinity_np(pthread_self(), sizeof(out_), &out_);
-    #endif
     }
 
   private:
     std::vector<int> cpus_;
     cpu_set_t        out_; ///< out of the arena: its slots' CPUs
 };
+
+    #endif
 
 /// @brief BENCH_TBB_PIN: the pinning observer on @p a, unless BENCH_TBB_PIN=0 (see ArenaPin).
 /// @details On by default: unpinned, on a 288-CPU GH200 node, TBB at 256 threads
@@ -1257,6 +1256,9 @@ inline void pin_if_asked(oneapi::tbb::task_arena& a)
     #endif
 }
 
+/// @brief The bench's TBB threads: an arena of CHUNK_PMP_MAX_THREADS (the
+///        backend's team size: CHUNK_NUM_THREADS, else OMP_NUM_THREADS, as the
+///        scripts set it), the calling thread among them. Immortal.
 inline oneapi::tbb::task_arena& arena()
 {
     static const int                    n = CHUNK_PMP_MAX_THREADS;
@@ -1353,13 +1355,13 @@ inline ArenaWatch* arena_watch()
  * @brief BENCH_TBB_FINALIZE_INSIDE=1: region() runs finalize_parallel_phase()
  *        inside its tasks, once every rank is done, and the other tasks serve
  *        the library's teams (TeamServe) instead of TBB tasks being enqueued.
- * @details On TBB a library team enqueues its n - 1 tasks one by one and waits
- *          for the last to start (Pool::try_run_launched()): on a 72-thread
- *          AArch64 node, 0.193 ms of enqueueing and 0.326 ms of waiting per
- *          finalize, for 0.185 ms of work. Inside the region the 71 other
- *          tasks are still running, on their threads: they take the team's
- *          join at once. Only when every rank has started and is done within
- *          the linger budget (BENCH_TBB_LINGER_US, 20 ms when unset); otherwise
+ * @details On TBB a library team waits for its last task to start
+ *          (Pool::try_run_launched()): on a 72-thread AArch64 node, with the tasks
+ *          enqueued one by one (BENCH_TBB_TEAM_LOOP), 0.193 ms of enqueueing and
+ *          0.326 ms of waiting per finalize, for 0.185 ms of work. Inside the
+ *          region the other tasks are still running, on their threads: they take
+ *          the team's join at once. Only when every rank has started and is done
+ *          within the linger budget (BENCH_TBB_LINGER_US, 20 ms when unset); otherwise
  *          the finalize runs after the tasks, as without it. One line on
  *          stderr when it is on.
  */
@@ -1409,19 +1411,19 @@ inline void run_team_task(void (*task)(std::uint64_t),
  * @brief One round of the TBB regions' own waits (BENCH_TBB_LINGER_US, and
  *        BENCH_TBB_FINALIZE_INSIDE's leader and servers): a spin hint, and a
  *        yield to the OS at most every 20 us.
- * @details These loops called std::this_thread::yield() at every round: one
- *          sched_yield() system call per spin, from every task waiting for the
- *          slowest rank. strace on a 2x64-core Milan node (zero_any, 128
- *          threads, linger 20 ms): 6.3 M sched_yield calls, 92 % of the
- *          traced system call time. The spin hint (std_backend::cpu_relax(),
- *          x86 pause, AArch64 yield) keeps the core's sibling and the memory
- *          traffic quiet; the rarer yield still lets the waited-for rank have
- *          the core on a busy machine. The clock is read every 64 rounds.
+ * @details Not a std::this_thread::yield() per round: that is one sched_yield()
+ *          system call per spin, from every task waiting for the slowest rank
+ *          (2x64-core Milan node, zero_any, 128 threads, linger 20 ms: 6.3 M
+ *          calls, 92 % of the traced system call time). The spin hint
+ *          (std_backend::cpu_relax(), x86 pause, AArch64 yield) keeps the core's
+ *          sibling and the memory traffic quiet; the rarer yield still lets the
+ *          waited-for rank have the core on a busy machine. The clock is read
+ *          every 64 rounds.
  *          20 us, not 50: on the GH200 CPU (288 cores) 50 us made the TBB
  *          runs 3 to 11 % slower than a yield per round, 20 us -2 to +4 %
  *          (within the spread), system time -28 to -50 % (zero_any and zero,
- *          128 and 256 threads, December 2026); on Milan no interval moved
- *          the time out of the spread.
+ *          128 and 256 threads); on Milan no interval moved the time out of the
+ *          spread.
  */
 class SpinWait
 {
@@ -1539,7 +1541,7 @@ struct TeamServe
 
 /**
  * @brief BENCH_TBB_TEAM_LOOP=1: bench_team_launch() enqueues a team's tasks
- *        one after the other, as the library did before its launch tree
+ *        one after the other, not as the library's launch tree
  *        (shrink_array::tbb::internal::enqueue_team_tree()): the A/B of the
  *        tree under BENCH_RANK_TIMING. One line on stderr when it is on.
  */
@@ -1561,10 +1563,10 @@ struct TeamServe
 /**
  * @brief The library's team launcher (pmp::set_team_launcher) under
  *        BENCH_RANK_TIMING or BENCH_TBB_FINALIZE_INSIDE: as the TBB adaptor's
- *        -- @p count tasks enqueued in the bench's arena, as a tree -- but each task timed
- *        from the launch (rank_timing::TeamStats) under BENCH_RANK_TIMING, and
- *        handed to the region's serving tasks (TeamServe) during a finalize
- *        run inside the region.
+ *        -- @p count tasks enqueued in the bench's arena, as a tree -- but each
+ *        task timed from the launch (rank_timing::TeamStats) under
+ *        BENCH_RANK_TIMING, and handed to the region's serving tasks (TeamServe)
+ *        during a finalize run inside the region.
  */
 inline void bench_team_launch(int count, void (*task)(std::uint64_t), std::uint64_t arg)
 {
@@ -1790,11 +1792,11 @@ void region(int num_threads, Body&& body, const std::source_location loc = std::
         // -- a few instructions each, every rank being done -- and runs the
         // finalize inside only when all of them stay: a task that returned to
         // TBB may have left the arena, and a team waiting for it would wait its
-        // whole join budget. (It was one counter, incremented before the test
-        // and taken back after it: the 72 tasks leave their linger at the same
-        // instant, so the leader nearly always saw another task between the two
-        // and ran the finalize after the tasks.) Every task began once every
-        // rank is done: tasks_begun is final by then.
+        // whole join budget. Two counters, not one raised before the test and
+        // taken back after it: the tasks leave their linger at the same instant,
+        // so the leader would nearly always see another one between the two and
+        // run the finalize after the tasks. Every task began once every rank is
+        // done: tasks_begun is final by then.
         const bool all_done = done.load(std::memory_order_seq_cst) == n;
         if (all_done)
         {
@@ -1874,11 +1876,12 @@ void region(Body&& body, const std::source_location loc = std::source_location::
 using Team = shrink_array::pmp::Team;
 
 /// @brief true: a region is a team of the library's backend, inside which the
-///        library's team-wide passes (compress()) share the work.
+///        threads can share the work of an array's compress().
 inline constexpr bool team_regions = true;
 
-/// @brief false: the phase is begun and ended by OMPT or by the bench's own
-///        calls (bench_phases.h), not by region().
+/// @brief false: region() neither begins nor ends the phase. The library does where
+///        it sees the regions (OMPT, libgomp interposed), else the bench's own
+///        calls (bench_phases.h).
 inline constexpr bool region_ends_phase = false;
 
 /// @brief Run @p body(Team&) on every thread of a new team of @p num_threads
@@ -1935,36 +1938,6 @@ void region(Body&& body, const std::source_location loc = std::source_location::
 
 #endif
 
-/// @brief The calling thread's share [lo, hi) of [@p first, @p last) under
-///        `schedule(static)`: libgomp's split, the first (last - first) % size ranks
-///        one iteration more.
-[[nodiscard]] inline Int static_lo(const Team& team, Int first, Int last) noexcept
-{
-    const Int count = last - first;
-    if (count <= 0)
-    {
-        return first;
-    }
-    const Int nt   = team.size();
-    const Int rank = team.rank();
-    const Int quot = count / nt;
-    const Int rem  = count % nt;
-    return first + (rank < rem ? rank * (quot + 1) : (rem * (quot + 1)) + ((rank - rem) * quot));
-}
-
-/// @brief One past the end of static_lo()'s share.
-[[nodiscard]] inline Int static_hi(const Team& team, Int first, Int last) noexcept
-{
-    const Int count = last - first;
-    if (count <= 0)
-    {
-        return first;
-    }
-    const Int nt   = team.size();
-    const Int rank = team.rank();
-    return static_lo(team, first, last) + (count / nt) + (rank < count % nt ? 1 : 0);
-}
-
 /// @brief @p target += @p delta, atomically, whatever the backend: std::atomic_ref is atomic
 ///        against OpenMP's threads as against the std backend's (it compiles
 ///        to the same instruction as `omp atomic`).
@@ -1985,7 +1958,7 @@ inline void atomic_add(T& target, T delta) noexcept
 // lambdas marked __attribute__((always_inline)) (after the parameters; the
 // [[gnu::always_inline]] spelling there applies to the type and is ignored):
 // gcc -O3 otherwise leaves a big body of a big region out of line, a call per
-// iteration where the BENCH_FOR_* macros had the body in the loop.
+// iteration.
 
 /**
  * @brief A reduction inside a region: @p body(i, part) adds into the calling
@@ -2033,73 +2006,4 @@ void critical(F&& func)
     func();
 }
 
-/// @brief A thread's partial of a reduction (every build, see the file
-///        comment): added into the shared variable when the loop's share is done.
-template <typename T>
-class Partial
-{
-  public:
-    explicit Partial(T& shared) noexcept : shared_(shared) {}
-    Partial(const Partial&) = delete ("a thread's partial: added into the shared variable once, when it is destroyed");
-    Partial& operator=(const Partial&) =
-        delete ("a thread's partial: added into the shared variable once, when it is destroyed");
-    Partial(Partial&&) = delete ("a thread's partial: added into the shared variable once, when it is destroyed");
-    Partial&
-    operator=(Partial&&) = delete ("a thread's partial: added into the shared variable once, when it is destroyed");
-    ~Partial()
-    {
-        atomic_add(shared_, value);
-    }
-
-    /// @brief True once: the loop runs its share, then the partial goes in.
-    [[nodiscard]] bool once() noexcept
-    {
-        return !done_ && (done_ = true);
-    }
-
-    T value{}; ///< the thread's partial
-
-  private:
-    T&   shared_;
-    bool done_ = false;
-};
 } // namespace bench_par
-
-// clang-format off
-#ifdef _OPENMP
-
-    #define BENCH_FOR_STATIC_NOWAIT(t, i, b, e) BENCH_OMP_FOR_STATIC_NOWAIT for (Int i = (b); i < (e); ++i)
-    #define BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e) BENCH_OMP_FOR_STATIC_NOWAIT_SCALAR for (Int i = (b); i < (e); ++i)
-    // sched_blk copied into a local first: clang 19 and 20 crash on a chunk size that is a
-    // capture of the region's lambda (segfault in EmitOMPWorksharingLoop).
-    #define BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e) \
-        if (const Int bench_blk_ = sched_blk; true) _Pragma("omp for schedule(static, bench_blk_) nowait") for (Int i = (b); i < (e); ++i)
-    #define BENCH_FOR_ROUND_ROBIN_NOWAIT(t, i, b, e) _Pragma("omp for schedule(static, 1) nowait") for (Int i = (b); i < (e); ++i)
-    // A per-thread partial, not a reduction clause: see the file comment.
-    #define BENCH_FOR_STATIC_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e)
-    #define BENCH_FOR_BLOCK_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e)
-    #define BENCH_RED(v) v##_part_.value
-
-#else
-
-    // The calling thread's share, as libgomp deals the same schedule out.
-    #define BENCH_FOR_STATIC_NOWAIT(t, i, b, e) \
-        for (Int i = ::bench_par::static_lo((t), (b), (e)), i##_end_ = ::bench_par::static_hi((t), (b), (e)); i < i##_end_; ++i)
-    #define BENCH_FOR_STATIC_NOWAIT_SCALAR(t, i, b, e) BENCH_FOR_STATIC_NOWAIT(t, i, b, e)
-    // schedule(static, sched_blk): block k of sched_blk iterations from b goes to rank k % size.
-    #define BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e)                                                               \
-        for (Int i##_blk_ = (b) + (static_cast<Int>((t).rank()) * sched_blk); i##_blk_ < (e);                     \
-             i##_blk_ += static_cast<Int>((t).size()) * sched_blk)                                                \
-            for (Int i = i##_blk_, i##_end_ = std::min<Int>(i##_blk_ + sched_blk, (e)); i < i##_end_; ++i)
-    #define BENCH_FOR_ROUND_ROBIN_NOWAIT(t, i, b, e) \
-        for (Int i = (b) + static_cast<Int>((t).rank()); i < (e); i += static_cast<Int>((t).size()))
-    #define BENCH_FOR_STATIC_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_STATIC_NOWAIT(t, i, b, e)
-    #define BENCH_FOR_BLOCK_NOWAIT_RED_SCALAR(t, i, b, e, v) \
-        for (::bench_par::Partial<decltype(v)> v##_part_(v); v##_part_.once();) BENCH_FOR_BLOCK_NOWAIT_SCALAR(t, i, b, e)
-    #define BENCH_RED(v) v##_part_.value
-
-#endif
-// clang-format on

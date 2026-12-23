@@ -122,7 +122,8 @@ void region_end()
         if constexpr (!chunk_config::write_marking)
         {
             // The pass scanned every chunk that has a buffer, uniform or not: it is spaced out by
-            // its own cost, to 5 % of the run at most.
+            // 20 times its own cost (5 % of the run), 1 s at most: a pass longer than 50 ms
+            // weighs more.
             const auto done = Clock::now();
             next_look       = done + std::min<Clock::duration>(20 * (done - after), std::chrono::seconds(1));
         }
@@ -185,17 +186,23 @@ class Region
         : body_(body)
         , data_(data)
         , is_phase_(build_config::automatic_phases && omp_get_level() == 0 && region_events::region_may_be_phase())
+        , in_open_phase_(build_config::automatic_phases && in_phase && omp_get_active_level() == 0 &&
+                         region_events::region_may_be_phase())
     {
     }
 
     /// @brief What the runtime's threads run, and its argument.
     [[nodiscard]] Body body() const noexcept
     {
-        return is_phase_ ? &run_phase : body_;
+        if (is_phase_)
+        {
+            return &run_phase;
+        }
+        return in_open_phase_ ? &run_in_open_phase : body_;
     }
     [[nodiscard]] void* data() noexcept
     {
-        return is_phase_ ? this : data_;
+        return is_phase_ || in_open_phase_ ? this : data_;
     }
 
     /// @brief The team has joined.
@@ -222,9 +229,21 @@ class Region
         region_events::thread_ends();
     }
 
+    /// @brief A region inside a phase whose region has one thread (`if(0)`, `num_threads(1)`): its
+    ///        team is the active one, and its workers have begun nothing yet. The phase ends with
+    ///        the outer region.
+    static void run_in_open_phase(void* self)
+    {
+        const auto& region = *static_cast<const Region*>(self);
+        region_events::thread_begins();
+        region.body_(region.data_);
+        region_events::thread_ends();
+    }
+
     Body  body_;
     void* data_;
-    bool  is_phase_;
+    bool  is_phase_;      ///< an outermost region: a phase
+    bool  in_open_phase_; ///< nested in one, no team of several threads around it
 };
 
 } // namespace
@@ -258,7 +277,8 @@ void check_region_end_hook()
 } // namespace shrink_array
 
 // The names and signatures are libgomp's ABI (libgomp/libgomp_g.h), unchanged since GCC 4.9,
-// 6 (the nonmonotonic ones) and 9 (the reductions).
+// 6 (the nonmonotonic dynamic and guided loops) and 9 (the nonmonotonic runtime loops, the
+// reductions, GOMP_taskwait_depend).
 // NOLINTBEGIN(bugprone-reserved-identifier,readability-identifier-naming)
 #define CHUNK_GOMP_ENTRY(name) static auto* const real = shrink_array::runtime_entry<decltype(name)>(#name)
 

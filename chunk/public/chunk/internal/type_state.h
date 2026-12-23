@@ -57,10 +57,7 @@ struct CompressionManager;
  *            own affinity, the single compression sweep, and the overrides of
  *            TypeStateInterface.
  *
- *          The static members of the bases are named through this class as
- *          before (TypeState<ChunkT, T>::get_reuse_list(...)).
- *
- * @tparam ChunkT chunk variant template (zero, zero_or_value or zero_any)
+ * @tparam ChunkT chunk variant template (zero, zero_or_value, zero_any or pattern)
  * @tparam T       stored element type
  */
 template <template <typename> class ChunkT, typename T>
@@ -127,8 +124,9 @@ class TypeState final : public virtual TypeStateInterface,
     ///        serially by sweep_prepare().
     std::vector<const SecondValueInfo<T>*> sweep_array_infos_;
 
-    /// @brief Slab byte budget seen at the last register_chunk_size(); what
-    ///        register_alloc_key() hands to the keyed allocator sets.
+    /// @brief Slab byte budget seen at the last register_chunk_size() or
+    ///        init_allocators(); what register_alloc_key() hands to the keyed
+    ///        allocator sets.
     static inline int registered_block_size_ = 0;
 
     static inline long total_chunk_create{0};
@@ -137,7 +135,7 @@ class TypeState final : public virtual TypeStateInterface,
     /**
      * @brief Captures the thread capacity once, at construction.
      *
-     * @note max_thr is the process-wide thread capacity: every per-thread
+     * @note max_thr_ is the process-wide thread capacity: every per-thread
      *       container has a slot for any rank, even of a team raised later.
      */
     TypeState()           = default;
@@ -199,7 +197,7 @@ class TypeState final : public virtual TypeStateInterface,
     }
 
     /// @brief Everything an array with its own affinity key needs, in one call
-    ///        (sequential, from rebuild_storage once chunk_count is known): its
+    ///        (sequential, from ArrayChunkCore::assign_alloc_key()): its
     ///        allocator set at (key, size), its per-rank reuse lists, and their
     ///        budget chunk_count / (factor_div x threads).
     /// @note Dynamic threaded fast-alloc builds only; a no-op elsewhere.
@@ -212,10 +210,14 @@ class TypeState final : public virtual TypeStateInterface,
     ///        re-chunked, cleared or destroyed -- and the drain has run.
     /// @details Without it each re-chunk of a large array leaves a set of allocators and
     ///          lists per rank for the life of the process, which every later drain and trim
-    ///          walks (audit B8). A set that still holds a block (parked with no slab to claim
+    ///          walks. A set that still holds a block (parked with no slab to claim
     ///          it, or its release deferred for a reader) is kept, and tried again at the next
     ///          call. Sequential, as register_alloc_key(); takes the cold-path lock.
     static void retire_alloc_key(unsigned int key, unsigned int size);
+    /// @brief retire_alloc_key() for a caller inside a region, where a set cannot be
+    ///        destroyed: (key, size) is left for the next retire_alloc_key() to try.
+    ///        Takes the cold-path lock.
+    static void retire_alloc_key_later(unsigned int key, unsigned int size);
 
   private:
     /// @brief Destroys the set if nothing is left in it. @return false if it is kept.

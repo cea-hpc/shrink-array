@@ -19,7 +19,7 @@
 // Body of flush_pending_deferred_ops(). Split from
 // array_chunk_parallel_common.h so the declaration stays light enough to be
 // included next to the container declarations, while the compression manager
-// only reaches the three *_parallel_inline.h files.
+// only reaches the files that define the arrays' bodies.
 #include "chunk/internal/array_chunk_parallel_common.h" // ParallelSupportCommon, the class these bodies belong to
 #include "chunk/internal/compression_manager.h"         // CompressionManager<> in flush_pending_deferred_ops
 #include "chunk/config.h"                   // build_config::any_check, chunk_config::use_fast_block_compression
@@ -60,10 +60,10 @@ void ParallelSupportCommon<Derived>::flush_pending_deferred_ops(bool force, bool
         // private on zero_any. Both name the same type; this form avoids the
         // access check on the alias.
         using CM = CompressionManager<value_type, ChunkType>;
-        // force: drain every rank regardless of the pending counter. Used by
-        // rechunk_to() before it swaps chunk_list_ out -- an op left on an
-        // old-geometry chunk would outlive its chunk and be replayed against a
-        // recycled address of the wrong size. Do not gate this path on the
+        // force: drain every rank regardless of the pending counter. For what
+        // frees or replaces the chunks (clear, resize, swap, rechunk_to()): an op left
+        // on such a chunk would outlive it and be replayed against a recycled
+        // address, of the wrong size after a re-chunk. Do not gate this path on the
         // counter: it can read 0 while ops are still queued.
         //
         // ONE drain per rank, not one per chunk: flush_chunk_all_ranks() pays

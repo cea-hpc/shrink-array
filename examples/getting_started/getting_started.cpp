@@ -65,11 +65,11 @@ try
 
         // Write, in parallel. a[i] is a write proxy: it decides whether the
         // chunk must be materialised, and queues it for compression when it
-        // becomes uniform. parallel_phase() opens the region and, without an
-        // OMPT-enabled runtime (GCC's libgomp), marks the phase for the
-        // library: begin_parallel_phase() by every thread, then
-        // finalize_parallel_phase() once the region is over. With OMPT
-        // (Clang, oneAPI) the runtime's callbacks do that. The loop is shared
+        // becomes uniform. parallel_phase() opens the region and marks the
+        // phase for the library: begin_parallel_phase() by every thread, then
+        // finalize_parallel_phase() once the region is over. With OMPT (Clang,
+        // oneAPI) or CHUNK_PHASES=auto (GCC) the library sees the region and
+        // does that itself. The loop is shared
         // by the team itself, for_static(): an `omp for` under OpenMP, and a
         // share per rank with the std backend too, where a `#pragma omp for`
         // is gone and every rank would run the whole loop.

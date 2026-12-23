@@ -21,16 +21,12 @@
 // resize() must empty the candidate lists of the chunks of the array it
 // resizes: they hold &chunk_list_[j] pointers, which its reallocation would
 // leave dangling. At a sequential point it runs the pass on every rank's whole
-// list. Inside a region -- an array resized by the thread that owns it -- it
-// ran the pass on the calling thread's whole list, with no writer handshake
-// (no proxy): right for the array being resized, which no other thread writes,
-// and wrong for every other array that thread had queued a chunk of. A shared
-// array's chunk, being written by another thread at that moment, was scanned
-// and compressed under its writer.
+// list. Inside a region the pass has no writer handshake (no proxy) either:
+// right for the array being resized, which no other thread writes, and wrong
+// for the other arrays in the list, whose chunks other threads may be writing.
 //
 // with_own_candidates_only() sets the other arrays' candidates aside for the
-// time of the pass and puts them back after it: the pass is the same, on the
-// chunks it has the right to.
+// time of the pass and puts them back after it.
 
 #include <algorithm> // std::stable_partition
 #include <iterator>  // std::make_move_iterator
@@ -43,11 +39,12 @@ namespace shrink_array::internal
 /**
  * @brief Run @p pass with @p list reduced to the candidates of array @p array_id.
  * @details The candidates of the other arrays leave the list before @p pass
- *          and return to its end after it, in their order. @p list is one
- *          rank's own: nobody else appends to it meanwhile.
+ *          and return to its end after it, in their order. Nobody else
+ *          appends to @p list meanwhile.
  * @tparam List A candidate list: tuples whose third element is the array_id.
  * @tparam Pass Callable, no argument.
- * @param list The calling thread's candidate list.
+ * @param list One rank's candidate list: the calling thread's, or another rank's at a
+ *        sequential point (`omp single`, a shared array).
  * @param array_id The array whose candidates stay.
  * @param pass The compression pass to run on what stays.
  */

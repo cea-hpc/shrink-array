@@ -20,23 +20,27 @@
 // variant, no library: the header alone, driven from std::threads.
 // ============================================================================
 //
-// What the per-rank structures of the library will need from it (the std
-// backend, docs/threading_backends.md step 7):
+// What the per-rank structures of the library need from it (the std backend,
+// docs/threading_backends.md):
 //   - dense: the lowest free rank first, so ranks stay below the number of
 //     threads alive at once;
 //   - unique: two live threads never share a rank, however they race;
 //   - bounded: past the capacity a thread gets -1 (the library reports it),
 //     and a later call succeeds once a rank is free;
 //   - reused: a thread gives its rank back when it exits, so a program that
-//     keeps starting threads never runs out.
+//     keeps starting threads never runs out;
+//   - held to the end: a thread_local object destroyed at the thread's exit
+//     (an array of the program) still finds the thread's own rank, and a rank
+//     taken later still, from a pthread key's destructor, is given back too.
 //
 // Exit 0 = every check holds.
 
-#include <atomic>  // std::atomic
-#include <barrier> // std::barrier
-#include <print>   // std::println
-#include <thread>  // std::thread
-#include <vector>  // std::vector
+#include <atomic>    // std::atomic
+#include <barrier>   // std::barrier
+#include <pthread.h> // pthread_key_create (a rank taken at the very end of a thread)
+#include <print>     // std::println
+#include <thread>    // std::thread
+#include <vector>    // std::vector
 
 #include "fast_allocators/internal/pmp_runtime.h" // RankRegistry, registered_rank, thread_rank_registry
 
@@ -217,6 +221,79 @@ void check_registered_rank()
     expect(reg.in_use() == 0, "main thread: given back early");
 }
 
+/// What a thread_local object of the program sees in its destructor.
+struct AtExit
+{
+    int* mine   = nullptr; ///< The thread's rank there; null: nothing to do.
+    int* other  = nullptr; ///< The rank a thread started meanwhile gets.
+    int* in_use = nullptr; ///< The ranks in use there.
+
+    AtExit()                         = default;
+    AtExit(const AtExit&)            = delete;
+    AtExit& operator=(const AtExit&) = delete;
+    AtExit(AtExit&&)                 = delete;
+    AtExit& operator=(AtExit&&)      = delete;
+    ~AtExit()
+    {
+        if (mine != nullptr)
+        {
+            *mine   = pmp::registered_rank();
+            *in_use = pmp::thread_rank_registry().in_use();
+            std::thread meanwhile([this] { *other = pmp::registered_rank(); });
+            meanwhile.join();
+        }
+    }
+};
+
+/// A key destructor of the program: it takes a rank, whatever ran before it.
+extern "C" void rank_at_key_exit(void* got)
+{
+    *static_cast<int*>(got) = pmp::registered_rank();
+}
+
+/// A thread's rank is its own until its last thread_local destructor, and
+/// given back after it.
+void check_rank_at_thread_exit()
+{
+    const auto& reg    = pmp::thread_rank_registry();
+    int         before = -2;
+    int         mine   = -2;
+    int         other  = -2;
+    int         in_use = -2;
+    std::thread owner(
+        [&]
+        {
+            thread_local AtExit last; // built before the first rank: destroyed after what that one leaves
+            last.mine   = &mine;
+            last.other  = &other;
+            last.in_use = &in_use;
+            before      = pmp::registered_rank();
+        });
+    owner.join();
+    expect(before >= 0 && mine == before, "thread exit: a thread_local destructor finds the thread's rank");
+    expect(in_use == 1, "thread exit: the rank is still held there");
+    expect(other >= 0 && other != mine, "thread exit: no other thread gets that rank meanwhile");
+    expect(reg.in_use() == 0, "thread exit: given back afterwards");
+
+    // Later still: a key destructor, before or after the registry's own.
+    pthread_key_t key{};
+    expect(pthread_key_create(&key, &rank_at_key_exit) == 0, "a pthread key");
+    int late = -2;
+    for (int k = 0; k < 2 * reg.capacity(); ++k)
+    {
+        std::thread user(
+            [&]
+            {
+                (void)pmp::registered_rank();
+                (void)pthread_setspecific(key, &late);
+            });
+        user.join();
+        expect(late == 0, "key destructor: a rank, the lowest one");
+        expect(reg.in_use() == 0, "key destructor: its rank given back");
+    }
+    (void)pthread_key_delete(key);
+}
+
 /// The queries of the serial backend are those of one thread.
 void check_queries()
 {
@@ -242,6 +319,7 @@ int main()
     check_sequential();
     check_concurrent_acquire();
     check_registered_rank();
+    check_rank_at_thread_exit();
     check_queries();
     std::println("rank_registry_validation: backend {}, {}",
                  pmp::backend == pmp::BackendKind::openmp ? "openmp" : "serial",

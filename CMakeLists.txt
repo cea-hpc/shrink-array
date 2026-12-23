@@ -34,7 +34,7 @@ option(SHRINK_ARRAY_BUILD_TESTS "Register the tests (include(CTest))" ${SHRINK_A
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(CHUNK_CHECK_OPTIM "Enable runtime invariant checks in release builds" OFF)
-option(CHUNK_FORCE_LEDGER "Keep the pool ledger active under OpenMP (off by default there: its global mutex serialises every alloc/free)" OFF)
+option(CHUNK_FORCE_LEDGER "Keep the pool ledger active in threaded builds (off by default there: its global mutex serialises every alloc/free)" OFF)
 
 # An emptied slab would otherwise keep its resident pages: the allocator never
 # unmaps a value slab (see the op/value aliasing note in tc_allocator.h), so the
@@ -1152,12 +1152,7 @@ if(SHRINK_INTEL_LIBM AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64"
         elseif(CHUNK_INTEL_ICPX_GLOB)
             file(GLOB _icpx_candidates LIST_DIRECTORIES false ${CHUNK_INTEL_ICPX_GLOB})
             if(_icpx_candidates)
-                if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.18)
-                    list(SORT _icpx_candidates COMPARE NATURAL ORDER DESCENDING)
-                else()
-                    list(SORT _icpx_candidates)
-                    list(REVERSE _icpx_candidates)
-                endif()
+                list(SORT _icpx_candidates COMPARE NATURAL ORDER DESCENDING)
                 list(GET _icpx_candidates 0 _shrink_icpx_used)
             endif()
         endif()

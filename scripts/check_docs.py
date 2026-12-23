@@ -150,6 +150,7 @@ ALLOWED = {
     # renamed TypeStateRegistry (CHANGELOG.md, Unreleased, Changed)
     "AllTypeChunk", "AllTypeChunkParallelInterface", "AllTypeChunkDynInterface", "all_type_chunk.h",
     "all_type_chunk_decl.h", "all_type_chunk_inline.h", "all_type_chunk.cpp", "chunk/private/all_type_chunk.cpp",
+    "CHUNK_RECHUNK_REUSE_LIST",  # removed (CHANGELOG.md, Unreleased, Removed)
     "chunk/debug.h", "debug.h",  # removed, nothing included it (CHANGELOG.md, Unreleased)
     "python/run_test.py", "run_test.py",  # removed, it ran a test that no longer exists (CHANGELOG.md, Unreleased)
     "chunk/internal/print.h",  # now chunk/print.h, public (CHANGELOG.md, Unreleased)
@@ -185,6 +186,10 @@ ALLOWED = {
     "CHUNK_REUSE_SHARE_DIV", "CHUNK_REUSE_FLOOR_KB", "CHUNK_RECLAIM_MIN_SLABS",
     "TCTypeCAllocator::order_fullest_first", "ManagerChunk::sweep_empty_slabs_int",
     "ManagerChunk::reuse_floor_buffers",
+    # cited by the CHANGELOG only, their last mentions in the sources removed
+    "CHUNK_TUNING_LEVEL", "CHUNK_SLAB_MIN_PAGES", "CHUNK_RECHUNK_KEEP_RECYCLED", "set_chunk_shift()",
+    "set_modulo_chunk()", "CHUNK_RECHUNK_RECYCLE", "CHUNK_RECHUNK_SCHEDULE", "CHUNK_RECHUNK_SLICES", "dyn_static1",
+    "dyn_norecycle", "dyn_lazy",
     # removed at (or before) their planned date: zero_any's compression levels, the reclaim option
     "CHUNK2A_COMPRESS_LEVEL", "CHUNK_RECLAIM_EMPTY_SLABS", "FAST_ALLOC_OPT_RECLAIM_EMPTY_SLABS",
     "CHUNK_OPT_RECLAIM_EMPTY_SLABS", "alloc_config::reclaim_empty_slabs", "build_config::reclaim_empty_slabs",
@@ -252,6 +257,12 @@ ALLOWED = {
     "CMAKE_BUILD_TYPE", "CMAKE_INSTALL_PREFIX", "CMAKE_PREFIX_PATH", "CMAKE_BUILD_PARALLEL_LEVEL",
     "CMakeCache.txt", "find_package", "target_link_libraries", "add_definitions", "add_test",
     "cmake", "ninja", "ctest", "spack", "doxygen", "Doxygen",
+    # one-use headers removed in December 2026, and the macros of pmp_alloc.h, which CHANGELOG.md cites
+    "map_helper.h", "next_power_of_2.h", "int_alloc.h", "pmp_alloc.h",
+    # dead members removed in December 2026, which CHANGELOG.md cites
+    "get_chunk_size", "get_modulo_chunk", "get_block_size", "chunk_modulo", "advise_recycled_slabs",
+    "lambda_async_assign",
+    "FAST_ALLOC_PMP_THREAD_RANK", "FAST_ALLOC_PMP_MAX_THREADS", "FAST_ALLOC_PMP_IN_PARALLEL_REGION",
     # Words of the documents that look like names, and pseudo-code
     "dirty", "written", "tick", "first_value", "second_value", "values", "flag_A", "flag_B", "_fr.md",
 }

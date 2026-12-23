@@ -15,8 +15,7 @@
  */
 
 /// @file bench_stl_checks.cpp
-/// @brief Bodies of the --test_stl self-checks. See bench_stl_checks.h for why
-///        they live here rather than in main().
+/// @brief Bodies of the --test_stl self-checks.
 
 #include <algorithm>   // std::find
 #include <cstddef>     // std::size_t
@@ -31,21 +30,37 @@
 #include "bench_stl_checks.h" // the declarations defined here
 #include "bench_utils.h"      // maybe_set_second_value
 
-// The terminal colours. Declared here rather than reached through the
-// `using namespace shrink_array` of bench_init.cpp, which only leaks into this
-// file in a unity build (SHRINK_BENCH_UNITY=OFF did not compile).
+// The terminal colours. Declared here: the `using namespace shrink_array` of
+// bench_init.cpp reaches this file in a unity build only (SHRINK_BENCH_UNITY).
 using shrink_array::tc;
 
-void run_stl_self_checks([[maybe_unused]] bool test_stl)
+/// @brief Whether assign(count, value) gives count elements reading value.
+/// @details A function of its own: inlined in run_stl_self_checks() with the other
+///          blocks, GCC 16.1 warns of an uninitialised pointer in the vector baseline
+///          (-Wmaybe-uninitialized, a false positive).
+[[gnu::noinline]] static bool assign_sizes_and_fills(Int count)
 {
+    Array<double> arr(5);
+    arr.assign(count, 2.5);
+    const std::size_t size = arr.size();
+    bool              all  = (size == static_cast<std::size_t>(count));
+    for (std::size_t i = 0; all && i < size; ++i)
+    {
+        all = (arr[i] == 2.5);
+    }
+    return all;
+}
+
+bool run_stl_self_checks(bool test_stl)
+{
+    bool passed = true;
+
     // ─────────────────────────────────────────────────────────────────────────
-    // STL-interface self-checks (--test_stl). Exercises the vector-like surface
-    // added to zero::Array (typedefs, at/front/back, iterators, rbegin/rend,
-    // assign/swap) against an independent oracle. Works in BOTH chunk and vector
-    // modes: everything used here (const iteration, at, front/back, assign, swap)
-    // exists on std::vector too, so the same code validates the "vector-like"
-    // claim on the real std::vector baseline. Read-only iteration => no gate
-    // interaction; assign/swap are serial and localised to this section.
+    // STL-interface self-checks (--test_stl). Exercises the vector-like surface of
+    // the chunked arrays (typedefs, at/front/back, iterators, rbegin/rend,
+    // assign/swap, push_back, constructors, copies) against an independent oracle.
+    // Everything used here exists on std::vector too, but the throw of front() on
+    // an empty array: the same code runs on the std::vector baseline. Serial.
     if (test_stl)
     {
         std::print("{}{}\n=== STL interface self-checks ===\n{}", tc.bold, tc.cyan, tc.reset);
@@ -55,7 +70,7 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
             if (!ok)
             {
                 ++failures;
-                std::println("  [FAIL] {}", what);
+                std::println(stderr, "  [FAIL] {}", what); // stderr: the runner logs its tail
             }
             else
             {
@@ -64,7 +79,8 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         };
 
         // Fresh, deterministic array so the checks don't depend on the compute
-        // loop's final state. Size spans several chunks to exercise boundaries.
+        // loop's final state. Its size spans several chunks up to a chunk size of
+        // 512; at 1024 it is a single partial chunk, without a boundary.
         constexpr Int n_stl = 1000;
         Array<double> vec(n_stl);
         for (Int i = 0; i < n_stl; ++i)
@@ -133,7 +149,7 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         expect(vec.front() == 0.0, "front()");
         expect(vec.back() == double(n_stl - 1), "back()");
 
-        // at() out-of-range throws (conforming); front/back on empty throw.
+        // at() out-of-range throws, as std::vector's.
         {
             bool threw = false;
             try
@@ -193,17 +209,7 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         vec.at(3) = 3.0; // restore
 
         // --- assign(count, val) ----------------------------------------------
-        {
-            Array<double> arr(5);
-            arr.assign(n_stl, 2.5);
-            const std::size_t asz = arr.size();
-            bool              all = (asz == static_cast<std::size_t>(n_stl));
-            for (std::size_t i = 0; all && i < asz; ++i)
-            {
-                all = (arr[i] == 2.5);
-            }
-            expect(all, "assign(count,val) sizes and fills");
-        }
+        expect(assign_sizes_and_fills(n_stl), "assign(count,val) sizes and fills");
 
         // --- swap() exchanges contents ----------------------------------------
         {
@@ -323,8 +329,8 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
             dst.clear();
 
             // zero_or_value: the array-level second value travels with the copy. A
-            // generic lambda, so that the `if constexpr` really discards the
-            // body on the arrays that have no second_value().
+            // generic lambda, so that the `if constexpr` discards the body on the
+            // arrays that have no second_value().
             [&]<typename A>(A*)
             {
                 if constexpr (requires(A probe) { probe.second_value(); })
@@ -372,32 +378,25 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         }
         else
         {
+            passed = false;
             std::print("{}STL self-checks: {} FAILURE(S)\n{}", tc.bold, failures, tc.reset);
         }
     }
 
     // === read-idempotence self-checks (--test_stl) ==========================
-    // A const read must have NO observable side effect: two consecutive reads
-    // of the same index return the same value, and the proxy comparison
-    // operators (operator!=, operator==) agree with operator T() (read_pure()).
-    // Under OpenMP the proxy's ctor-time values[] snapshot can go stale after a
-    // chunk materialises or moves; a read op using that snapshot directly
-    // instead of read_pure() would make "arr[i] != x" disagree with
-    // "T v = arr[i]". Without OpenMP the reads are already pure, so it
-    // trivially holds.
+    // A read must have no observable side effect: two consecutive reads of the
+    // same index return the same value, and the proxy's operator!= agrees with
+    // operator T(). Both go through read_pure(): a comparison reading the chunk
+    // without its synchronisation would make "arr[i] != x" disagree with
+    // "T v = arr[i]" after a deferred write.
     if (test_stl)
     {
         std::print("{}{}\n=== read-idempotence self-checks ===\n{}", tc.bold, tc.cyan, tc.reset);
 
         // Size spans many chunks (≈195 at chunk_size 512) so reads cross chunk
-        // boundaries. Mixed data (mostly second_value, some distinct) exercises
-        // both the second-value read path and materialised reads — the two that can go
-        // stale. maybe_set_second_value is not required for correctness: a
-        // zero_or_value array without it has T{} as second value (see
-        // insert_only_array_id), so it writes fine but only its zeros compress.
-        // It is declared here, before the writes, so that the runs of 2.0
-        // actually reach the second-value read path this check is about (no-op on
-        // zero / vector mode, per-chunk on zero_any).
+        // boundaries. Mixed data: one element in seven at the second value, the others
+        // distinct. No chunk is uniform, so every read is of a materialised chunk.
+        // maybe_set_second_value: zero_or_value only, a no-op on the other arrays.
         const long    nr = 100000;
         Array<double> reads(nr);
         maybe_set_second_value(reads, second_value_d1); // second_value = 2.0
@@ -407,11 +406,11 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         }
 
         long idem_bad = 0; // two consecutive reads disagree (read has a side effect)
-        long ne_bad   = 0; // operator!= disagrees with operator T() (stale compare op)
+        long ne_bad   = 0; // operator!= disagrees with operator T()
         long first_i  = -1;
         for (long i = 0; i < nr; ++i)
         {
-            const double first_read  = reads[i]; // operator T() -> read_pure (live)
+            const double first_read  = reads[i]; // operator T() -> read_pure()
             const double second_read = reads[i]; // re-read: must equal first_read
             if (first_read != second_read)
             {
@@ -423,8 +422,8 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
             }
 
             const double exp   = (i % 7 == 0) ? second_value_d1 : static_cast<double>(i);
-            const bool   ne_op = (reads[i] != exp);   // operator!= path (was stale)
-            const bool   ne_t  = (first_read != exp); // T-based comparison (correct)
+            const bool   ne_op = (reads[i] != exp);   // through operator!=
+            const bool   ne_t  = (first_read != exp); // through operator T()
             if (ne_op != ne_t)
             {
                 if (first_i < 0)
@@ -441,11 +440,15 @@ void run_stl_self_checks([[maybe_unused]] bool test_stl)
         }
         else
         {
-            std::print("{}read-idempotence: FAILURE(S) — {} non-idempotent reads, {} operator!=/operatorT "
+            passed = false;
+            std::print(stderr,
+                       "{}read-idempotence: FAILURE(S) — {} non-idempotent reads, {} operator!=/operatorT "
                        "disagreements (first at i={})\n{}",
                        tc.bold, idem_bad, ne_bad, first_i, tc.reset);
         }
 
         reads.clear();
     }
+
+    return passed;
 }

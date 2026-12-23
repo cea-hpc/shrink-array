@@ -49,6 +49,20 @@ def test_decide_brake_stops_the_youngest_but_never_the_last():
     assert mg.decide([jobs[0]], 100, 1000, brake=True) == ([], [])
 
 
+def test_decide_holds_a_share_of_the_growth():
+    # half of the 1900 pid 1 has to grow, then 475 for each of the others
+    jobs = [job(1, 100, 2000, True), job(2), job(3), job(4)]
+    assert mg.decide(jobs, 3000, 1000, share=0.5) == ([2, 3], [4])
+    assert mg.decide(jobs, 3000, 1000) == ([], [2, 3, 4])
+
+
+def test_growth_share_and_reserve():
+    assert [mg.growth_share(v) for v in ("", "50", "100", "5", "150", "x")] == [1, 0.5, 1, 1, 1, 1]
+    assert mg.default_reserve(878000, 1.0) == 8192
+    assert mg.default_reserve(878000, 0.5) == 65536
+    assert mg.default_reserve(32000, 0.5) == 3200
+
+
 def test_object_of():
     gcc = ["cc1plus", "-quiet", "-dumpdir", "a/b.dir/Unity/", "-dumpbase", "unity_0_cxx.cxx.cxx",
            "-dumpbase-ext", ".cxx", "-o", "-"]

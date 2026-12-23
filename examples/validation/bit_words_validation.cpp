@@ -26,9 +26,11 @@
 //      garbage (it must be masked) and a single differing bit at each end;
 //   4. count_ones against the reference; an empty bitmap (nbits = 0) is no
 //      word: fill_bits writes nothing, the scans say all_false and 0;
-//   5. concurrency: 8 threads write interleaved bits of the SAME words (bit i
+//   5. scan_range over sub-ranges of three words, against a loop over the bits;
+//   6. concurrency: 8 threads write interleaved bits of the SAME words (bit i
 //      belongs to thread i % 8) through set_bit_atomic. A plain `|=` loses
-//      bits here; the atomic RMW must lose none.
+//      bits here; the atomic RMW must lose none. The same with spans of bits
+//      that share their edge words, through fill_bit_range_atomic.
 //
 // Exit status 0 when every check passes.
 
@@ -64,7 +66,7 @@ void check(bool ok, const char* what, std::size_t nbits)
 
 // An empty bitmap (nbits = 0): no word, so fill_bits must write nothing --
 // the word after it is a canary -- and the scans answer all_false and 0, as an
-// empty chunk. The coverage report had these three early returns at 0 %.
+// empty chunk.
 void empty_bitmap()
 {
     std::array<bits::WordT, 1> canary{0x5A5A5A5A5A5A5A5AULL};
@@ -166,7 +168,7 @@ void scans(std::size_t nbits)
 
 void ranges(std::mt19937_64& rng)
 {
-    // scan_range over every (first, n) of a 3-word buffer, against a bit loop.
+    // scan_range over a grid of (first, n) of a 3-word buffer, against a bit loop.
     std::vector<bits::WordT> words(3);
     for (int trial = 0; trial < 40; ++trial)
     {

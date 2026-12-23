@@ -79,6 +79,8 @@ if (_gs_ompt)
   if (NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_test(NAME getting_started_ompt COMMAND getting_started_ompt)
     set_property(TEST getting_started_ompt PROPERTY ENVIRONMENT "CHUNK_REQUIRE_OMPT=1;OMP_NUM_THREADS=8")
+    set_property(TEST getting_started_ompt PROPERTY LABELS examples)
+    set_property(GLOBAL APPEND PROPERTY SHRINK_CHECK_TARGETS getting_started_ompt) # check builds it
   endif()
 else()
   message(STATUS "getting_started_ompt: not built (needs Clang or oneAPI with OMPT, or GCC with CHUNK_PHASES=auto)")

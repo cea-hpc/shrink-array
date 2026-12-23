@@ -20,8 +20,9 @@
  * @file alloc_config.h
  * @brief `constexpr` mirrors of the macros that configure the fast allocators.
  *
- * The macros are read HERE and nowhere else, so the allocator bodies branch with
- * `if constexpr` instead of <tt>\#ifdef</tt>: every branch type-checks in every build.
+ * The allocators read the FAST_ALLOC_OPT_* options here only (FAST_ALLOC_DBG_ASSERT, in
+ * tc_allocator.h, aside), so the allocator bodies branch with `if constexpr`
+ * instead of <tt>\#ifdef</tt>: every branch type-checks in every build.
  *
  * Mirrors chunk/config.h, deliberately separate: fast_allocators must not include chunk/.
  */

@@ -4,8 +4,9 @@
 
 [synchronisation_dekker.md](synchronisation_dekker.md) explains the three handshakes of the
 library and argues their correctness on paper. `formal/` holds the same protocols as **reduced
-models**: small C11 programs, one per handshake (and a fourth, pattern::Array's offset slot,
-section 7), that keep nothing but the atomics of the source
+models**: small C11 programs, one per handshake, and others for pattern::Array's offset slot
+(section 7) and for narrower points (the optimistic readers, the bound of a scan, the queue
+hand-back, the shared edge of two fills), that keep nothing but the atomics of the source
 with their exact memory orders, and that a model checker -- [GenMC](https://github.com/MPI-SWS/genmc)
 -- explores exhaustively under the C11 memory model (RC11, and IMM as a second opinion). This
 document says what the models are, how to run them, what they proved, and what they found.
@@ -43,14 +44,15 @@ per-component libraries, without RTTI) got 38 of its 110 verdicts wrong, mutatio
 C11 seqlock refused, in every model. Then, from the repository:
 
 ```shell
-formal/run_genmc.sh            # every configuration and mutation, RC11; exit 1 on a verdict not expected
-formal/run_genmc.sh --imm      # the same under IMM
+formal/run_genmc.sh            # every configuration and mutation, RC11 or the case's own model; exit 1 on a verdict not expected
+formal/run_genmc.sh --imm      # the same under IMM, but for the cases that name their own model
 genmc --check-liveness -- -DSHAPE_SYMMETRIC -DINIT_CONSTANT formal/writer_compressor.c   # one case by hand
 ```
 
 With CMake, `ctest -L formal` runs `formal_genmc` (when `genmc` is on the PATH or
-`-DGENMC_EXECUTABLE=` names it) and `formal_native_*`: each model compiled as an ordinary program
-and run 300 times, which proves the model is a real program and is a weak oracle for the protocol.
+`-DGENMC_EXECUTABLE=` names it) and `formal_native_*`: each model but `rank_bound.c`
+compiled as an ordinary program and run repeatedly (300 times, less for the programs that loop
+themselves), which proves the model is a real program and is a weak oracle for the protocol.
 They are compiled with `-UNDEBUG` whatever the build type: their `assert()` are the test.
 Nothing in `formal/` is built into the library or installed.
 
@@ -121,6 +123,12 @@ zero **after** `steal_unmark()`; with a relaxed read nothing orders it after the
 lands in freed memory. The acquire pairs with the release of `steal_unmark()` and carries the CAS
 with it.
 
+**The bound of the scan (`formal/rank_bound.c`).** The compressor scans the writer flags below the
+highest rank seen, and a thread can take a higher rank meanwhile; the number of writers of
+`writer_compressor.c` is fixed, so it cannot see it. The bound must be read after the heavy barrier:
+read before it, as the library did, the new rank's flag can be left out of the scan while that writer
+misses the mark (`MUT_BOUND_BEFORE_BARRIER`).
+
 ## 5. The model of handshake 2: compressor against flush
 
 `formal/compressor_flush.c` adds section 5.4 on top of handshake 1. NWRITERS writers (1 by
@@ -128,7 +136,8 @@ default, up to 3 checked) each write one element once -- **deferred** when check
 pass's mark, direct otherwise -- and a writer that deferred then flushes its own rank, as the
 library does past its backlog threshold: `announce_flush()` (seq_cst increment, barrier), the wait
 for the stealers on `stealing_inflight_`, then the replay exactly as `lbd_equal_asynch` does it: a
-**plain** store ("flushes exclude the stealers"), the post-store confirmation, the retry loop. The
+**plain** store ("flushes exclude the stealers"; the library makes it relaxed for the element types
+of `relaxed_element.h`, which other writers may read), the post-store confirmation, the retry loop. The
 pass has its two looks at the flushers, the early-out after `hard_inflight_++` and the second look
 after `stealing_inflight_++`. A fourth property joins the three of handshake 1: **P4**, the plain
 replay store never races the pass's scan (GenMC's race detection).
@@ -157,13 +166,18 @@ the second look in place it is never needed, and without the second look it does
 `formal/reader_reclaim.c` is section 5.5 (`internal/read_reclaim.h`). One chunk holding an
 all-zero buffer; NREADERS readers (2 by default, 3 checked) each doing NREADS pure reads (1 by
 default; 2 and 3 exercise the "wait for the sequence to move, not to be even" rule), through
-`ReadSection` as `element_at()` does: the odd entry store and the light fence, `values_load()`,
+the announce that the compressor's scans always make, and the pure reads in a build without
+optimistic reads (section 6.1): the odd entry store and its fence, `values_load()`,
 the element load, the even exit store (release). One pass run inside a region steals the buffer
 (CAS to the constant), waits the grace period out as `PassScope` does -- heavy barrier, then each
 slot, odd ones until they move, then the overflow counter -- and recycles the block, modelled as a
 poison store (the value another chunk would put there) followed by the free. `OVERFLOW_READER`
 sends one reader down the shared-counter path of a program with more reader threads than
-`CHUNK_READ_RECLAIM_SLOTS`. The properties: a reader never dereferences a freed buffer, never
+`CHUNK_READ_RECLAIM_SLOTS`. `SLOT_HANDOFF` models the slots given back: each reader claims the
+lowest free one of `NSLOTS`, raises the high-water mark the pass walks, and returns the slot when
+it ends, so that another takes over its sequence number; one that finds none takes the overflow.
+The bounded loop on the mark stands for the library's: written unbounded, GenMC reports a
+liveness violation on an iteration that exits. The properties: a reader never dereferences a freed buffer, never
 reads a value the chunk never held, and the grace period terminates.
 
 | case | expected | verdict | executions |
@@ -171,6 +185,7 @@ reads a value the chunk never held, and the grace period terminates.
 | source, 2 readers; 3 readers; one read each, liveness checked | pass | pass | 25; 125 |
 | source, 2 reads per reader; 3 reads; 3 readers x 2 reads | pass | pass | 225; 1,089; 3,375 |
 | source, overflow reader; with 2 reads | pass | pass | 15; 90 |
+| `SLOT_HANDOFF`: 2 readers, 1 slot; 2 reads; 3 readers, 2 slots | pass | pass | 68; 316; 8,868 |
 | `MUT_ENTER_RELAXED`, 2 reads: the odd entry store as it was -- **F3** | fail | **access to freed memory** | 19 |
 | `MUT_ENTER_RELAXED`, 1 read: the hole needs back-to-back reads | pass | pass | 25 |
 | `MUT_WAIT_FOR_EVEN`, 2 reads (the pass-side way out of F3, not taken) | pass | pass | 169 |
@@ -179,6 +194,8 @@ reads a value the chunk never held, and the grace period terminates.
 | `MUT_LEAVE_RELAXED`: the even exit store relaxed instead of release | fail | access to freed memory | -- |
 | `SHAPE_ASYMMETRIC_NAKED`: the reader without its fence (no `membarrier()`) | fail | access to freed memory | -- |
 | `MUT_OVERFLOW_NO_FENCE`: the overflow announce as it was -- **F4** | fail | access to freed memory | -- |
+| `MUT_HANDOFF_RELAXED`: the slot given back and claimed relaxed (`--disable-ipr`) | fail | access to freed memory | -- |
+| `MUT_MARK_AFTER_ANNOUNCE`: the high-water mark raised after the announce fence | fail | access to freed memory | -- |
 
 The protocol holds, every mutation is refused, and the two lines marked F3 and F4 are the
 library as it was before this work (section 8): refused as it was, passing as it is.
@@ -243,7 +260,7 @@ difference. GenMC 0.20, 2026-11-25 (on branch exp/optimistic-read, the same prot
 there): it passes, with the block reused by the pass's thread (8 executions) or by another one (13),
 GenMC 0.20 against LLVM 19, 2026-11-27, every other verdict of `run_genmc.sh` as expected (110
 cases). Its native build (`formal/CMakeLists.txt`) runs on every push, on x86
-and AArch64 (`ctest -L formal`, ci.yml).
+and AArch64 (`ctest -L formal`, ci.yml); the `genmc` job of ci.yml runs `run_genmc.sh` as well.
 
 ## 7. The model of handshake 4: motif readers against the rewrites of the offset slot
 
@@ -384,10 +401,10 @@ RMW followed by an acquire load is not a Dekker announce in C11: nothing puts th
 pass's fence in one order with the two loads, and the checker finds the store-buffering execution
 -- the reader loads the old buffer while the pass reads the counter at zero and frees it. On
 AArch64 an `ldaddal` keeps a later `ldar` behind it and on x86 a locked RMW is a full barrier, so,
-like F3, the hole is the standard's; unlike F3 the fix is free: `light_fence()` after the increment,
-as on the slot path (a compiler barrier under `membarrier()`, a fence otherwise, on a path a
-program takes only with more than a thousand reader threads). Applied; `MUT_OVERFLOW_NO_FENCE` is
-the line as it was.
+like F3, the hole is the standard's; unlike F3 the fix is free: `announce_fence()` after the increment,
+as on the slot path (a `seq_cst` fence with optimistic reads; without them, a compiler barrier under
+`membarrier()`, a fence otherwise), on a path a program takes only with more than a thousand
+reader threads. Applied; `MUT_OVERFLOW_NO_FENCE` is the line as it was.
 
 ### 8.6 F5: a motif reader could add another state's slot to its motif (fixed before release)
 
@@ -619,8 +636,8 @@ Cost: one grace period per in-region pass that compresses at least one chunk to 
   readers and 3 reads each for handshake 3; 3 readers, or 2 readers of 2 reads, and one
   materialisation then one compression for handshake 4, or two cycles with `TWO_PASSES`), one
   chunk, one pass, one write each (5 writers with materialisation: 9,637 executions, 7 s). Apart
-  from handshake 4's `TWO_PASSES`, a bug that needs two passes or a chunk recycled twice is out of
-  scope.
+  from the `TWO_PASSES` cases of handshake 4 and of the queue hand-back (section 8.7), a bug that needs
+  two passes or a chunk recycled twice is out of scope.
 - **`membarrier()`.** No language memory model has it. The checker verifies the symmetric shape;
   the asymmetric one rests on section 4.2 and on `membarrier(2)`'s contract. GenMC also treats
   `atomic_signal_fence()` as a thread fence, so the compiler barrier of the asymmetric shape is
@@ -637,7 +654,7 @@ Cost: one grace period per in-region pass that compresses at least one chunk to 
 
 ## 10. Next steps
 
-- Dartagnan on the same three files, under the official AArch64 model: the last limit above
+- Dartagnan on the models of the handshakes, under the official AArch64 model: the last limit above
   falls for the machine the library targets.
 - A reader in `formal/switch_mt.c` (`values_load()`, then the second-value slot): it would calibrate
   P1 and P2 and say whether the release store and the order of the three writes of

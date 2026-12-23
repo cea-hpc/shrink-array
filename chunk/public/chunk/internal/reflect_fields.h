@@ -21,7 +21,7 @@
  * @brief The fields of a report struct, by C++26 static reflection: sum two
  *        of them field by field, count them, write them as one JSON object.
  *
- * @details A struct of counters (ChunkStatsThr: 35 of them) is summed, tested
+ * @details A struct of counters (ChunkCounters: 40 of them) is summed, tested
  *          and printed by code that names every field -- a counter added to
  *          the struct and forgotten in one of those lists is silently 0
  *          there. Here the lists come from the struct itself:
@@ -47,10 +47,17 @@ namespace shrink_array
 
 namespace reflect_fields_detail
 {
-/// The non-static data members of @p type, declaration order.
+/// The non-static data members of @p type, those of its bases first, declaration order.
 consteval std::vector<std::meta::info> fields_of(std::meta::info type)
 {
-    return std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked());
+    constexpr auto               all = std::meta::access_context::unchecked();
+    std::vector<std::meta::info> fields;
+    for (const std::meta::info base : std::meta::bases_of(type, all))
+    {
+        fields.append_range(fields_of(std::meta::type_of(base)));
+    }
+    fields.append_range(std::meta::nonstatic_data_members_of(type, all));
+    return fields;
 }
 } // namespace reflect_fields_detail
 

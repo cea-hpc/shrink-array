@@ -36,7 +36,8 @@ namespace shrink_array
 namespace internal
 {
 /// @brief The body of Runtime::shutdown() (chunk/runtime.h), which is what a program calls: when fast allocation is
-///        enabled, TypeStateRegistry::destroy_block_chunk() on the singleton; otherwise nothing. Nothing either while
+///        enabled, TypeStateRegistry::destroy_block_chunk() on the singleton, which acts in serial builds only
+///        (TypeState::destroy_block_chunk()); otherwise nothing. Nothing either while
 ///        an array is alive (see release_chunk_pools()).
 extern void shutdown_runtime();
 } // namespace internal
@@ -44,7 +45,7 @@ extern void shutdown_runtime();
 /**
  * @brief Let go of the chunk reuse pools, whichever thread model this build is.
  *
- * @details OpenMP releases the per-rank lists (clear_all_reuse_lists()
+ * @details A threaded build releases the per-rank lists (clear_all_reuse_lists()
  *          then delete_list_block_chunk_free_itself()); a serial build deletes
  *          its single allocator (delete_chunk_allocator()).
  * @note Pair it with Runtime::shutdown(). Both are optional: the process can

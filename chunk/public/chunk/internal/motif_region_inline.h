@@ -35,7 +35,7 @@ namespace shrink_array
 {
 
 // ---------------------------------------------------------------------------
-// shrink_array::MotifRegion<T>
+// shrink_array::pattern::MotifRegion<T>
 // ---------------------------------------------------------------------------
 
 template <typename T>

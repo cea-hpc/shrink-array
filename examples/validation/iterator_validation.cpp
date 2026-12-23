@@ -42,6 +42,9 @@
 //             on the reverse range; then the same searches from every thread at
 //             once inside a parallel region.
 //   reverse   rbegin()/rend() read back the reversed content, rbegin()[k].
+//   bulk      for_each_value, for_each_span and read_range over the whole array,
+//             over sub-ranges around the boundaries, and by slices from every
+//             thread at once.
 //   sort      the recipe for the sort the iterator cannot do: a copy into a
 //             std::vector, std::sort, assign() back.
 //
@@ -150,11 +153,10 @@ double sorted_at(long index, long chunk_sz)
 
 /// @brief Write @p value(i) at every i in [0, @p count) from a parallel region, then
 ///        the between-region pass.
-/// @details A serial zero_any has no between-region pass (there is no region):
-///          its candidates wait for make_block_compression(), which a writer
-///          runs once its list is long enough -- a few dozen chunks never get
-///          there, and compress() only audits. The harness runs that pass
-///          itself there, as mark_path_validation does.
+/// @details Without OpenMP, a zero_any array also runs make_block_compression(): in
+///          aggressive mode finalize_parallel_phase() leaves the candidates queued, and a
+///          writer runs a pass only once its list is long enough, which a few dozen chunks
+///          never reach.
 template <typename Fn>
 void fill(Arr& arr, long count, Fn&& value)
 {

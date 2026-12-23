@@ -73,6 +73,12 @@ template <typename I>
 
 inline void DynamicChunkSize::set_size(unsigned int size) noexcept
 {
+    set_own_size(size);
+    g_active_chunk_size.store(size, std::memory_order_relaxed); // keep the allocator-facing runtime size in sync
+}
+
+inline void DynamicChunkSize::set_own_size(unsigned int size) noexcept
+{
     // Last net: rechunk_to() and set_chunk_size() refuse such a size
     // before reaching here (is_valid_chunk_size).
     if constexpr (build_config::any_check)
@@ -88,7 +94,6 @@ inline void DynamicChunkSize::set_size(unsigned int size) noexcept
     shift_  = static_cast<unsigned int>(log2int(static_cast<std::size_t>(size)));
     modulo_ = size - 1u;
     set_divider(size);
-    g_active_chunk_size = size; // keep the allocator-facing runtime size in sync
 }
 
 inline void DynamicChunkSize::set_divider(unsigned int size) noexcept

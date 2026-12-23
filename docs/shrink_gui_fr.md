@@ -25,11 +25,13 @@ Un **run** est un dossier sur le calculateur, `<dossier des runs>/<id>/` :
 | `run.sh` | ce qui tourne sur le nœud de calcul : dépôt, `site_env.sh`, commande |
 | `job.sh` | le script batch donné à `ccc_msub` (directives `#MSUB`) |
 | `launch.sh` | mode détaché : `ccc_mprun <options> bash run.sh` |
+| `node.sh` | un job de N nœuds : ce que `run.sh` lance sur chaque nœud, dans son dossier `n<K>/` (§3) |
 | `out.log` | tout ce que le job a écrit |
 | `jobid` | (`ccc_msub`) l'identifiant batch, pour `squeue` et `ccc_mdel` |
 | `submit.log` | (`ccc_msub`) la commande de soumission (`$ ccc_msub job.sh`) et la réponse du système batch |
 | `start_time` | l'heure de démarrage sur le nœud (secondes depuis l'époque), pour la colonne Durée |
 | `exit_code` | écrit quand la commande se termine |
+| `stopped` | écrit quand le run est arrêté (« Arrêter », ou le SIGTERM du système batch) |
 | `events.jsonl` | (`bench_and_test.py`) l'avancement structuré : phases, k/N |
 
 ## 2. Prérequis et lancement
@@ -71,7 +73,7 @@ connexion, la vérification complète est refaite d'elle-même.
 | Soumission | `ccc_msub` (batch, le défaut) ou `ccc_mprun` détaché depuis le nœud de login |
 | Durée max (-T) | accepte `2 j`, `1 h 30`, `90 min`, `1-00:00:00` |
 | QoS (-Q) | « auto » choisit la QoS d'après la durée, selon les limites lues par `ccc_mqinfo` |
-| Nœuds | les programmes qui partagent leur travail, en batch : le nombre de nœuds qui se le partagent, en un job de N nœuds ou N jobs d'un nœud (ci-dessous) |
+| Nœuds | en batch : le nombre de nœuds qui se partagent le travail, en un job de N nœuds ou N jobs d'un nœud (ci-dessous) |
 | Démarrage | après un run `compile_all.sh` pas encore fini (dépendance Slurm `afterok`/`afterany`), et/ou pas avant une heure donnée |
 | Builds à jour | avant la commande, `ninja -n` sur les builds utilisés : refuser (code 96), avertir, ou ne pas vérifier. « Nettoyer les builds… » à côté : §5 |
 | Directives, Lanceur (job) | les lignes `#MSUB` et le lanceur sur le nœud ; propres à la partition et mémorisés |
@@ -129,9 +131,8 @@ réclamé finit aussitôt, avec le code 0. Chaque log se termine par
 « Démarrage : après » propose ensuite la soumission en une seule entrée, « après `<id>`
 (N nœuds) » : le job attend les N (`--dependency=afterok:j1:…:jN`). « Reprendre ses options »
 crée un nouveau pool : les valeurs du formulaire ne contiennent jamais le `--pool` ajouté par la
-fenêtre. Le champ est masqué en mode détaché et pour les programmes qui ne savent pas partager
-leur travail. `--pool` peut aussi se donner à la main, à un `compile_all.sh` lancé depuis un
-shell (`--help`).
+fenêtre. Le champ est masqué en mode détaché. `--pool` peut aussi se donner à la main, à
+un `compile_all.sh` lancé depuis un shell (`--help`).
 
 **Un job de N nœuds.** Le choix par défaut à côté de « Nœuds » est « un job de N nœuds » : une
 seule soumission dont les directives demandent N nœuds et N tâches (`-N N -n N`, `-c` gardé : les
@@ -177,6 +178,14 @@ plusieurs nœuds en une seule entrée, et jamais la soumission elle-même. Le sp
 exécutable est mesuré sur un seul nœud : les N nœuds doivent être de même type (une
 partition). `--pool` peut aussi se donner à la main (`--help`).
 
+**Les deux autres programmes sur plusieurs nœuds.** « Nœuds » N > 1 marche aussi pour eux. Les
+jobs de `multi_launch_stress.py` se partagent les `--runs` : chacun réclame le prochain indice de
+run libre, et le premier échec les arrête tous. Ceux de `bench_and_test.py` se partagent, dans
+chaque phase, les configurations : chacune est faite par le premier job qui la réclame, et son
+oracle n'est généré qu'une fois, les autres jobs l'attendant. Chaque job écrit dans un dossier à
+lui (`bench_results/<arch>/pool_<id>/n<K>` pour `bench_and_test.py`, `oracle/` restant partagé). Le
+Résumé, le Graphique et les Erreurs de n'importe lequel des N jobs les réunissent tous.
+
 **Une image des N nœuds.** Le `speedup.png` de chaque job ne montre que les exécutables qu'il a
 mesurés. Le bouton « Enregistrer l'image… » du Graphique (sur chacune de ses pages, actif dès
 qu'un graphique est tracé) écrit le graphique tel qu'il est affiché -- les courbes des N jobs
@@ -204,6 +213,10 @@ donne), erreurs (en direct pour `bench_and_test.py`, runs en échec pour
 run tourne, puis la durée totale une fois fini ; l'infobulle donne le début, la fin et la
 durée max demandée), dernière ligne du log. Une notification signale un run qui se
 termine, et la première erreur d'un run en cours.
+
+Sous le tableau, deux barres montrent l'avancement du run sélectionné : le run entier et, pour
+`thread_speedup.py`, l'itération du banc de l'exécutable en cours de mesure. Elles sont masquées
+quand le run ne donne pas d'avancement.
 
 Plusieurs runs se sélectionnent d'un coup : Ctrl / Maj + clic, Ctrl+A, ou le bouton
 « Sélection » (tout, les runs finis, les runs en échec, aucun). « Arrêter » arrête alors tous
@@ -281,8 +294,9 @@ Les lignes de commande équivalentes, sans interface, sont dans
 
 ## 5. Mettre à jour le dépôt du calculateur
 
-La ligne « Git (inti) » est remplie à chaque vérification de la connexion. Son avance et son
-retard datent du dernier `fetch` ; un `git pull` les remet à jour.
+La ligne « Git (inti) » est remplie à chaque vérification de la connexion, puis toutes les deux
+minutes, après un `git fetch` sur le calculateur : un `git pull` fait ailleurs (dans un terminal)
+y apparaît donc aussi. « Relire les branches » le fait tout de suite.
 
 - `git pull` et `git pull --rebase` tournent sans invite (pas de mot de passe demandé, qui
   bloquerait l'appel ssh), avec une limite de 5 minutes.
@@ -390,10 +404,12 @@ Ils sont sautés si PySide6 n'est pas installé.
 - C'est un prototype, écrit pour les machines du TGCC ; un autre site écrit son fichier de
   site (§6). L'ordonnanceur doit être Slurm en dessous (`squeue`, `--dependency`, `--begin`).
 - Une seule connexion à la fois. L'interface n'ouvre pas la connexion maître elle-même.
-- Plusieurs nœuds (§3) : le dossier des builds `$CHUNK_BUILD_ROOT` (`compile_all.sh`) et
+- Plusieurs nœuds (§3) : le dossier des builds `$CHUNK_BUILD_ROOT` (`compile_all.sh`,
+  `multi_launch_stress.py`), le dossier de sortie de `bench_and_test.py` et
   `$CCCWORKDIR/thread_speedup/` (`thread_speedup.py`) doivent être sur un système de fichiers
   partagé par tous les nœuds (les réservations y sont des dossiers). Chaque job
-  demande la même durée (-T) qu'un job seul. Un job qui échoue laisse les autres continuer ;
+  demande la même durée (-T) qu'un job seul. Un job qui échoue laisse les autres continuer,
+  sauf avec `multi_launch_stress.py` (§3) ;
   ses configurations (ses exécutables) ne sont pas reprises par eux.
 - « Cette machine » depuis Windows (`wsl.exe`) n'est pas couverte par les tests (ils tournent
   sous Linux). WSL peut arrêter une distribution quand plus aucune de ses fenêtres n'est

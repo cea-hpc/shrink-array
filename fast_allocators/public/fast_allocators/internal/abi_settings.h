@@ -49,7 +49,7 @@ inline constexpr bool std_alloc = false;
     #if __has_feature(address_sanitizer)
         #define FAST_ALLOC_SLAB_META_GLOBAL 1
     #endif
-#elif defined(__SANITIZE_ADDRESS__)
+#elifdef __SANITIZE_ADDRESS__
     #define FAST_ALLOC_SLAB_META_GLOBAL 1
 #endif
 #ifndef FAST_ALLOC_SLAB_META_GLOBAL

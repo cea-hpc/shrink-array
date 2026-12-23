@@ -42,7 +42,8 @@ Avec Spack, la recette est dans le dépôt : voir [le README](../README_fr.md#in
 (`spack install shrink-array`). Depuis les sources, avec un compilateur C++26 (cette branche
 `cpp26` : **GCC 16 seulement** : aucun autre compilateur n'a encore la réflexion statique et
 les contrats du C++26. `develop` reste en C++20, dès GCC 13 ; la branche `cpp23` demande GCC 14
-ou Clang 18) et CMake ≥ 3.20 :
+ou Clang 18) et CMake ≥ 3.20 (et les en-têtes de
+bzip2, `libbz2-dev` ou `bzip2-devel`, pour le banc, sauf avec `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`) :
 
 ```sh
 cmake -S shrink-array -B build -G Ninja \
@@ -61,6 +62,8 @@ Les options utiles à l'utilisateur :
 | `CHUNK_THREADS` | vide | backend de threads de la bibliothèque : `openmp`, `std` (des workers `std::jthread` à elle, sans OpenMP) ou `serial` ; vide : `openmp` avec `CHUNK_OPENMP=ON`, `serial` sinon. Renseigné, il fixe `CHUNK_OPENMP` en conséquence |
 | `CHUNK_STATIC_SIZES` | `auto` | les tailles de chunk fixées à la compilation, une bibliothèque par taille et par variante ; `auto` : `256;1024`, mais `256` seule dans un build Debug ou sanitizer de ce projet (pas d'un projet qui l'inclut) |
 | `CHUNK_BUILD_DYN` | `ON` | construire aussi les bibliothèques dont la taille de chunk est choisie à l'exécution, et peut changer (`_dyn`) |
+| `CHUNK_VARIANTS` | `zero;zero_or_value;zero_any` | les variantes construites |
+| `CHUNK_PHASES` | `manual` | qui marque les phases des régions OpenMP, et quand la bibliothèque compresse : `manual`, `auto` ou `between` (§5) |
 | `CHUNK_NATIVE_TUNING` | `ON` | optimiser pour la machine qui compile (`-march=native`). `OFF` pour installer à destination d'autres processeurs : vos propres options s'appliquent. `OFF` par défaut dans un projet qui inclut celui-ci |
 | `CHUNK_STD_ALLOC` | `OFF` | allouer les tampons des chunks avec l'allocateur standard plutôt qu'avec `fast_allocators`, fourni avec la bibliothèque (utile sous AddressSanitizer) |
 
@@ -152,8 +155,9 @@ Avec lui, `shrink_array::vector` construit le même programme sur de simples `st
 qui est la façon la plus simple de comparer mémoire et temps.
 
 `find_package(shrink_array)` définit aussi `shrink_array_STATIC_SIZES`, `shrink_array_DEFAULT_SIZE`,
-`shrink_array_HAS_DYN`, `shrink_array_OPENMP`, `shrink_array_OMPT` et `shrink_array_STD_ALLOC`, pour un projet qui veut
-vérifier ce que contient l'installation.
+`shrink_array_HAS_DYN`, `shrink_array_OPENMP`, `shrink_array_THREADS`, `shrink_array_OMPT`,
+`shrink_array_AUTOMATIC_PHASES` et `shrink_array_STD_ALLOC`, pour un projet qui veut vérifier ce
+que contient l'installation.
 
 ## 4. Un premier programme, parallèle et multi-thread
 
@@ -361,11 +365,11 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
 - La passe a lieu après une région de premier niveau ouverte par le thread principal du programme,
   dès qu'assez de chunks l'attendent. `CHUNK_COMPRESS_AT_REGION_END=0` dans l'environnement la
   coupe pour un lancement.
-- Là où la bibliothèque ne voit pas la fin des régions -- libgomp liée statiquement, régions
-  ouvertes par un autre thread -- le programme compresse lui-même, hors de toute région, par
-  exemple une fois par pas de temps : `shrink_array::compress_all();` (`chunk/phases.h`, tous les
-  tableaux). Un avertissement s'affiche au premier tableau si le `GOMP_parallel` d'une autre
-  bibliothèque passe devant.
+- Là où la bibliothèque ne voit pas la fin des régions -- régions ouvertes par un autre thread,
+  `GOMP_parallel` d'une autre bibliothèque trouvé en premier (un avertissement au premier tableau)
+  -- le programme compresse lui-même, hors de toute région, par exemple une fois par pas de temps :
+  `shrink_array::compress_all();` (`chunk/phases.h`, tous les tableaux). Une libgomp liée
+  statiquement est refusée : le programme s'arrête, avec un message.
 - Pendant une région, la mémoire ne fait qu'augmenter : un chunk devenu uniforme garde son tampon
   jusqu'à la passe suivante.
 - Hors région, `a.compress()` compresse aussi les chunks en attente de tous les tableaux. Dans une
@@ -377,6 +381,7 @@ bibliothèque compresse d'elle-même à la fin des régions : GCC traduit chaque
 - Les autres règles restent : une seule équipe de premier niveau à la fois, et les points
   séquentiels ci-dessous.
 
+<a id="gcc-comme-avec-ompt"></a>
 **Sans OMPT, avec la compression dans les régions : GCC comme avec OMPT.**
 `-DCHUNK_PHASES=auto`, en gardant la compression en vol, fait avec la libgomp de GCC ce que
 fait OMPT avec Clang : les régions restent telles quelles, et la mémoire est rendue pendant qu'elles
@@ -414,10 +419,11 @@ dans une région depuis un seul thread pendant que le reste de l'équipe laisse 
 paix : sous `omp single` ou `omp masked`, ou derrière un verrou du programme que chaque autre
 thread attend. Deux threads d'une région n'exécutent jamais de points séquentiels en même temps,
 et aucun thread n'écrit ni ne lit un tableau pendant ce temps. Un appel explicite à
-`make_block_compression()` et `shrink_to_fit()` font exception : dans une région, ils sont
-refusés, sous `omp single` aussi (arrêt dans un build de contrôle, message d'erreur et pas de
-passe ailleurs) -- les passes des écrivains y compressent, et `shrink_to_fit()` vient après la
-région.
+`make_block_compression()`, `shrink_to_fit()` et `rechunk_to()` font exception : dans une région,
+ils sont refusés, sous `omp single` aussi. Pour les deux premiers, arrêt dans un build de contrôle,
+message d'erreur et pas de passe ailleurs -- les passes des écrivains y compressent, et
+`shrink_to_fit()` vient après la région. `rechunk_to()`, et le décideur adaptatif qui l'appelle,
+laissent le tableau tel quel, avec un avertissement.
 
 **Les tableaux de travail dans une région.** Un thread d'une région peut construire ses propres
 tableaux (`zero_any::Array<double> work(n);`), les écrire, les lire et les laisser détruire,
@@ -460,10 +466,11 @@ shrink-array, par exemple -- partagent tout cela, ce qui impose quelques règles
   `CHUNK_THREAD_CAPACITY` fixé avant le premier tableau.
 - **Des appels à l'échelle du processus.** `Runtime::init()` fixe la taille des blocs
   d'allocation de tout le processus : un appel, au début, par le programme (un appel ultérieur
-  laisse intacts les tableaux déjà construits). `release_chunk_pools()` et `Runtime::shutdown()`
-  vident les listes libres de tout le monde (un tableau encore vivant garde ce qu'il lui faut) :
-  une fois, à la fin du programme, ou pas du tout. `reclaim_second_values()` couvre tous les
-  tableaux d'un type ; `CHUNK_LOG` et `logging::set_sink()` sont des réglages communs à tous.
+  qui demande une autre taille est ignoré, avec un avertissement). `release_chunk_pools()` et
+  `Runtime::shutdown()` vident les listes libres de tout le monde (un tableau encore vivant garde
+  ce qu'il lui faut) : une fois, à la fin du programme, ou pas du tout. `reclaim_second_values()`
+  couvre tous les tableaux d'un type ; `CHUNK_LOG` et `logging::set_sink()` sont des réglages
+  communs à tous.
 
 **Sans OpenMP : vos propres threads, TBB.** Une bibliothèque construite avec
 `CHUNK_THREADS=std` exécute son travail interne sur un pool de `std::jthread` et accepte les
@@ -527,13 +534,15 @@ les threads d'OpenMP : pour les autres, utilisez le backend std.
   constructible par défaut (types arithmétiques, `bool`, `std::complex`, énumérations,
   `std::array` et agrégats de ceux-ci). Un type qui possède une ressource (`std::string`) est
   refusé à la compilation. `zero_or_value` demande en plus un ordre sur la seconde valeur : une
-  structure de doubles déclare `auto operator<=>(const T&) const = default;`. Un élément se
+  structure de doubles déclare `auto operator<=>(const T&) const = default;`, ou utilise
+  `CHUNK_VALUE_IDENTITY` (ci-dessous). Un élément se
   relit avec les bits écrits : la bibliothèque distingue `-0.0` de `+0.0` (comparaison des
   bits pour `float`, `double`, `std::complex`, `std::array`), y compris dans les membres d'un
   agrégat dont le `==` est celui par défaut. Un type au `==` écrit à la main est comparé avec
   lui : si ce `==` confond les deux zéros, spécialiser `shrink_array::ValueIdentity<T>`
   (`chunk/value_identity.h`), ou écrire `CHUNK_VALUE_IDENTITY(Point3, x, y, z);` après le
-  type, avec tous les membres dans l'ordre. Sur un élément
+  type, avec tous les membres dans l'ordre. Avec `zero_or_value`, une spécialisation écrite à
+  la main doit aussi définir `less()`, sinon le tableau ne compile pas ; la macro l'écrit. Sur un élément
   `bool`, `a[i] += 1` et les autres affectations arithmétiques (`-= *= /= %= <<= >>=`) ne
   compilent pas : écrire `=`, `&=`, `|=` ou `^=`.
 - **`zero_or_value` ne compresse qu'à sa seconde valeur déclarée.** Sans `set_second_value()`, un

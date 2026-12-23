@@ -42,9 +42,9 @@ struct CompressionManager;
 template <template <typename> class ChunkT, typename T>
 class TypeState;
 
-/// @brief The per-type facade these verbs drive. Forward-declared, not included:
-///        zero_chunk.h sits inside an include cycle (chunk_func.h -> zero_chunk.h ->
-///        zero_proxy.h -> type_state.h). Only chunk_std.cpp needs the full type.
+/// @brief The per-type facade these verbs drive. Forward-declared: zero_chunk.h sits
+///        in an include cycle (chunk_func.h -> zero_chunk.h -> zero_proxy.h ->
+///        type_state.h). Only chunk_std.cpp needs the full type.
 class TypeStateRegistry;
 
 /**
@@ -53,12 +53,10 @@ class TypeStateRegistry;
  *
  * @tparam Enabled build_config::threaded.
  * @tparam Registry    The TypeStateRegistry facade. LOAD-BEARING (as on
- *                 RuntimeParallelInterface, runtime.h): it keeps the
- *                 bodies TEMPLATES, so a build instantiates only its own, and
- *                 the calls DEPENDENT, so phase-1 lookup does not resolve them
- *                 against the concrete facade. The two teardown halves are verbs
- *                 of DIFFERENT policies (TypeStateRegistryParallelInterface<Derived,
- *                 true> vs <Derived, false>), neither declaring the other's.
+ *                 RuntimeParallelInterface, runtime.h): it keeps the bodies
+ *                 TEMPLATES, so a build instantiates only its own, and the calls
+ *                 DEPENDENT, so phase-1 lookup does not resolve them against the
+ *                 concrete facade, where each build declares only its own verbs.
  *
  * @note EVERY verb exists in BOTH specialisations, so callers need no build
  *       guard; those with nothing to do in a model are no-ops.
@@ -78,11 +76,9 @@ struct ChunkPoolParallelInterface<true, Registry>
     static void load_balance_reuse_list();
     /// @brief Empty every type's per-rank free-block lists.
     static void clear_all_reuse_lists();
-    /// @brief Release the per-rank list containers themselves.
+    /// @brief Give back the storage of the per-rank lists; they stay usable.
     static void delete_list_block_chunk_free_itself();
-    /// @brief No-op here: a threaded build has no single allocator to delete, it
-    ///        releases through the per-rank pair above. Present so callers need
-    ///        no build test.
+    /// @brief No-op: a threaded build releases through the per-rank pair above.
     static void delete_chunk_allocator() {}
     /// @copydoc shrink_array::release_chunk_pools
     static void release_chunk_pools();
@@ -109,11 +105,9 @@ struct ChunkPoolParallelInterface<false, Registry>
     static void release_chunk_pools();
 };
 
-// Build-agnostic free functions over the policy above, declared and defined
-// (chunk_std.cpp) in EVERY build, so calling any of them links in both models.
-// The teardown ones (delete_chunk_allocator, clear_all_reuse_lists,
-// delete_list_block_chunk_free_itself) are sequential points, as
-// release_chunk_pools() says.
+// Free functions over the policy above, defined (chunk_std.cpp) in EVERY build.
+// delete_chunk_allocator, clear_all_reuse_lists and
+// delete_list_block_chunk_free_itself are sequential points.
 /// @brief ChunkPoolParallelInterface<>::delete_chunk_allocator() of this build.
 extern void delete_chunk_allocator();
 /// @brief ChunkPoolParallelInterface<>::clear_all_reuse_lists() of this build.
@@ -132,14 +126,12 @@ namespace zero
 /**
  * @brief Per-chunk zero-counter, the serial path's compression trigger.
  *
- * @details zero compresses a chunk once ALL its elements are zero. The
- *          serial build keeps a running count of zero elements instead of
- *          rescanning; the threaded build queues candidates and scans them in
- *          batches instead (see ChunkFastCompPolicy).
+ * @details zero compresses a chunk once ALL its elements are zero. The serial
+ *          build keeps a running count of zero elements; the threaded build
+ *          queues candidates and scans them in batches (ChunkFastCompPolicy).
  *
  * @tparam EnableCounter chunk_config::use_compression_with_counter; false makes
- *                       ConditionalCounter an empty type, so the counter costs
- *                       nothing in the modes that do not consult it
+ *                       ConditionalCounter an empty type
  * @warning The count must track the buffer exactly (hence Chunk's copy
  *          constructor and assignment forward to this base explicitly): a
  *          desynchronised counter compresses a chunk that is not all-zero.
@@ -176,23 +168,19 @@ class ChunkCounterPolicy
     }
 
   private:
-    // [[no_unique_address]]: a DISABLED counter is an empty type, but an empty
-    // MEMBER still takes a byte, which grows the chunk header from 16 to 24
-    // bytes in threaded builds (counter off).
+    // [[no_unique_address]]: an empty MEMBER still takes a byte, which grows the
+    // chunk header from 16 to 24 bytes in threaded builds (counter off).
     [[no_unique_address]] ConditionalCounter<EnableCounter> n_val_eq_zero_;
 };
 
 /**
  * @brief Chunk's threaded-only surface: per-thread allocation, CAS and clearing.
  *
- * @details A serial build has no thread ranks, CAS-stealing window or
- *          per-thread free-lists. Split on build_config::threaded (as
- *          ChunkDeferredOpsPolicy, CompressionManagerThreadPolicy): each mode
- *          declares the clearing verb it has: compress_and_release(thr, n) here, compress_and_release()
- *          serially.
+ * @details Serial builds have no thread ranks, CAS-stealing window or per-thread
+ *          free-lists. Each mode declares its own clearing verb:
+ *          compress_and_release(thr, n) here, compress_and_release() serially.
  *
- *          Sits between ChunkFastCompPolicy and ChunkBase in the inheritance
- *          chain, so Chunk inherits both policies through one path.
+ *          Sits between ChunkFastCompPolicy and ChunkBase in the inheritance chain.
  *
  * @tparam T       stored element type
  * @tparam Derived CRTP derived chunk type (Chunk<T>)
@@ -227,24 +215,21 @@ class ChunkThreadPolicy : public ChunkBase<T, Derived>
     ///        list and count it as a compression (CHUNK_STATS).
     void compress_and_release(this Derived& self, int thr_rank, unsigned int n_elems);
     /// @brief Release this chunk's buffer to @p thr_rank's reuse list WITHOUT
-    ///        counting a compression -- the re-chunk rebuild releasing an old
-    ///        chunk once copied (compress_and_release = count + release_buffer).
+    ///        counting a compression (re-chunk rebuild).
     /// @param thr_rank      rank whose reuse list receives the buffer
     /// @param n_elems       element count of this chunk (its array's geometry)
-    /// @param count_release count it as a release (CHUNK_STATS `released`);
-    ///        compress_and_release passes false, having counted a compression instead
+    /// @param count_release count it as a release (CHUNK_STATS `released`)
     void release_buffer(this Derived& self, int thr_rank, unsigned int n_elems, bool count_release = true);
-    /// @brief CAS this chunk to first_value and hand its old buffer to free_block_to_pool():
-    ///        parked for reuse within the rank's budget, freed beyond it. Counts a
-    ///        compression (CHUNK_STATS).
+    /// @brief CAS this chunk to first_value and hand its old buffer to
+    ///        free_block_to_pool() (parked within the rank's budget, freed beyond).
+    ///        Counts a compression (CHUNK_STATS).
     void compress_to_constant(this Derived& self, int thr_rank);
 
     /**
      * @brief Compress this chunk if all @p n_elems elements are zero.
      * @param thr_rank calling thread's rank
-     * @param n_elems  THIS chunk's element count, carried by the candidate
-     *                 tuple; using the ambient size instead overflows a buffer
-     *                 allocated at another geometry
+     * @param n_elems  THIS chunk's element count, from the candidate tuple: the
+     *                 ambient size overflows a buffer of another geometry
      * @note The queue consumer's per-chunk step (Chunk::compress_queued).
      */
     void compress(this Derived& self, int thr_rank, unsigned int n_elems);
@@ -294,9 +279,8 @@ class ChunkThreadPolicy<T, Derived, false> : public ChunkBase<T, Derived>
     /// @brief Compress: release this chunk's buffer and count it as a
     ///        compression (CHUNK_STATS).
     void compress_and_release(this Derived& self);
-    /// @brief Release this chunk's buffer WITHOUT counting a compression --
-    ///        the teardown, counted as teardown_clear (compress_and_release = count +
-    ///        release_buffer).
+    /// @brief Release this chunk's buffer WITHOUT counting a compression
+    ///        (teardown, counted as teardown_clear).
     /// @param count_release as in the threaded policy's release_buffer
     /// @pre The chunk is materialised: releasing an unwritten one would free the
     ///      shared zero sentinel as a buffer.
@@ -306,25 +290,21 @@ class ChunkThreadPolicy<T, Derived, false> : public ChunkBase<T, Derived>
 /**
  * @brief Batched, queue-driven compression -- the threaded path's trigger.
  *
- * @details Where the serial build compresses eagerly on a zero-counter (see
- *          ChunkCounterPolicy), this one defers: a write that leaves a chunk
- *          eligible queues it on the writer's per-thread candidate list, and a
- *          later pass scans and compresses the batch, keeping full buffer
- *          scans off the write path.
+ * @details A write that leaves a chunk eligible queues it on the writer's
+ *          per-thread candidate list; a later pass scans and compresses the
+ *          batch, keeping full buffer scans off the write path.
  *
  * @tparam T       stored element type
  * @tparam Derived CRTP derived chunk type (Chunk<T>)
- * @tparam Enabled chunk_config::use_fast_block_compression, i.e. embedded
- *                 compression in a threaded build; the false specialisation below is all
- *                 no-ops
+ * @tparam Enabled chunk_config::use_fast_block_compression; the false
+ *                 specialisation below is all no-ops
  */
 template <typename T, typename Derived, bool Enabled>
 class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
 {
   public:
-    // 4th element: the chunk's OWN geometry, captured at enqueue by
-    // push_candidate. compress() must scan exactly that many elements,
-    // NOT alloc_chunk_count() (the CONSUMING thread's ambient size, may differ).
+    // 4th element: the chunk's OWN geometry, captured by push_candidate. compress()
+    // must scan that many elements, NOT alloc_chunk_count() (the consumer's size).
     using CandidateTuples = std::vector<std::tuple<Chunk<T>*, int, int, ChunkElems>>;
 
     using Manager = TypeState<Chunk, T>;
@@ -352,8 +332,7 @@ class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
      * @param compressible_chunks  out: list of compressible chunks
      * @param chunk_index this chunk's index in its array
      * @param array_id   its array's array index
-     * @param n_elems   THIS chunk's element count -- never the ambient size, see
-     *                  chunk_tuples.h's note on the field it is carried in
+     * @param n_elems   THIS chunk's element count, never the ambient size (chunk_tuples.h)
      */
     void classify_candidate(this Derived&    self,
                             CandidateTuples& compressible_chunks,
@@ -371,8 +350,7 @@ class ChunkFastCompPolicy : public ChunkThreadPolicy<T, Derived>
 
 /**
  * @brief No-op specialisation: no candidate queue outside fast block compression.
- * @details Every member is a stub, because the call sites are shared with the
- *          enabled path and guarded only by `if constexpr`.
+ * @details Stubs, the call sites being shared with the enabled path.
  * @tparam T       stored element type
  * @tparam Derived CRTP derived chunk type (Chunk<T>)
  */
@@ -406,23 +384,17 @@ class ChunkFastCompPolicy<T, Derived, false> : public ChunkThreadPolicy<T, Deriv
 /**
  * @brief One chunk of a zero::Array: a block of chunk-size elements that collapses to zero.
  *
- * @details The simplest of the three variants. A chunk holds either a real
- *          buffer or, once every element is zero, the shared first_value constant
- *          -- so `values` doubles as the state flag: written() is just
- *          "values != first_value". zero_or_value and zero_any extend this with a second
- *          constant, shared or per-chunk respectively.
+ * @details A chunk holds either a real buffer or, once every element is zero, the
+ *          shared first_value constant: `values` doubles as the state flag.
  *
- *          Three policies supply what depends on the build, so this class holds
- *          only what every mode needs:
- *          - ChunkCounterPolicy -- the eager zero-counter trigger (serial)
- *          - ChunkFastCompPolicy -- the batched candidate queue (threaded)
- *          - ChunkThreadPolicy -- per-thread allocation, CAS and clearing
+ *          Build-dependent parts are policies: ChunkCounterPolicy (eager
+ *          zero-counter, serial), ChunkFastCompPolicy (candidate queue,
+ *          threaded), ChunkThreadPolicy (allocation, CAS, clearing).
  *
  * @tparam T stored element type
- * @note The chunk does NOT know its own element count: the geometry lives in
- *       the owning array's size_policy_, and is passed in by callers. Reading a
- *       buffer with the wrong count is the failure mode the candidate lists
- *       guard against by carrying it -- see chunk_tuples.h.
+ * @note The chunk does NOT know its element count: the geometry is in the owning
+ *       array's size_policy_ and passed in by callers. The candidate lists carry
+ *       it (chunk_tuples.h).
  */
 template <typename T>
 // no move operations on purpose -- a move falls back to
@@ -463,11 +435,9 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
 
     /// @brief Copy the zero-counter base and the `values` pointer of @p other.
     ///
-    /// The ChunkCounterPolicy base must be copied explicitly: a user-defined
-    /// copy ctor otherwise DEFAULT-constructs it, resetting n_val_eq_zero_, and
-    /// manage_full_zero() later re-compresses a chunk that is not all-zero.
-    /// ChunkFastCompPolicy holds the atomic `values` (non-copyable), copied by
-    /// hand below.
+    /// The ChunkCounterPolicy base must be copied explicitly: otherwise it is
+    /// DEFAULT-constructed, and manage_full_zero() later re-compresses a chunk that
+    /// is not all-zero. ChunkBase's `values` pointer is copied by hand.
     Chunk(const Chunk& other);
 
     /// @brief Copy the zero-counter base and the `values` pointer of @p other unless it is this chunk.
@@ -510,9 +480,8 @@ class Chunk : private ChunkCounterPolicy<chunk_config::use_compression_with_coun
      */
     static void compress_queued(bool apply);
 
-    /// @brief One rank's share of compress_queued(): the body its
-    ///        region runs on each thread. Public for TypeStateRegistry's single
-    ///        sweep region (TypeState::sweep_rank).
+    /// @brief One rank's share of compress_queued(). Public for
+    ///        TypeStateRegistry's single sweep region (TypeState::sweep_rank).
     /// @param thr rank whose candidate list to drain
     static void compress_sweep_rank(int thr);
 

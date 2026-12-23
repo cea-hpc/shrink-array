@@ -17,23 +17,24 @@
 #pragma once
 
 // ============================================================================
-// Re-chunk decider (phase 3 of adaptive chunk sizing)
+// Re-chunk decider (adaptive chunk sizing)
 // ============================================================================
 //
 // Consumes a ChunkSizeReport (advisor: predicted best size + memory gain) and a
 // rechunk cost estimate, and decides whether a re-chunk is worthwhile;
-// consider() then performs it (rechunk_to) unless Policy::dry_run asks it only
+// consider() then performs it (rechunk_to) unless RechunkPolicy::dry_run asks it only
 // to log its verdict.
 //
 // State is per-array, persists across advisor ticks, and is keyed by a stable
-// identifier from the caller (the array's address). Hysteresis, three layers:
+// identifier from the caller (the array's address). Hysteresis, four layers:
 //   * Damping (best stable for N ticks): a lone tick whose "best" jumps must not
 //     trigger. Acting resets the stability counter.
 //   * Deadband (min gain): no ping-pong between near-equivalent sizes.
+//   * Anti-reversal: no return to a size left within anti_reversal_ticks.
 //   * Cooldown (min ticks between actions): a cheap last-resort frequency floor;
 //     0 disables.
 //
-// Thresholds are fields on Policy, and only there: the decider reads no
+// Thresholds are fields of RechunkPolicy, and only there: the decider reads no
 // environment variable (a program exposes the fields it wants to tune, as
 // shrink_bench does with its --rechunk_* options). The rebuild's cost is weighed
 // in the gain gates (rechunk_cost_model.h); hysteresis here is about avoiding
@@ -59,14 +60,14 @@ SHRINK_ARRAY_EXPORT struct RechunkPolicy
 {
     int         stability_ticks             = 3;        ///< best must hold this many ticks
     std::size_t min_gain_bytes              = 8u << 20; ///< deadband: ignore gains below 8 MB
-    double      min_gain_frac               = 0.15;     ///< ALSO require gain >= this fraction of
-                                                        ///< CURRENT memory (relative deadband):
+    double      min_gain_frac               = 0.15;     ///< also require gain >= this fraction of
+                                                        ///< current memory (relative deadband):
                                                         ///< refuses marginal moves on a large
                                                         ///< array, the main thrashing driver.
                                                         ///< 0 disables (absolute deadband only).
     int         cooldown_ticks              = 5;        ///< min ticks between actions (0 = off)
-    int         anti_reversal_ticks         = 30;       ///< do NOT re-chunk back to the size we
-                                                        ///< just left within this many ticks
+    int         anti_reversal_ticks         = 30;       ///< do not re-chunk back to a size
+                                                        ///< left within this many ticks
                                                         ///< (kills 512<->1024 oscillation). 0=off.
     unsigned    max_coarsen_factor          = 4;        ///< cap a coarsening step to this factor x
                                                         ///< cur_size per rechunk; 1 disables (fining
@@ -108,7 +109,7 @@ SHRINK_ARRAY_EXPORT struct RechunkPolicy
                                         ///< this many; any other verdict, or a move, brings
                                         ///< it back to every tick. The analysis scans the
                                         ///< array's data, so once the geometry has settled
-                                        ///< it was a fixed cost for nothing (shrink_bench
+                                        ///< it is a fixed cost for nothing (shrink_bench
                                         ///< zero dyn, 64 threads: ~9% of an iteration).
                                         ///< 1 or 0 disables.
     int    advisor_grid_bits   = 2;     ///< the advisor's candidate sizes between the
@@ -150,8 +151,8 @@ SHRINK_ARRAY_EXPORT class RechunkDecider
         double      mem_predicted; ///< bytes (model) predicted at the new size
         double      mem_after;     ///< bytes (model) after the re-chunk
         /// Model memory at the OLD size, from the after-tick's analysis (the
-        /// advisor evaluates the finer sizes too): old_mem_now - mem_after is
-        /// what the move freed at UNCHANGED data. -1 when not available.
+        /// advisor evaluates the finer sizes too): mem_after_old - mem_after is
+        /// what the move freed at unchanged data. -1 when not available.
         double mem_after_old = -1.;
         /// Wall time of the rechunk_to() call, seconds; -1 when not measured.
         double seconds = -1.;
@@ -191,7 +192,8 @@ SHRINK_ARRAY_EXPORT class RechunkDecider
     /// @brief One-call convenience: analyse @p arr, apply the memory +
     ///        hysteresis policy, and re-chunk it when warranted (no-op in
     ///        static builds). True iff a re-chunk was decided this tick and
-    ///        done: one rechunk_to() refused is neither logged nor measured.
+    ///        done (under dry_run: decided): one rechunk_to() refused is
+    ///        neither logged nor measured.
     template <typename T, typename Arr>
     bool consider(Arr& arr, int tick, int iter, const char* name);
 
@@ -217,9 +219,8 @@ SHRINK_ARRAY_EXPORT class RechunkDecider
         bool coarsen_banned = false;
 
         // Multi-step anti-reversal: ring of the last sizes this array OCCUPIED, with
-        // the tick it left them. Blocks re-chunking BACK to any of them within
-        // anti_reversal_ticks (last_from_size alone misses multi-step oscillations).
-        // n_visited covers the geometry ladder (16..1024 = 7 rungs) with headroom.
+        // the tick it left them. Blocks re-chunking back to any of them within
+        // anti_reversal_ticks: the last size alone would miss multi-step oscillations.
         std::array<unsigned, n_visited> visited_size{};
         std::array<int, n_visited>      visited_tick = []
         {
@@ -245,6 +246,38 @@ SHRINK_ARRAY_EXPORT class RechunkDecider
     ///        address (destroyed since) is dropped first, with its pending
     ///        "after" measurement: nothing of it applies to the new array.
     void claim(const void* key, std::uint64_t serial);
+
+    /// @brief memory=info: once per tick, the process's RSS split into the values arena and the rest.
+    static void trace_memory(int tick, int iter);
+
+    /// @brief rechunk=debug: the churn line of @p arr, and the baseline for the next tick.
+    /// @param traced Whether RechunkPolicy::trace_array selects this array.
+    template <typename T, typename Arr>
+    void trace_churn(Arr& arr, const ChunkSizeReport& rep, const char* name, bool traced);
+
+    /// @brief Fill the "after" figure of the re-chunk event @p event_idx of the array under @p key from
+    ///        this tick's @p rep, and ban coarsening for the array if it freed too little of its forecast.
+    void settle_pending_after(const void* key, const ChunkSizeReport& rep, std::size_t event_idx);
+
+    /// What deadband_gate() decided: the gate on the data term, and whether the move clears it.
+    struct Gate
+    {
+        std::size_t data_gate; ///< bytes the total gain has to reach (the absolute or relative gate)
+        bool        clears;    ///< the total gain clears it, or a coarsening's exact metadata gain does
+    };
+
+    [[nodiscard]] Gate deadband_gate(const ChunkSizeEstimate& cur_e,
+                                     bool                     coarsening,
+                                     std::size_t              gain_bytes,
+                                     double                   gain_meta,
+                                     double                   est_cost_ms,
+                                     double                   meta_rate) const;
+    /// @brief Would a move to @p best_sz return to a size this array occupied within anti_reversal_ticks?
+    [[nodiscard]] bool would_revert(const Hist& hist, unsigned best_sz, int tick) const;
+    /// @brief Set the gap to this array's next analysis from the verdict of this tick.
+    void update_backoff(Hist& hist, bool act, const char* reason, int tick) const;
+    /// @brief Start the cooldown and record the size just left, after a decided move.
+    void record_move(Hist& hist, int tick, unsigned cur_size, unsigned best_sz) const;
 
     // `tick` increments once per advisor call (NOT the raw iteration index), so
     // cooldown_ticks compares directly against tick deltas.

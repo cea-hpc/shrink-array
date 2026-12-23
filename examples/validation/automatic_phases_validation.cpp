@@ -22,10 +22,14 @@
  * @details The library makes the phase calls itself, from the OMPT callbacks or by interposing
  *          libgomp's entry points (gomp_region_end.cpp, CHUNK_PHASES=auto). Each case
  *          writes an array in a bare region, crosses the barrier under test, reads what the
- *          OTHER ranks wrote, writes again. A begin not seen stops a check build
- *          (phase_guard::check_write); a barrier not seen lets a deferred write be missed. Run it
- *          in a CHUNK_FORCE_DEFER_EVERY build too, where the writes are deferred on purpose.
- *          Exit code 77 (skipped) in the builds whose programs make the calls.
+ *          other ranks wrote, writes again. With CHUNK_PHASES=auto, a begin not seen stops the
+ *          program at the first deferred write (phase_guard::check_write); a barrier not seen lets
+ *          a deferred write be missed. Run it in a CHUNK_FORCE_DEFER_EVERY build too, where the
+ *          writes are deferred on purpose: here, only three cases force it (ForcedDeferrals).
+ *
+ *          Every variant and static size. Exit code 0 when every read is right and no more than
+ *          one uniform chunk is left materialised after each case, 1 otherwise, 77 (skipped)
+ *          without OpenMP and in the builds whose programs make the calls.
  */
 
 #ifdef _OPENMP
@@ -35,12 +39,13 @@
 #include <utility>    // std::as_const
 #include <vector>     // std::vector
 
-#include "chunk/config.h"       // build_config::needs_explicit_phases
-#include "chunk/print.h"        // println
-#include "chunk/runtime.h"      // Runtime::init
-#include "chunk/threads.h"      // pmp::thread_rank, pmp::team_size: no OpenMP symbol in a serial build
-#include "validation_harness.h" // run() is called by validation_driver.cpp
-#include "validation_variant.h" // Array, maybe_set_second_value, variant_name
+#include "chunk/config.h"              // build_config::needs_explicit_phases
+#include "chunk/internal/test_hooks.h" // force_defer_every
+#include "chunk/print.h"               // println
+#include "chunk/runtime.h"             // Runtime::init
+#include "chunk/threads.h"             // pmp::thread_rank, pmp::team_size: no OpenMP symbol in a serial build
+#include "validation_harness.h"        // run() is called by validation_driver.cpp
+#include "validation_variant.h"        // Array, maybe_set_second_value, variant_name
 
 namespace validation::automatic_phases_validation
 {
@@ -71,7 +76,8 @@ struct Case
         run; ///< writes round r then r + 1; the wrong reads seen inside
 };
 
-/// Reads the whole array back inside the region: every rank reads the others' writes.
+/// Reads a sample of the array inside the region: each rank a stride of its own, over elements
+/// the others wrote. The whole array is read after the region (run()).
 long wrong_inside(const Array<int>& arr, int round)
 {
     long      bad  = 0;
@@ -80,6 +86,53 @@ long wrong_inside(const Array<int>& arr, int round)
     for (int i = rank; i < n_items; i += 7 + team)
     {
         bad += arr[i] != value(round, i) ? 1 : 0;
+    }
+    return bad;
+}
+
+/// One write in 7 deferred while it lives, where the hook is compiled in
+/// (test_hooks::force_defer_compiled).
+struct ForcedDeferrals
+{
+    ForcedDeferrals()
+    {
+        test_hooks::force_defer_every = 7;
+    }
+    ~ForcedDeferrals()
+    {
+        test_hooks::force_defer_every = saved;
+    }
+    ForcedDeferrals(const ForcedDeferrals&)            = delete;
+    ForcedDeferrals& operator=(const ForcedDeferrals&) = delete;
+    ForcedDeferrals(ForcedDeferrals&&)                 = delete;
+    ForcedDeferrals& operator=(ForcedDeferrals&&)      = delete;
+
+    unsigned saved = test_hooks::force_defer_every;
+};
+
+/// The active team of a program whose outer region has one thread: writes round r, crosses a
+/// barrier, reads the others' writes if @p read_between, writes round r + 1. Without the reads,
+/// which apply the deferred writes of the chunks they touch, only the barrier does.
+long inner_team(Array<int>& arr, int r, bool read_between)
+{
+    long bad = 0;
+#pragma omp parallel reduction(+ : bad)
+    {
+#pragma omp for schedule(static, 13)
+        for (int i = 0; i < n_items; ++i)
+        {
+            arr[i] = value(r, i);
+        }
+        if (read_between)
+        {
+            bad += wrong_inside(arr, r);
+#pragma omp barrier
+        }
+#pragma omp for schedule(static, 29) nowait
+        for (int i = 0; i < n_items; ++i)
+        {
+            arr[i] = value(r + 1, i);
+        }
     }
     return bad;
 }
@@ -288,22 +341,23 @@ const std::vector<Case>& cases()
              }
              return bad;
          }},
+#ifndef __NVCOMPILER // nvc++ 26.3: no `task` reduction modifier on a worksharing loop
         {"reduction of tasks",
          [](Array<int>& arr, int r)
          {
              long bad = 0;
              int  sum = 0; // shared: a reduction variable of the loop
-#pragma omp parallel reduction(+ : bad)
+    #pragma omp parallel reduction(+ : bad)
              {
-#pragma omp for schedule(static, 13) reduction(task, + : sum)
+    #pragma omp for schedule(static, 13) reduction(task, + : sum)
                  for (int i = 0; i < n_items; ++i)
                  {
                      arr[i] = value(r, i);
                      sum += 0;
                  }
                  bad += wrong_inside(arr, r);
-#pragma omp barrier
-#pragma omp for schedule(static, 29)
+    #pragma omp barrier
+    #pragma omp for schedule(static, 29)
                  for (int i = 0; i < n_items; ++i)
                  {
                      arr[i] = value(r + 1, i);
@@ -311,6 +365,7 @@ const std::vector<Case>& cases()
              }
              return bad + sum;
          }},
+#endif
         {"taskgroup, taskwait depend",
          [](Array<int>& arr, int r)
          {
@@ -329,7 +384,7 @@ const std::vector<Case>& cases()
                          }
                      }
                      bad += wrong_inside(arr, r);
-                     int token = 0;
+                     [[maybe_unused]] int token = 0;
 #pragma omp task     depend(out : token) shared(arr, token)
                      {
                          for (int i = 0; i < n_items; ++i)
@@ -369,6 +424,45 @@ const std::vector<Case>& cases()
                  {
                      arr[i] = value(r + 1, i);
                  }
+             }
+             return bad;
+         }},
+        {"a team inside a region of one thread",
+         [](Array<int>& arr, int r)
+         {
+             const ForcedDeferrals forced;
+             long                  bad = 0;
+#pragma omp          parallel if (r < 0) reduction(+ : bad)
+             {
+                 bad += inner_team(arr, r, true);
+                 bad += wrong_inside(arr, r + 1); // the inner team has joined
+             }
+             return bad;
+         }},
+        {"its barrier, with no read after it",
+         [](Array<int>& arr, int r)
+         {
+             const ForcedDeferrals forced;
+             long                  bad = 0;
+#pragma omp          parallel if (r < 0) reduction(+ : bad)
+             {
+                 bad += inner_team(arr, r, false);
+             }
+             return bad;
+         }},
+        {"teams and writes in turn inside a region of one thread",
+         [](Array<int>& arr, int r)
+         {
+             const ForcedDeferrals forced;
+             long                  bad = 0;
+#pragma omp parallel num_threads(1) reduction(+ : bad)
+             {
+                 bad += inner_team(arr, r, false);
+                 for (int i = 0; i < n_items; ++i)
+                 {
+                     arr[i] = value(r, i);
+                 }
+                 bad += inner_team(arr, r, true);
              }
              return bad;
          }},
@@ -442,7 +536,9 @@ int run(int /*argc*/, char** /*argv*/)
                 after += std::as_const(arr)[i] != value(round, i) ? 1 : 0;
             }
             // One chunk now and then, on overloaded cores: explicit_compression_validation.cpp.
-            const long left = uniform_left(arr, round);
+            // In aggressive mode (CHUNK_AGGRESSIVE_COMPRESSION=1) no pass runs between the
+            // regions: the chunks made uniform since a rank's last pass keep their buffers.
+            const long left = chunk_config::aggressive_compression() ? 0 : uniform_left(arr, round);
             if (inside != 0 || after != 0 || left > 1)
             {
                 println("  turn {} {}: {} wrong inside, {} wrong after, {} uniform chunks left   <-- FAIL", turn,

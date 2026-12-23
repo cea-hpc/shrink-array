@@ -25,10 +25,9 @@
 // Such a chunk points at a buffer its element type shares: the first-value
 // buffer (ChunkBase::first_value_buffer_), zero_or_value's block of the second
 // value (or of `true` for bool), zero_any's slot in the second-value region.
-// Writable, `a(5) = 42` made element 5 of every chunk compressed to that
-// constant, in every array of the type, read 42, silently (zero_any: the write
-// was lost, and a(5) read 0). The buffers are const or read-only mappings now,
-// and the region inaccessible.
+// Written through, `a(5) = 42` would change element 5 of every chunk compressed
+// to that constant, in every array of the type. So the buffers are const or
+// read-only mappings, and zero_any's region is inaccessible.
 //
 // What it does:
 //   A. the documented use: materialise a chunk with operator[], then write it
@@ -132,7 +131,7 @@ static long expect_stop(const char* self, const char* mode, const char* what)
     const validation::ProcessResult child = validation::run_self(self, {mode});
     // stopped() is any status but 0: a child that ran on returns 1 after its "RAN ON" line,
     // which must not pass for a stop.
-    const bool stop = child.stopped() && child.output.find("RAN ON") == std::string::npos;
+    const bool stop = child.stopped() && !child.output.contains("RAN ON");
     println("[{}] {}: {} (status {})", mode + 2, what, stop ? "stopped" : "RAN ON", child.shell_status());
     if (!stop)
     {

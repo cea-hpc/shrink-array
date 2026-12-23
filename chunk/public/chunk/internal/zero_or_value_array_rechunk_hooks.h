@@ -68,9 +68,9 @@ class RechunkHooks<Derived, true>
     void rechunk_drop_candidates(this Derived& self);
 
     /**
-     * @brief Drain the reuse free-list of the target geometry.
-     * @param target_size the chunk size the array is moving to
-     * @details The buffers parked there were sized for an older geometry.
+     * @brief Drain the reuse free-list of one geometry.
+     * @param target_size the chunk size the array is moving to, then, at the end of
+     *        rechunk_to(), the one it left
      */
     void rechunk_drain_reuse_list(this const Derived& /*self*/, unsigned int target_size)
     {
