@@ -77,6 +77,109 @@ class RechunkGeometryScope
 } // namespace internal
 
 template <typename Derived>
+void RechunkSupport<Derived, true>::rechunk_empty(this Derived& self, unsigned int old_size, unsigned int new_size)
+{
+    // Nothing to move. A reserve()d array still has chunks, and set_chunk_size()
+    // refuses a new size while chunks exist: release the storage and reserve
+    // again at new_size. set_chunk_size() also makes new_size the thread's
+    // active size (reserve() allocates at it), so the previous geometry is put
+    // back only afterwards, or every later array would be born at new_size.
+    const auto reserved = self.capacity();
+    // The last index, not the count: n elements take n / size + 1 chunks
+    // (chunks_for()), so reserving the capacity itself would add a chunk.
+    const auto                           last_reserved = static_cast<IndexType>(reserved) - 1;
+    const internal::RechunkGeometryScope geometry(old_size);
+    if (reserved != 0)
+    {
+        // Not an end of life: no census (ArrayChunkBase::exit_census_).
+        const bool census = self.exit_census_;
+        self.exit_census_ = false;
+        self.clear();
+        self.exit_census_ = census;
+    }
+    self.set_chunk_size(new_size);
+    if (reserved != 0)
+    {
+        try
+        {
+            self.reserve(last_reserved);
+        }
+        catch (const std::bad_alloc&)
+        {
+            // Back to the old size, with the capacity if its tables can be had again.
+            self.set_chunk_size(old_size);
+            try
+            {
+                self.reserve(last_reserved);
+            }
+            catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): no element lost
+            {
+            }
+            throw;
+        }
+    }
+}
+
+template <typename Derived>
+void RechunkSupport<Derived, true>::swap_storage_with(this Derived& self, Derived& tmp, const InT<T>& state)
+{
+    // Swap the storage (array_count is static, not swapped). array_id, registry
+    // and variant members go through the identity hook: zero / zero_any swap the
+    // array_id member, zero_or_value resolves it from the registry and must not.
+    using std::swap;
+    swap(self.chunk_list_, tmp.chunk_list_);
+    // The allocator key travels with the storage: tmp takes the old one, and its
+    // clear_core() drains that key's lists so the old slabs empty.
+    swap(self.alloc_key_, tmp.alloc_key_);
+    self.swap_dirty_bitset(tmp);
+    swap(self.m_size_, tmp.m_size_);
+    swap(self.elem_count_, tmp.elem_count_);
+    swap(self.chunk_count_, tmp.chunk_count_);
+    swap(self.size_policy_, tmp.size_policy_);
+    self.invalidate_proxies();
+
+    const bool ok = self.rechunk_swap_identity(tmp);
+    if constexpr (build_config::any_check)
+    {
+        if (!ok)
+        {
+            // The storage is swapped, the registry is not: the per-array_id
+            // tables no longer follow the chunks.
+            CHUNK_INVARIANT_FAILED("[RECHUNK] identity swap failed (this or tmp not registered) -- storage "
+                                   "swapped, registry not");
+        }
+    }
+    (void)ok;
+
+    // After the swap: zero_or_value takes over tmp's registry mirror and refreshes
+    // its record.
+    self.rechunk_reown_after_swap(tmp, state);
+}
+
+template <typename Derived>
+void RechunkSupport<Derived, true>::retire_old_geometry(this Derived&                self,
+                                                        unsigned int                 old_key,
+                                                        unsigned int                 old_size,
+                                                        internal::RechunkPhaseTrace& trace)
+{
+    using Mark = internal::RechunkPhaseTrace::Mark;
+    // Free the OLD-geometry blocks tmp parked in the old-size reuse list: nothing pops
+    // them again, they would be pure retention (~one array of buffers per change), and
+    // a later pop could get a wrong-size block. Under fast alloc the sweep below
+    // returns the memory.
+    self.rechunk_drain_reuse_list(old_size);
+    trace.mark(Mark::drained);
+    sweep_old_geometry(old_key, old_size);
+    trace.mark(Mark::swept);
+    if (trace.memory_on())
+    {
+        log_old_pool_census(old_key, old_size);
+    }
+    // Last: the sweep and the census above read the old set.
+    ArrayChunkTraits<Derived>::ManagerType::retire_alloc_key(old_key, old_size);
+}
+
+template <typename Derived>
 void RechunkSupport<Derived, true>::rechunk_to(this Derived& self, unsigned int new_size)
 {
     // A refusal is a caller bug, on a cold path: a message in EVERY build.
@@ -122,45 +225,7 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
     const IndexType total = self.m_size_;
     if (total <= 0)
     {
-        // Nothing to move. A reserve()d array still has chunks, and set_chunk_size()
-        // refuses a new size while chunks exist: release the storage and reserve
-        // again at new_size. set_chunk_size() also makes new_size the thread's
-        // active size (reserve() allocates at it), so the previous geometry is put
-        // back only afterwards, or every later array would be born at new_size.
-        const auto reserved = self.capacity();
-        // The last index, not the count: n elements take n / size + 1 chunks
-        // (chunks_for()), so reserving the capacity itself would add a chunk.
-        const auto                           last_reserved = static_cast<IndexType>(reserved) - 1;
-        const internal::RechunkGeometryScope geometry(old_size);
-        if (reserved != 0)
-        {
-            // Not an end of life: no census (ArrayChunkBase::exit_census_).
-            const bool census = self.exit_census_;
-            self.exit_census_ = false;
-            self.clear();
-            self.exit_census_ = census;
-        }
-        self.set_chunk_size(new_size);
-        if (reserved != 0)
-        {
-            try
-            {
-                self.reserve(last_reserved);
-            }
-            catch (const std::bad_alloc&)
-            {
-                // Back to the old size, with the capacity if its tables can be had again.
-                self.set_chunk_size(old_size);
-                try
-                {
-                    self.reserve(last_reserved);
-                }
-                catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): no element lost
-                {
-                }
-                throw;
-            }
-        }
+        self.rechunk_empty(old_size, new_size);
         return {};
     }
 
@@ -257,37 +322,7 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         // replayed against a recycled, wrong-size chunk.
         self.flush_pending_deferred_ops(/*force=*/true);
 
-        // Swap the storage (array_count is static, not swapped). array_id, registry
-        // and variant members go through the identity hook: zero / zero_any swap the
-        // array_id member, zero_or_value resolves it from the registry and must not.
-        using std::swap;
-        swap(self.chunk_list_, tmp.chunk_list_);
-        // The allocator key travels with the storage: tmp takes the old one, and its
-        // clear_core() drains that key's lists so the old slabs empty.
-        swap(self.alloc_key_, tmp.alloc_key_);
-        self.swap_dirty_bitset(tmp);
-        swap(self.m_size_, tmp.m_size_);
-        swap(self.elem_count_, tmp.elem_count_);
-        swap(self.chunk_count_, tmp.chunk_count_);
-        swap(self.size_policy_, tmp.size_policy_);
-        self.invalidate_proxies();
-
-        const bool ok = self.rechunk_swap_identity(tmp);
-        if constexpr (build_config::any_check)
-        {
-            if (!ok)
-            {
-                // The storage is swapped, the registry is not: the per-array_id
-                // tables no longer follow the chunks.
-                CHUNK_INVARIANT_FAILED("[RECHUNK] identity swap failed (this or tmp not registered) -- storage "
-                                       "swapped, registry not");
-            }
-        }
-        (void)ok;
-
-        // After the swap: zero_or_value takes over tmp's registry mirror and refreshes
-        // its record.
-        self.rechunk_reown_after_swap(tmp, state);
+        self.swap_storage_with(tmp, state);
 
         // Restore the geometry BEFORE tmp is destroyed, so it frees its blocks into
         // the OLD-size pool. The thread's size gets old_size, NOT a value saved at entry:
@@ -307,20 +342,7 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
     }
     trace.tmp_destroyed();
 
-    // Free the OLD-geometry blocks tmp parked in the old-size reuse list: nothing pops
-    // them again, they would be pure retention (~one array of buffers per change), and
-    // a later pop could get a wrong-size block. Under fast alloc the sweep below
-    // returns the memory.
-    self.rechunk_drain_reuse_list(old_size);
-    trace.mark(Mark::drained);
-    sweep_old_geometry(old_key, old_size);
-    trace.mark(Mark::swept);
-    if (trace.memory_on())
-    {
-        log_old_pool_census(old_key, old_size);
-    }
-    // Last: the sweep and the census above read the old set.
-    ArrayChunkTraits<Derived>::ManagerType::retire_alloc_key(old_key, old_size);
+    self.retire_old_geometry(old_key, old_size, trace);
     trace.log(old_size, new_size);
     return {};
 }

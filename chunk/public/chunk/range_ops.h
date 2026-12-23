@@ -34,13 +34,14 @@
 
 #include <array>       // std::array (the shared edge offsets)
 #include <atomic>      // std::atomic_thread_fence (the filter's second look)
-#include <algorithm>   // std::min (the range clamps)
+#include <algorithm>   // std::min (the range clamps), std::ranges::fill
 #include <cstddef>     // std::size_t, std::ptrdiff_t
 #include <type_traits> // std::is_same_v, std::conditional_t
 #include <memory> // std::unique_ptr, std::make_unique_for_overwrite (the span buffer of copy_range_mt / transform_range_mt)
 #include <concepts> // std::convertible_to (transform_ranges_mt's contiguous sources)
 #include <tuple>    // std::tuple, std::get (transform_ranges_mt: one span per source)
 #include <utility>  // std::index_sequence, std::index_sequence_for (transform_ranges_mt)
+#include <span>     // std::span (transform_ranges_mt: the buffer of each source)
 
 #include "chunk/bit.h"                     // is_bool_like_v: bool and Bit share the bool path
 #include "chunk/internal/element_access.h" // internal::as_words: Bit chunks are words of bits
@@ -1656,21 +1657,25 @@ struct SourceSpan
     bool     is_constant = false;
 };
 
-/// @brief A source on [lo, hi): a chunked array is read into @p buf,
-///        or reported constant when the span lies in one of
-///        its compressed chunks; a contiguous container is used in place.
+/// @brief A source on [lo, hi): a chunked array is read into @p buf (hi - lo
+///        elements), or reported constant when the span lies in one of
+///        its compressed chunks; a contiguous container is used in place
+///        (@p buf empty).
 template <typename Src>
 [[nodiscard]] SourceSpan<typename Src::value_type>
-load_source_span(const Src& src, std::size_t lo, std::size_t hi, [[maybe_unused]] typename Src::value_type* buf)
+load_source_span(const Src&                                           src,
+                 std::size_t                                          lo,
+                 std::size_t                                          hi,
+                 [[maybe_unused]] std::span<typename Src::value_type> buf)
 {
     using V = Src::value_type;
     SourceSpan<V> span;
     if constexpr (ChunkedArray<Src>)
     {
-        using IndexType = decltype(src.size());
-        span.is_constant =
-            src.read_range_or_constant(static_cast<IndexType>(lo), static_cast<IndexType>(hi), buf, span.constant);
-        span.data = buf;
+        using IndexType  = decltype(src.size());
+        span.is_constant = src.read_range_or_constant(static_cast<IndexType>(lo), static_cast<IndexType>(hi),
+                                                      buf.data(), span.constant);
+        span.data        = buf.data();
     }
     else
     {
@@ -1680,18 +1685,15 @@ load_source_span(const Src& src, std::size_t lo, std::size_t hi, [[maybe_unused]
 }
 
 /// @brief Makes @p span readable element by element: a constant chunked
-///        source is written out into its buffer (the span is then computed
-///        with a source that is not constant).
+///        source is written out into its buffer @p buf, that load_source_span()
+///        was given (the span is then computed with a source that is not constant).
 template <typename V>
-void expand_source_span(SourceSpan<V>& span, std::size_t count, V* buf)
+void expand_source_span(SourceSpan<V>& span, std::span<V> buf)
 {
     if (span.is_constant)
     {
-        for (std::size_t k = 0; k < count; ++k)
-        {
-            buf[k] = span.constant;
-        }
-        span.data        = buf;
+        std::ranges::fill(buf, span.constant);
+        span.data        = buf.data();
         span.is_constant = false;
     }
 }
@@ -1712,9 +1714,12 @@ void transform_ranges_by_blocks(Arr&        arr,
     for (std::size_t lo = first; lo < last;)
     {
         const std::size_t hi = std::min(last, (lo / chunk_sz + 1) * chunk_sz);
+        // Each chunked source's buffer on [lo, hi); none for a contiguous one.
+        const std::tuple bufs{
+            std::span<typename Srcs::value_type>(std::get<Slot>(buffers).data(), ChunkedArray<Srcs> ? hi - lo : 0)...};
         // The sources are read here, before any write session of the span
         // (store_range_mt's rule for the caller's code).
-        if (std::tuple spans{load_source_span(srcs, lo, hi, std::get<Slot>(buffers).data())...};
+        if (std::tuple spans{load_source_span(srcs, lo, hi, std::get<Slot>(bufs))...};
             (std::get<Slot>(spans).is_constant && ...))
         {
             // Every source compressed on this span: op once, one value
@@ -1724,7 +1729,7 @@ void transform_ranges_by_blocks(Arr&        arr,
         }
         else
         {
-            (expand_source_span(std::get<Slot>(spans), hi - lo, std::get<Slot>(buffers).data()), ...);
+            (expand_source_span(std::get<Slot>(spans), std::get<Slot>(bufs)), ...);
             store_range_mt<false>(arr, lo, hi, [&op, &spans, lo](std::size_t i)
                                   { return op(std::get<Slot>(spans).data[i - lo]...); });
         }
