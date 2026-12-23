@@ -126,6 +126,7 @@
 #include "chunk/internal/compression_manager.h" // CompressionManager::any_pending_ops
 #include "chunk/internal/test_hooks.h"          // force_defer_every
 #include "chunk/phases.h"                       // the split phase end
+#include "chunk/range_ops.h"                    // fill_range_mt
 #include "chunk/threads.h"                      // pmp::thread_rank, pmp::team_size
 #include "validation_harness.h"                 // run() is called by validation_driver.cpp
 #include "validation_variant.h"                 // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
@@ -993,6 +994,100 @@ int run_late_writes([[maybe_unused]] const char* tname, [[maybe_unused]] long co
     }
 }
 
+/// @brief A thread's deferred write, then the chunk's constant over it by the same thread,
+///        while another thread reads another element of the chunk: the read applies the
+///        deferred write, and the constant must still land.
+/// @details The write of a constant to a chunk that holds it is skipped, unless an op is
+///          pending. The delay hook sits between the two reads of that test, on the writer.
+/// @param constant what the chunks hold, and the last value written.
+/// @param overwrite `void(arr, i)`: writes @p constant to element i.
+template <typename T, typename Overwrite>
+int run_constant_over_own_op(const char* what, T constant, Overwrite overwrite)
+{
+    if constexpr (build_config::use_openmp && test_hooks::force_defer_compiled && test_hooks::read_delay_compiled)
+    {
+        if (CHUNK_PMP_MAX_THREADS < 2)
+        {
+            return 0;
+        }
+        constexpr int n_chunks = 2000;
+        Array<T>      arr(0);
+        const auto    chunk_size = static_cast<int>(arr.chunk_size());
+        arr.resize(n_chunks * chunk_size);
+        maybe_set_second_value(arr, constant);
+        const Array<T>& view = arr;
+
+        const unsigned int every      = test_hooks::force_defer_every;
+        const unsigned int delay      = test_hooks::read_delay_every;
+        const unsigned int delay_us   = test_hooks::read_delay_us;
+        test_hooks::force_defer_every = 0U;
+        if (constant != T{})
+        {
+            for (int i = 0; i < n_chunks * chunk_size; ++i)
+            {
+                arr[i] = constant;
+            }
+            arr.compress();
+        }
+        const int folded = n_chunks - static_cast<int>(arr.written_chunk_count());
+
+        test_hooks::force_defer_every = 1U;
+        test_hooks::read_delay_every  = 1U;
+        std::atomic<int> written{-1};
+        std::atomic<int> read{-1};
+        long             lost  = 0;
+        long             other = 0;
+#pragma omp parallel num_threads(2) reduction(+ : lost, other)
+        {
+            begin_phase();
+            const bool writer = pmp::thread_rank() == 0;
+            for (int chunk = 0; chunk < n_chunks && pmp::team_size() == 2; ++chunk)
+            {
+                const int first = chunk * chunk_size;
+                if (writer)
+                {
+                    arr[first + 1] = constant == T{} ? static_cast<T>(1) : T{}; // deferred
+                    // The reader's drain takes longer or shorter: a delay of 1 to 40 us, the writer's own.
+                    test_hooks::read_delay_us      = 1U + static_cast<unsigned int>(chunk % 40);
+                    test_hooks::read_delay_enabled = true;
+                    written.store(chunk, std::memory_order_release);
+                    overwrite(arr, first + 1);
+                    test_hooks::read_delay_enabled = false;
+                    while (read.load(std::memory_order_acquire) < chunk)
+                    {
+                        std::this_thread::yield();
+                    }
+                    lost += static_cast<T>(view[first + 1]) != constant ? 1 : 0;
+                }
+                else
+                {
+                    while (written.load(std::memory_order_acquire) < chunk)
+                    {
+                        std::this_thread::yield();
+                    }
+                    other += static_cast<T>(view[first + 3]) != constant ? 1 : 0;
+                    read.store(chunk, std::memory_order_release);
+                }
+            }
+        }
+        end_phase();
+        test_hooks::force_defer_every = every;
+        test_hooks::read_delay_every  = delay;
+        test_hooks::read_delay_us     = delay_us;
+        const bool fine               = lost == 0 && other == 0 && folded > 0;
+        println("[{}/{}] constant over the thread's own deferred write, chunk read by another: {} lost, {} wrong "
+                "beside it{} {}",
+                variant_name(), what, lost, other, folded > 0 ? "" : ", no chunk at the constant (premise)",
+                fine ? "OK" : "FAIL");
+        return fine ? 0 : 1;
+    }
+    else
+    {
+        static_cast<void>(what), static_cast<void>(constant), static_cast<void>(overwrite);
+        return 0;
+    }
+}
+
 /// @brief `arr[i] op= 0` over an array of zeros, but for one element per thread, whose write is
 ///        deferred: no chunk but those gets a buffer.
 /// @param drained_by_others each thread's op is applied by another thread, which reads the
@@ -1160,6 +1255,20 @@ int run(int argc, char** argv)
     fails += run_late_writes<double>("double", count);
 
     fails += run_pending_owner();
+
+    fails += run_constant_over_own_op<int>("int = 0", 0, [](auto& arr, int i) { arr[i] = 0; });
+    fails += run_constant_over_own_op<bool>("bool = false", false, [](auto& arr, int i) { arr[i] = false; });
+    fails += run_constant_over_own_op<int>(
+        "int fill_range_mt", 0,
+        [](auto& arr, int i) { fill_range_mt(arr, static_cast<std::size_t>(i), static_cast<std::size_t>(i) + 1, 0); });
+    if constexpr (!chunk_config::use_zero)
+    {
+        fails += run_constant_over_own_op<int>("int = 3", 3, [](auto& arr, int i) { arr[i] = 3; });
+        fails += run_constant_over_own_op<int>(
+            "int fill_range_mt 3", 3, [](auto& arr, int i)
+            { fill_range_mt(arr, static_cast<std::size_t>(i), static_cast<std::size_t>(i) + 1, 3); });
+        fails += run_constant_over_own_op<bool>("bool = true", true, [](auto& arr, int i) { arr[i] = true; });
+    }
 
     for (const bool drained_by_others : {true, false})
     {

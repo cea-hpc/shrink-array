@@ -486,12 +486,10 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, chunk_config::use_fast_blo
      * @note Never while the chunk has a deferred op pending (pending_any()):
      *       that older op would replay AFTER this write; the engine's WAW guard
      *       retires it first, and this early-out sits before the engine.
+     *       pending_any() before the state: see ProxyBase::is_first_value_equal_to().
      */
     template <typename U>
-    [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept
-    {
-        return same_value(static_cast<T>(value), zero) && is_constant() && !chunk_.pending_any();
-    }
+    [[nodiscard]] bool is_constant_and_zero(const U& value) const noexcept;
 
     /**
      * @brief Core of operator=(): writes @p value, with an early-out when the chunk

@@ -1554,4 +1554,17 @@ template <typename U>
     }
 }
 
+// `inline`: not needed for the ODR (a template), but GCC's and Clang's inlining hint, for the
+// write fast path.
+template <typename Derived, typename T, typename ChunkT>
+[[nodiscard]] inline bool ProxyBase<Derived, T, ChunkT>::is_first_value_equal_to(InT<T> value) const noexcept
+{
+    if (!same_value(value, static_cast<T>(ChunkT::first_value)) || chunk_.pending_any())
+    {
+        return false;
+    }
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
+    return is_first_value();
+}
+
 } // namespace shrink_array

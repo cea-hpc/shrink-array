@@ -449,11 +449,16 @@ template <typename U>
 T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
 {
     this->check_not_stale();
+    // Before values_loc: a replay by another thread between the two reads would otherwise
+    // show the state before it with nothing pending (ProxyBase::is_first_value_equal_to()).
+    const bool nothing_pending = !chunk_.pending_any();
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
     // Only one read of values_loc
     const T* const values_loc = chunk_.values_load();
 
     // Fast exit: already first_value and assigning first_value
-    if (Base::is_first_value_equal_to(values_loc, value))
+    if (nothing_pending && same_value(static_cast<T>(value), static_cast<T>(Chunk<T>::first_value)) &&
+        Base::is_first_value(values_loc))
     {
         return value;
     }
@@ -469,7 +474,7 @@ T zero_or_value::Proxy<T>::assign_impl(InT<U> value) noexcept
     // it, and a second-constant materialisation refill it with second_value, skipping a
     // real write. So it reloads the pointer inside a ReadSection (read_reclaim.h), which
     // that pass waits for; an ordinary assignment pays nothing.
-    if (!chunk_.pending_any()) [[likely]]
+    if (nothing_pending) [[likely]]
     {
         if constexpr (is_not_bool)
         {

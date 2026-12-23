@@ -374,6 +374,11 @@ the tag's checksum to the recipe.
   library. The switch defers writes of the sequential code too, which no compression pass does, and
   these tests check what that postpones (a count of buffers, a raw export, a fold by `compress()`).
   They run with the hook off there; `CHUNK_TEST_FORCE_DEFER_EVERY=0` turns it off in such a build.
+- A write could be lost: a thread's deferred write to an element, then the chunk's constant
+  written over it by the same thread (`a[i] = 0`, `fill_range_mt()`), while another thread read
+  another element of the chunk. The constant was skipped as already there when that read applied the
+  deferred write between the two looks of the test. A window of a few nanoseconds; found by reading,
+  shown with a delay in the window. Every variant, threaded builds that compress during the regions.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.

@@ -490,17 +490,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     ///          write in program order and would replay after it, so the write
     ///          must reach the engine, whose WAW guard retires the op before the
     ///          store; otherwise the write is silently lost.
-    [[nodiscard]] bool is_first_value_equal_to(InT<T> value) const noexcept
-    {
-        return same_value(value, static_cast<T>(ChunkT::first_value)) && is_first_value() && !chunk_.pending_any();
-    }
-
-    /// @brief is_first_value_equal_to() from a loaded value pointer.
-    [[nodiscard]] bool is_first_value_equal_to(const T* values_loc, InT<T> value) const noexcept
-    {
-        return same_value(value, static_cast<T>(ChunkT::first_value)) && is_first_value(values_loc) &&
-               !chunk_.pending_any();
-    }
+    ///          pending_any() is read BEFORE the state: a thread reading another element of
+    ///          the chunk may replay the op between the two reads. In the other order the
+    ///          state is the one before the replay, the count the one after it.
+    [[nodiscard]] bool is_first_value_equal_to(InT<T> value) const noexcept;
 
     /// @brief Point this proxy at an already-known candidate flag.
     void bind_candidate_flag(std::atomic<char>* pt) noexcept

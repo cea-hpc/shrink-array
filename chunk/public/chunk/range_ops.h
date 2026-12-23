@@ -56,6 +56,7 @@
 #include "chunk/internal/write_compress_sync_policy.h" // fill_range_mt: the writer side of the Dekker handshake
 #include "chunk/internal/relaxed_element.h"            // fill_range_mt: zero_any's shared elements
 #include "chunk/internal/same_value.h"                 // same_value
+#include "chunk/internal/test_hooks.h"                 // maybe_read_delay
 
 namespace shrink_array
 {
@@ -1061,23 +1062,26 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
             // Constant fill of a chunk already at that value: nothing to write
             // (fill_range's test). Racing writers of other indices change nothing: a
             // materialisation copies the constant into the buffer. Not while an op is
-            // pending: it would replay over the fill.
+            // pending: it would replay over the fill. Read before the state, as in
+            // ProxyBase::is_first_value_equal_to().
             if constexpr (Constant)
             {
+                bool at_value = true;
+                if constexpr (requires { ch.pending_any(); })
+                {
+                    at_value = !ch.pending_any();
+                }
+                test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
                 const InT<T> fill     = static_cast<T>(value_at(lo));
                 const bool   is_first = same_value(static_cast<T>(fill), static_cast<T>(ChunkType::first_value));
-                bool         at_value = false;
                 if constexpr (is_packed_bit_v<T>)
                 {
-                    at_value = is_first ? ch.is_first_value() : ch.is_second_value();
+                    at_value = at_value && (is_first ? ch.is_first_value() : ch.is_second_value());
                 }
                 else
                 {
-                    at_value = is_first ? ch.is_first_value() : at_second_constant(arr, ch, second_index, fill);
-                }
-                if constexpr (requires { ch.pending_any(); })
-                {
-                    at_value = at_value && !ch.pending_any();
+                    at_value =
+                        at_value && (is_first ? ch.is_first_value() : at_second_constant(arr, ch, second_index, fill));
                 }
                 if (at_value)
                 {

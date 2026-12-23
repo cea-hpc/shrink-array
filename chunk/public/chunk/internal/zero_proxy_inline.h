@@ -32,6 +32,7 @@
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
 #include "chunk/log.h"                      // CHUNK_LOG, CHUNK_LOG_ALWAYS
 #include "chunk/internal/same_value.h"      // same_value
+#include "chunk/internal/test_hooks.h"      // TEST KNOB: test_hooks::maybe_read_delay
 
 namespace shrink_array
 {
@@ -935,6 +936,24 @@ zero::Proxy<T>::operator T() const noexcept
 
     // raw-read: serial build (no OpenMP, no concurrent pass)
     return values_[elem_offset_];
+}
+
+// ---------------------------------------------------------------------------
+// shrink_array::zero::Proxy<T>
+// ---------------------------------------------------------------------------
+
+// `inline`: not needed for the ODR (a template), but GCC's and Clang's inlining hint, for the
+// write fast path.
+template <typename T>
+template <typename U>
+[[nodiscard]] inline bool zero::Proxy<T>::is_constant_and_zero(const U& value) const noexcept
+{
+    if (!same_value(static_cast<T>(value), zero) || chunk_.pending_any())
+    {
+        return false;
+    }
+    test_hooks::maybe_read_delay(); // TEST KNOB (test_hooks.h)
+    return is_constant();
 }
 
 } // namespace shrink_array
