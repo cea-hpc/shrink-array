@@ -365,17 +365,20 @@ OPERATORS_COMPOUND(ShrAssign, >>=)
 OPERATORS_COMPOUND(Assign, =)
 #undef OPERATORS_COMPOUND
 
-#define OPERATORS_INC_DEC(NAME, PREFIX, POSTFIX)                            \
-    struct NAME                                                             \
-    {                                                                       \
-        static constexpr const char* name = #PREFIX "x" #POSTFIX;           \
-        template <typename T>                                               \
-        static constexpr bool valid = requires(T& x) { PREFIX x POSTFIX; }; \
-        template <typename E>                                               \
-        static decltype(auto) apply(E&& elem)                               \
-        {                                                                   \
-            return PREFIX std::forward<E>(elem) POSTFIX;                    \
-        }                                                                   \
+// Not bool: ++ and -- on a bool are ill-formed since C++17, but nvc++ 26.3 accepts them
+// as a deprecated extension, where the requires-expression alone would then ask an
+// ElementRef<bool> for an operator it rightly does not have.
+#define OPERATORS_INC_DEC(NAME, PREFIX, POSTFIX)                                                        \
+    struct NAME                                                                                         \
+    {                                                                                                   \
+        static constexpr const char* name = #PREFIX "x" #POSTFIX;                                       \
+        template <typename T>                                                                           \
+        static constexpr bool valid = !std::is_same_v<T, bool> && requires(T& x) { PREFIX x POSTFIX; }; \
+        template <typename E>                                                                           \
+        static decltype(auto) apply(E&& elem)                                                           \
+        {                                                                                               \
+            return PREFIX std::forward<E>(elem) POSTFIX;                                                \
+        }                                                                                               \
     };
 OPERATORS_INC_DEC(PreInc, ++, )
 OPERATORS_INC_DEC(PreDec, --, )

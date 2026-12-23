@@ -340,22 +340,23 @@ const std::vector<Case>& cases()
              }
              return bad;
          }},
+#ifndef __NVCOMPILER // nvc++ 26.3: no `task` reduction modifier on a worksharing loop
         {"reduction of tasks",
          [](Array<int>& arr, int r)
          {
              long bad = 0;
              int  sum = 0; // shared: a reduction variable of the loop
-#pragma omp parallel reduction(+ : bad)
+    #pragma omp parallel reduction(+ : bad)
              {
-#pragma omp for schedule(static, 13) reduction(task, + : sum)
+    #pragma omp for schedule(static, 13) reduction(task, + : sum)
                  for (int i = 0; i < n_items; ++i)
                  {
                      arr[i] = value(r, i);
                      sum += 0;
                  }
                  bad += wrong_inside(arr, r);
-#pragma omp barrier
-#pragma omp for schedule(static, 29)
+    #pragma omp barrier
+    #pragma omp for schedule(static, 29)
                  for (int i = 0; i < n_items; ++i)
                  {
                      arr[i] = value(r + 1, i);
@@ -363,6 +364,7 @@ const std::vector<Case>& cases()
              }
              return bad + sum;
          }},
+#endif
         {"taskgroup, taskwait depend",
          [](Array<int>& arr, int r)
          {
