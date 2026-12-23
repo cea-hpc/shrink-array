@@ -376,4 +376,58 @@ struct BenchArrays
     /// array_conn is of size 1 and its phases, check, stats, checksum and
     /// compression are skipped.
     bool with_conn = true;
+
+    /// @brief f(name, array) for the sixteen arrays every run has, in table order: arr1 to array_temp.
+    template <typename F>
+    void for_each_core(F&& f) const
+    {
+        f("arr1", arr1);
+        f("arr2", arr2);
+        f("arr3", arr3);
+        f("arr4", arr4);
+        f("arr5", arr5);
+        f("array_int", array_int);
+        f("array_bool", array_bool);
+        f("array_bool_bits", array_bool_bits);
+        f("array_complex", array_complex);
+        f("array_float", array_float);
+        f("array_short", array_short);
+        f("array_char", array_char);
+        f("array_long", array_long);
+        f("array_ulong", array_ulong);
+        f("array_quant", array_quant);
+        f("array_temp", array_temp);
+    }
+
+    /// @brief f(name, array) for all twenty arrays, whatever with_struct, with_mask and with_conn say.
+    template <typename F>
+    void for_each(F&& f) const
+    {
+        for_each_core(f);
+        f("array_point", array_point);
+        f("array_cell", array_cell);
+        f("array_mask", array_mask);
+        f("array_conn", array_conn);
+    }
+
+    /// @brief f(name, array) for the arrays this run uses: the core ones, then array_mask, array_conn and
+    ///        the two struct arrays unless --no_mask, --no_conn or --no_struct left them out.
+    template <typename F>
+    void for_each_present(F&& f) const
+    {
+        for_each_core(f);
+        if (with_mask)
+        {
+            f("array_mask", array_mask);
+        }
+        if (with_conn)
+        {
+            f("array_conn", array_conn);
+        }
+        if (with_struct)
+        {
+            f("array_point", array_point);
+            f("array_cell", array_cell);
+        }
+    }
 };

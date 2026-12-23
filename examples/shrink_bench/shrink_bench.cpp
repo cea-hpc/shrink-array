@@ -708,26 +708,7 @@ try
         !no_array_conn};
 
     // The end-of-life stats print these next to the table number.
-    maybe_set_debug_name(arr1, "arr1");
-    maybe_set_debug_name(arr2, "arr2");
-    maybe_set_debug_name(arr3, "arr3");
-    maybe_set_debug_name(arr4, "arr4");
-    maybe_set_debug_name(arr5, "arr5");
-    maybe_set_debug_name(array_int, "array_int");
-    maybe_set_debug_name(array_bool, "array_bool");
-    maybe_set_debug_name(array_bool_bits, "array_bool_bits");
-    maybe_set_debug_name(array_complex, "array_complex");
-    maybe_set_debug_name(array_float, "array_float");
-    maybe_set_debug_name(array_short, "array_short");
-    maybe_set_debug_name(array_char, "array_char");
-    maybe_set_debug_name(array_long, "array_long");
-    maybe_set_debug_name(array_ulong, "array_ulong");
-    maybe_set_debug_name(array_quant, "array_quant");
-    maybe_set_debug_name(array_temp, "array_temp");
-    maybe_set_debug_name(array_point, "array_point");
-    maybe_set_debug_name(array_cell, "array_cell");
-    maybe_set_debug_name(array_mask, "array_mask");
-    maybe_set_debug_name(array_conn, "array_conn");
+    bench_arrays.for_each([](const char* name, auto& arr) { maybe_set_debug_name(arr, name); });
 
     Singleton<GlobalStatsChunkList>::get_ref().print();
 

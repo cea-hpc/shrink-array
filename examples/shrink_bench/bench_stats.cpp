@@ -245,38 +245,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
             {
                 std::cout << "\n";
 
-                lbd_fill_chunk("arr1", arr1);
-                lbd_fill_chunk("arr2", arr2);
-                lbd_fill_chunk("arr3", arr3);
-                lbd_fill_chunk("arr4", arr4);
-                lbd_fill_chunk("arr5", arr5);
-
-                lbd_fill_chunk("array_int", array_int);
-                lbd_fill_chunk("array_bool", array_bool);
-                lbd_fill_chunk("array_bool_bits", array_bool_bits);
-
-                lbd_fill_chunk("array_complex", array_complex);
-
-                lbd_fill_chunk("array_float", array_float);
-                lbd_fill_chunk("array_short", array_short);
-                lbd_fill_chunk("array_char", array_char);
-                lbd_fill_chunk("array_long", array_long);
-                lbd_fill_chunk("array_ulong", array_ulong);
-                lbd_fill_chunk("array_quant", array_quant);
-                lbd_fill_chunk("array_temp", array_temp);
-                if (bench_arr.with_mask)
-                {
-                    lbd_fill_chunk("array_mask", array_mask);
-                }
-                if (bench_arr.with_conn)
-                {
-                    lbd_fill_chunk("array_conn", array_conn);
-                }
-                if (bench_arr.with_struct)
-                {
-                    lbd_fill_chunk("array_point", array_point);
-                    lbd_fill_chunk("array_cell", array_cell);
-                }
+                bench_arr.for_each_present(lbd_fill_chunk);
             }
         }
     };

@@ -252,6 +252,37 @@ void write_binary_file(const std::string& filename,
 }
 
 // -----------------------------------------------------------------------------
+// log_chunk_of — the chunk holding element k of `arr`, through `log_message`:
+// its index, k's offset inside it, and the addresses of the chunk's values
+// member, of the buffer it points to and of the element. Used by both branches
+// of read_check_binary_file (a shrink build only).
+// -----------------------------------------------------------------------------
+template <typename T, typename Arr, typename Log>
+auto log_chunk_of(Log& log_message, const Arr& arr, Int k)
+{
+    const Int   chunk_index = k / static_cast<Int>(arr.chunk_size());
+    const auto& chunk_t     = arr.get_chunk_list()[chunk_index];
+    const Int   elem_offset = k % static_cast<Int>(arr.chunk_size());
+    log_message("chunk number        : " + std::to_string(chunk_index) + "\n");
+    log_message("number inside chunk : " + std::to_string(elem_offset) + "\n");
+
+    T* raw_ptr = nullptr;
+    if constexpr (is_atomic_pointer<decltype(chunk_t.values_)>::value)
+    {
+        raw_ptr = chunk_t.values_.load(); // a std::atomic<T*>
+    }
+    else
+    {
+        raw_ptr = chunk_t.values_; // a raw pointer
+    }
+    log_message(std::format("address &values       : 0x{:x}\n", reinterpret_cast<std::uintptr_t>(&chunk_t.values_)));
+    log_message(std::format("address values       : 0x{:x}\n", reinterpret_cast<std::uintptr_t>(raw_ptr)));
+    log_message(std::format("address values[{}] : 0x{:x}\n", elem_offset,
+                            reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset])));
+    return std::pair{raw_ptr, elem_offset};
+}
+
+// -----------------------------------------------------------------------------
 // read_check_binary_file<Vec> — read back a bench dump written by
 // write_binary_file() and cross-check it against `data_check`, which may
 // be either a std::vector or a chunk array.  When the checksum mismatches (or
@@ -656,37 +687,10 @@ void read_check_binary_file(Int                idx,
                 std::cerr << "iteration: " + std::to_string(idx) + "\n";
                 if constexpr (chunk_config::is_shrink_enabled)
                 {
-                    const Int chunk_index = k / static_cast<Int>(data_check.chunk_size());
-
-                    log_message("\nchunk number        : " + std::to_string(chunk_index) + "\n");
-                    const Int elem_offset = k % static_cast<Int>(data_check.chunk_size());
-                    log_message("number inside chunk : " + std::to_string(elem_offset) + "\n");
-                    const auto& chunk_t = data_check.get_chunk_list()[chunk_index];
-                    using ValueType     = decltype(chunk_t.values_); // infer the type
-
-                    T* raw_ptr = nullptr;
-
-                    if constexpr (is_atomic_pointer<ValueType>::value)
-                    {
-                        // It's a std::atomic<T*>
-                        raw_ptr = chunk_t.values_.load();
-                    }
-                    else
-                    {
-                        // It's a raw pointer
-                        raw_ptr = chunk_t.values_;
-                    }
-                    auto addr = reinterpret_cast<std::uintptr_t>(raw_ptr);
-
-                    const std::string s0 = std::format("0x{:x}", addr);
-
-                    log_message("address values       : " + s0 + "\n");
-                    addr = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
-                    std::ostringstream oss1;
-                    oss1 << "0x" << std::hex << addr;
-                    const std::string s1        = oss1.str();
-                    const bool        is_first  = chunk_t.is_first_value();
-                    const bool        is_second = [&]
+                    const auto [raw_ptr, elem_offset] = log_chunk_of<T>(log_message, data_check, k);
+                    const auto& chunk_t   = data_check.get_chunk_list()[k / static_cast<Int>(data_check.chunk_size())];
+                    const bool  is_first  = chunk_t.is_first_value();
+                    const bool  is_second = [&]
                     {
                         if constexpr (chunk_config::use_second_value)
                         {
@@ -701,7 +705,6 @@ void read_check_binary_file(Int                idx,
                     {
                         log_message("value  = " + std::to_string(static_cast<int>(raw_ptr[elem_offset])) + "\n");
                     }
-                    log_message("address values[" + std::to_string(elem_offset) + "] : " + s1 + "\n");
 
                     if (is_first)
                     {
@@ -837,47 +840,7 @@ void read_check_binary_file(Int                idx,
 
                 if constexpr (chunk_config::is_shrink_enabled)
                 {
-                    const Int   chunk_index = k / static_cast<Int>(data_check.chunk_size());
-                    const auto& chunk_t     = data_check.get_chunk_list()[chunk_index];
-                    log_message("chunk number        : " + std::to_string(chunk_index) + "\n");
-                    const Int elem_offset = k % static_cast<Int>(data_check.chunk_size());
-                    log_message("number inside chunk : " + std::to_string(elem_offset) + "\n");
-
-                    T* raw_ptr = nullptr;
-
-                    using ValueType = decltype(chunk_t.values_);
-
-                    if constexpr (is_atomic_pointer<ValueType>::value)
-                    {
-                        // It's a std::atomic<T*>
-                        raw_ptr = chunk_t.values_.load();
-                    }
-                    else
-                    {
-                        // It's a raw pointer
-                        raw_ptr = chunk_t.values_;
-                    }
-
-                    auto               addr_values_member = reinterpret_cast<std::uintptr_t>(&chunk_t.values_);
-                    std::ostringstream oss_member;
-                    oss_member << "0x" << std::hex << addr_values_member;
-                    const std::string s_member = oss_member.str();
-
-                    log_message("address &values       : " + s_member + "\n");
-
-                    auto               addr = reinterpret_cast<std::uintptr_t>(raw_ptr);
-                    std::ostringstream oss0;
-                    oss0 << "0x" << std::hex << addr;
-                    const std::string s0 = oss0.str();
-
-                    log_message("address values       : " + s0 + "\n");
-
-                    addr = reinterpret_cast<std::uintptr_t>(&raw_ptr[elem_offset]);
-                    std::ostringstream oss1;
-                    oss1 << std::hex << &raw_ptr[elem_offset];
-                    const std::string s1 = oss1.str();
-
-                    log_message("address values[" + std::to_string(elem_offset) + "] : " + s1 + "\n");
+                    log_chunk_of<T>(log_message, data_check, k);
                 }
 
                 if constexpr (std::is_same_v<T, double> || std::is_same_v<T, float> || is_complex)
