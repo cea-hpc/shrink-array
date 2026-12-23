@@ -70,13 +70,12 @@
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
 
-#include "fast_allocators/internal/raw_memory.h"      // address_bits, load_from_bytes, store_to_bytes
-#include "fast_allocators/internal/slab_meta_heap.h"  // slab_meta: slab headers and side links
-#include "fast_allocators/internal/alloc_config.h"    // alloc_config::use_std_alloc / is_debug / threaded
-#include "fast_allocators/slab_arena.h"               // ArenaKind for op/ctx/value slab routing
-#include "fast_allocators/internal/fatal.h"           // FAST_ALLOC_FATAL
-#include "fast_allocators/internal/log_core.h"        // CHUNK_LOG, logging::enabled (the eviction trace)
-#include "fast_allocators/internal/next_power_of_2.h" // next_power_of_2, for slab_of()'s effective slab geometry
+#include "fast_allocators/internal/raw_memory.h"     // address_bits, load_from_bytes, store_to_bytes
+#include "fast_allocators/internal/slab_meta_heap.h" // slab_meta: slab headers and side links
+#include "fast_allocators/internal/alloc_config.h"   // alloc_config::use_std_alloc / is_debug / threaded
+#include "fast_allocators/slab_arena.h"              // ArenaKind for op/ctx/value slab routing
+#include "fast_allocators/internal/fatal.h"          // FAST_ALLOC_FATAL
+#include "fast_allocators/internal/log_core.h"       // CHUNK_LOG, logging::enabled (the eviction trace)
 
 namespace fast_alloc
 {

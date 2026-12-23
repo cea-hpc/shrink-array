@@ -21,7 +21,7 @@
 
 #include <sys/mman.h> // madvise, MADV_DONTNEED (advise_free_pages)
 #include <algorithm>  // std::min, std::max (slab_bytes_for)
-#include <bit>        // std::bit_width, the element-size shift
+#include <bit>        // std::bit_width (the element-size shift), std::bit_ceil (slab_bytes_for)
 #include <cstddef>    // std::ptrdiff_t, the element offsets; std::byte (the blocks)
 #include <cstdint>    // std::uintptr_t
 #include <utility>    // std::cmp_less (the element-size check), std::cmp_greater_equal
@@ -954,7 +954,7 @@ template <FreeLinks Links>
     {
         FAST_ALLOC_FATAL("slab of {} bytes: no power of two holds it", block_bytes);
     }
-    return std::max<uintptr_t>(next_power_of_2(block_bytes), SlabArena::min_slab_bytes);
+    return std::max<uintptr_t>(std::bit_ceil(block_bytes), SlabArena::min_slab_bytes);
 }
 
 // ---------------------------------------------------------------------------

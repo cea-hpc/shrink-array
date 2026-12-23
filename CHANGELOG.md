@@ -327,6 +327,18 @@ the tag's checksum to the recipe.
   compile-time constant: private since the interface freeze, no call site in the tree could reach
   them. An array's own `set_chunk_size()` (an empty array's geometry) is another method, untouched.
   Not an interface change: the names were not public.
+- Dead code, no caller in the tree: `Runtime::get_chunk_size()`, `get_modulo_chunk()` and
+  `get_block_size()` (private), `ArrayChunkBase::chunk_modulo()`,
+  `zero::Proxy::create_value(bool)`, `TCSlabPool::advise_recycled_slabs()` (chunk calls the
+  arena's `advise_recycled()` itself), and the ring-log events `lambda_async_assign` and
+  `store_value`, never logged.
+- Four one-use internal headers: `map_helper.h` (`zero_or_value_pointer_map.h` names
+  `std::map<T, int, ValueLess<T>>` itself), `next_power_of_2.h` (`std::bit_ceil`), `int_alloc.h`
+  (`svalloc` / `svfree` and their aligned forms) and `pmp_alloc.h`, whose
+  `FAST_ALLOC_PMP_MAX_THREADS`, `FAST_ALLOC_PMP_THREAD_RANK` and
+  `FAST_ALLOC_PMP_IN_PARALLEL_REGION` forwarded to `pmp::max_threads()`, `pmp::thread_rank()` and
+  `pmp::in_parallel()`, which return the same 1 / 0 / false in a serial build. Installed but
+  internal: not an interface change.
 
 ### Fixed
 

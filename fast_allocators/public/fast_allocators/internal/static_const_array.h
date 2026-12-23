@@ -51,11 +51,10 @@
 #include <mutex>   // std::mutex (ladder_mutex)
 #include <tuple>   // std::tuple, std::get, std::apply (the ladder)
 
-#include "fast_allocators/internal/raw_memory.h" // load_from_bytes, store_to_bytes
-#include "fast_allocators/internal/svalloc.h"    // fast_alloc::alignment
-#include "fast_allocators/internal/pmp_alloc.h" // FAST_ALLOC_PMP_MAX_THREADS / FAST_ALLOC_PMP_THREAD_RANK / FAST_ALLOC_PMP_IN_PARALLEL_REGION
+#include "fast_allocators/internal/raw_memory.h"  // load_from_bytes, store_to_bytes
+#include "fast_allocators/internal/svalloc.h"     // fast_alloc::alignment, svalloc, svfree (past the ladder)
+#include "fast_allocators/internal/pmp_runtime.h" // pmp::max_threads, pmp::thread_rank, pmp::in_parallel
 
-#include "fast_allocators/internal/int_alloc.h"    // int_alloc, int_free, int_alloc_align, int_free_align
 #include "fast_allocators/internal/alloc_config.h" // alloc_config::use_std_alloc
 #include "fast_allocators/tc_allocator.h"          // TCTypeAllocatorEBC
 
@@ -73,7 +72,7 @@ namespace fast_alloc
  * @warning Blocks in a filling batch are free but on no bucket's free list until
  *          the flush.
  *
- * @warning The per-rank arrays are sized once (#n_thr = FAST_ALLOC_PMP_MAX_THREADS,
+ * @warning The per-rank arrays are sized once (#n_thr = pmp::max_threads(),
  *          at the first use) and indexed unchecked: callers must bound the rank
  *          (try_free_block() frees a rank >= #n_thr's blocks at once).
  */
@@ -276,7 +275,7 @@ static_assert(SizeClassLadder::bucket_index(SizeClassLadder::max_const_block_siz
 
 /**
  * @brief Ladder front end that falls back to malloc, by size. PUBLIC API.
- * @details Try a bucket; past the top of the ladder, int_alloc()/int_free().
+ * @details Try a bucket; past the top of the ladder, svalloc()/svfree().
  *          free_block() works out which from the size.
  *
  *          Two pairs, never mixed: alloc_block()/free_block(size) when the size
@@ -298,7 +297,7 @@ struct BlkAllocator : public SizeClassLadder
     /// @brief Give back a block from alloc_block().
     /// @param ptr  The block; null is a no-op.
     /// @param size Must be the size it was allocated with -- that is what decides
-    ///        whether it goes to the ladder or to int_free().
+    ///        whether it goes to the ladder or to svfree().
     static void free_block(void* ptr, size_t size);
 
     /**

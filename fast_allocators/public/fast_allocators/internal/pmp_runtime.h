@@ -22,8 +22,8 @@
 // and the registry that gives a dense rank to a thread no team numbers.
 //
 // The one place that asks the threading runtime these questions: chunk's
-// pmp_chunk.h (CHUNK_PMP_*), pmp_alloc.h (FAST_ALLOC_PMP_*) and slab_arena.h
-// go through it. The loops and teams are in pmp_loops.h.
+// pmp_chunk.h (CHUNK_PMP_*) and fast_allocators (the size-class ladder,
+// slab_arena.h) go through it. The loops and teams are in pmp_loops.h.
 //
 // Backends: OpenMP (the default when the build compiles with OpenMP: every
 // query is the omp_* call of the same name, inlined), std (std::jthread

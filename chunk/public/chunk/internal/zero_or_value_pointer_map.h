@@ -43,7 +43,6 @@
 #include "chunk/internal/pointer_map_base.h"  // the hash map shared with zero::PointerMap
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_* — thread rank without an #ifdef _OPENMP
 #include "chunk/internal/value_less.h"        // ValueLess
-#include "chunk/internal/map_helper.h"        // ValueToIntMapHelper
 #include "chunk/internal/in_t.h"              // InT<T>
 #include "chunk/config.h"                     // build_config::any_check
 #include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED
@@ -177,7 +176,7 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>
     /// @brief Policy carrying the fast-block-compression-only array_info map.
     using ArrayInfoPolicy = ZeroOrValueArrayInfoPolicy<T, chunk_config::use_fast_block_compression>;
 
-    using MapType = ValueToIntMapHelper<T>::type;
+    using MapType = std::map<T, int, ValueLess<T>>; ///< second value -> its index
 
     static constexpr bool is_bool     = is_bool_like_v<T>; // bool and Bit (bit.h)
     static constexpr bool is_not_bool = !is_bool;
