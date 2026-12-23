@@ -1451,6 +1451,23 @@ on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
 
 ### Fixed
 
+- GPU, audit of the branch: a growth of the arena while a phase was open lost the phase's fresh
+  and lost lists (`Array::fit_lost_list()` allocated new ones without their entries). A kernel of
+  `Writer::assign`, then `expect_phase_demand()` and `writer()` again (or a growing `resize()`),
+  then `compress()` before `finish()`: a device fault ("misaligned address"), the pass settling
+  chunk numbers read from an uninitialised list. The entries are copied. Behind it, `compress()`
+  on a phase that had left appends settled the fresh buffers only: the `finish()` after the pass
+  replayed the appends over the elements a later kernel had written directly, which read the older
+  value. `compress()` now finishes such a phase first (`finish_end()`; it throws as `finish()`
+  does). `device_write_validation`, "a growth in an open phase".
+
+- GPU, `pattern`, audit of the branch: with more repeated shapes than the motif table holds (64),
+  the repeats of the last pass stayed recorded; `assign(state)` emptied the table without them, and
+  a `compress()` that runs no pass (an empty array: `resize(0)`, `assign()` of an empty state)
+  admitted them -- `make_motif` on a chunk without a buffer, a device fault ("illegal memory
+  access"). `assign()` and a `compress()` without a pass now empty the repeats.
+  `device_pattern_validation`, "more repeated shapes than the table".
+
 - The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
   under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
   `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during

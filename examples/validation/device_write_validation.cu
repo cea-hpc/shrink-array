@@ -44,6 +44,13 @@
  *          finish_all() over arrays of which one or two overflow their append-buffer: the
  *          others are finished all the same (appends replayed, fresh buffers settled), one
  *          error is rethrown as it was, two in one message naming each.
+ *
+ *          A phase left open across a growth of the arena: a kernel of Writer::assign on an
+ *          arena of 4 buffers (most writes appended), expect_phase_demand() and writer() again
+ *          (the arena and its fresh and lost lists grow), a second kernel over the same elements
+ *          (written directly now), then compress() before finish(): no device fault (the lists
+ *          had lost their entries), and every element reads the second kernel's value (the
+ *          finish() after the pass replayed the first one's appends over them).
  */
 
 #include <algorithm> // std::all_of, std::count, std::equal, std::fill, std::max, std::min, std::shuffle
@@ -478,6 +485,48 @@ void run_span_overflow(bool bare)
     sd::release(d_target);
 }
 
+/// @brief A phase left open across a growth of the arena, then compress() before finish()
+///        (the file's details). @p second: a second kernel after the growth.
+template <sd::Variant V>
+void run_growth_in_phase(bool second)
+{
+    constexpr unsigned int  S      = 256;
+    constexpr std::int64_t  chunks = 64;
+    constexpr std::int64_t  n      = chunks * S;
+    sd::Array<double, S, V> a(n, 4, 0.0, 1ULL << 15);
+    std::string             error;
+    std::vector<double>     got;
+    try
+    {
+        assign_range<S, V><<<8, 256>>>(a.writer(), 0, n, 1.0);
+        sd::synchronize();
+        a.expect_phase_demand(chunks);
+        const sd::Writer<double, S, V> w = a.writer(); // grows the arena: the phase is still open
+        if (second)
+        {
+            assign_range<S, V><<<8, 256>>>(w, 0, n, 5.0);
+            sd::synchronize();
+        }
+        (void)a.compress();
+        a.finish();
+        got = a.to_host();
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+    }
+    long bad = got.size() == static_cast<std::size_t>(n) ? 0 : 1;
+    for (std::size_t i = 0; i < got.size(); ++i)
+    {
+        bad += got[i] == (second ? 5.0 : 1.0) + static_cast<double>(i) ? 0 : 1;
+    }
+    char line[200];
+    std::snprintf(line, sizeof line, "a growth in an open phase%s, compress(), finish(): %ld wrong, %llu buffers%s%s",
+                  second ? ", a second kernel" : "", bad, a.arena().buffers(),
+                  error.empty() ? "" : ", error: ", error.c_str());
+    expect(error.empty() && bad == 0 && a.arena().buffers() >= static_cast<unsigned long long>(chunks), line);
+}
+
 } // namespace
 
 int main()
@@ -529,6 +578,11 @@ int main()
             run_span_overflow<sd::Variant::zero_any>(bare);
             run_span_overflow<zero>(bare);
             run_span_overflow<zov>(bare);
+        }
+        for (const bool second : {false, true})
+        {
+            run_growth_in_phase<sd::Variant::zero_any>(second);
+            run_growth_in_phase<zero>(second);
         }
     }
     catch (const std::exception& e)

@@ -1543,8 +1543,12 @@ void Array<T, S, V>::grow_arena(unsigned long long more, bool host_phase)
     fit_lost_list();
 }
 
-/// @details The lost list holds as many buffers as the arena: called after every growth,
-///          between phases.
+/// @details The lost list holds as many buffers as the arena: called after every growth.
+///          The entries the lists hold go to the new ones: a growth may come while a phase is
+///          open -- a kernel, then expect_phase_demand() and writer() again, or a resize(),
+///          before finish() or compress() -- and the counters still count them. Without the
+///          copy, compress() settled chunk numbers read from an uninitialised list (a device
+///          fault), and finish() gave back the lost buffers of one.
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::fit_lost_list()
 {
@@ -1555,6 +1559,13 @@ void Array<T, S, V>::fit_lost_list()
     const unsigned long long   capacity = arena_.buffers() > 0 ? arena_.buffers() : 1;
     DeviceBuffer<P*>           lost(static_cast<std::size_t>(capacity));
     DeviceBuffer<std::int64_t> fresh(static_cast<std::size_t>(capacity)); // both, or neither
+    if (lost_.get() != nullptr && lost_capacity_ > 0)
+    {
+        const auto held = static_cast<std::size_t>(lost_capacity_ < capacity ? lost_capacity_ : capacity);
+        synchronize(); // a kernel still filling the lists
+        copy(lost.get(), lost_.get(), held);
+        copy(fresh.get(), fresh_list_.get(), held);
+    }
     lost_          = std::move(lost);
     fresh_list_    = std::move(fresh);
     lost_capacity_ = capacity;
@@ -1855,7 +1866,9 @@ unsigned long long Array<T, S, V>::compress_range(std::int64_t lo, std::int64_t 
 }
 
 /// @details A fresh buffer left by a kernel without finish() would fold on its unwritten
-///          elements: settled first, from the fresh list, as counter_slot().host counts them.
+///          elements: settled first, from the fresh list, as counter_slot().host counts them;
+///          with appends, failed spans or parked buffers left too, by finish_end() (which
+///          throws as finish() does: an overflowed append-buffer, spans that need finish(f)).
 ///          After a finish() there is none (its settle emptied the count), and the scan of every
 ///          descriptor that settle() is (GH200, 2^30 elements: 70 us an array, as much as the pass
 ///          itself) is not run for nothing (GH200 and MI300A, kokkos_shrink_bench's small
@@ -1863,11 +1876,21 @@ unsigned long long Array<T, S, V>::compress_range(std::int64_t lo, std::int64_t 
 template <typename T, unsigned int S, Variant V>
 void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
 {
-    c_end   = c_end < 0 || c_end > n_chunks_ ? n_chunks_ : c_end;
-    c_begin = c_begin < 0 ? 0 : c_begin;
-    if (seen_->fresh != 0)
+    c_end                       = c_end < 0 || c_end > n_chunks_ ? n_chunks_ : c_end;
+    c_begin                     = c_begin < 0 ? 0 : c_begin;
+    const WriteCounters& left   = *seen_;
+    const bool           parked = left.n_lost != 0 || left.cas_lost != cas_lost_seen_;
+    if (left.n_append != 0 || left.n_failed != 0 || parked)
     {
-        settle_listed(seen_->fresh); // past the list's capacity: settle()'s scan
+        // The kernel without finish() left more than fresh buffers: the phase is finished here.
+        // Settling alone cleared the `written` bits, and the finish() that came after the pass
+        // replayed the appends over the elements written directly after them: the older value
+        // read back.
+        finish_end();
+    }
+    else if (left.fresh != 0)
+    {
+        settle_listed(left.fresh); // past the list's capacity: settle()'s scan
     }
     zero(folds_, 1);
     arena_.normalise();
@@ -1884,6 +1907,10 @@ void Array<T, S, V>::compress_begin(std::int64_t c_begin, std::int64_t c_end)
             kernels::compress_chunks<T, S, V><<<static_cast<unsigned int>(blocks < 65536 ? blocks : 65536), 256>>>(
                 desc_.get(), n_, arena_.ref(), second_, fold_only(), folds_, born_.get(), c_begin, c_end);
         }
+    }
+    else if constexpr (V == Variant::pattern)
+    {
+        zero(rep_count_.get(), 1); // no pass: no repeat for compress_end() to admit, not the last pass's
     }
 }
 
@@ -2117,6 +2144,10 @@ void Array<T, S, V>::assign(const ArrayState<T>& state)
     {
         n_motifs_ = 0; // every chunk is replaced: the table with them
         motif_hash_host_.clear();
+        // The repeats the last pass recorded name chunks of the array replaced: with the table
+        // full they had stayed, and a compress() that runs no pass (an empty array) admitted
+        // them into the emptied table -- make_motif on a chunk without a buffer, a device fault.
+        zero(rep_count_.get(), 1);
     }
     for (std::size_t c = 0; c < nc; ++c)
     {

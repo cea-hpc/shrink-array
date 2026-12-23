@@ -37,15 +37,24 @@
  *             host registry's), and assign(state) over an array with motifs;
  *          8. a partial last chunk (stays materialised) and random data (no motif admitted).
  *          Every step compares every element with the mirror.
+ *
+ *          Then, S = 256: more repeated shapes (70) than the motif table holds (64), two
+ *          passes (the second records the shapes left, which a full table does not admit),
+ *          resize(0), assign() of an empty state (the table emptied) and compress(): no pass
+ *          runs, and none of the last pass's repeats is admitted (make_motif on a chunk
+ *          without a buffer: a device fault); the array then takes a resize() and reads it.
  */
 
 #include <cstdint>   // std::int64_t
 #include <cstdio>    // std::printf, std::snprintf
+#include <exception> // std::exception
 #include <random>    // std::mt19937_64
+#include <string>    // std::string
 #include <vector>    // std::vector
 
-#include "chunk/device/array.h"   // device::Array, Writer, Variant::pattern
-#include "chunk/device/backend.h" // synchronize
+#include "chunk/device/array.h"     // device::Array, Writer, Variant::pattern
+#include "chunk/device/backend.h"   // allocate, copy, release, synchronize
+#include "chunk/device/range_ops.h" // copy_range
 
 namespace sd = shrink_array::device;
 
@@ -151,8 +160,11 @@ long wrong(const sd::Array<T, S, P>& a, const std::vector<T>& mirror)
 }
 
 template <typename T>
-void step(const char* what, const sd::Array<T, S, P>& a, const std::vector<T>& mirror, long long mat_expected,
-          int motifs_expected)
+void step(const char*               what,
+          const sd::Array<T, S, P>& a,
+          const std::vector<T>&     mirror,
+          long long                 mat_expected,
+          int                       motifs_expected)
 {
     const long               bad = wrong(a, mirror);
     const unsigned long long mat = a.materialised();
@@ -195,7 +207,7 @@ void run(T base, const char* type)
     std::vector<char> touched(static_cast<std::size_t>(chunks), 0);
     for (std::int64_t i = 0; i < n; i += stride)
     {
-        mirror[static_cast<std::size_t>(i)] = static_cast<T>(-i - 1);
+        mirror[static_cast<std::size_t>(i)]      = static_cast<T>(-i - 1);
         touched[static_cast<std::size_t>(i / S)] = 1;
     }
     long long n_touched = 0;
@@ -261,7 +273,7 @@ void run(T base, const char* type)
     // 7. image() and Array(state).
     {
         const shrink_array::ArrayImage<T> img     = a.image();
-        long long               n_motif = 0;
+        long long                         n_motif = 0;
         for (const auto& cs : img.state.chunks)
         {
             n_motif += cs.kind == shrink_array::ChunkKind::motif ? 1 : 0;
@@ -275,9 +287,9 @@ void run(T base, const char* type)
         step("7. then compress(): nothing to find", b, mirror, 0, 1);
         // A state whose motif is not normalised (a host pattern array's registry holds the
         // chunk's own values, offset 0): the same chunks, motif + 7, offset - 7.
-        std::vector<T>                    shifted(S);
-        shrink_array::ArrayState<T>       st = img.state;
-        const T*                          src = nullptr;
+        std::vector<T>              shifted(S);
+        shrink_array::ArrayState<T> st  = img.state;
+        const T*                    src = nullptr;
         for (auto& cs : st.chunks)
         {
             if (cs.kind == shrink_array::ChunkKind::motif)
@@ -330,6 +342,58 @@ void run(T base, const char* type)
     }
 }
 
+/// @brief The repeats a pass recorded and a full table left, after the array is emptied and
+///        its table reset (the file's details).
+void run_stale_repeats()
+{
+    std::printf("[more repeated shapes than the table, then an empty state]\n");
+    constexpr unsigned int S      = 256;
+    constexpr std::int64_t shapes = 70;
+    constexpr std::int64_t chunks = 2 * shapes;
+    constexpr std::int64_t n      = chunks * S;
+    using Arr                     = sd::Array<int, S, sd::Variant::pattern>;
+    char             line[200];
+    Arr              a(n);
+    std::vector<int> h(static_cast<std::size_t>(n));
+    for (std::int64_t c = 0; c < chunks; ++c)
+    {
+        for (std::int64_t j = 0; j < S; ++j)
+        {
+            h[static_cast<std::size_t>(c * S + j)] = static_cast<int>((j * (c % shapes + 1)) % 97 + 1000 * c);
+        }
+    }
+    int* const d = sd::allocate<int>(h.size());
+    sd::copy(d, h.data(), h.size());
+    sd::copy_range(a, 0, n, d);
+    sd::release(d);
+    (void)a.compress();
+    (void)a.compress();
+    std::snprintf(line, sizeof line, "%lld shapes twice each, two passes: %d motifs, %llu chunks materialised",
+                  static_cast<long long>(shapes), a.motif_count(), a.materialised());
+    expect(a.motif_count() == Arr::max_motifs && a.materialised() == 2 * (shapes - Arr::max_motifs) && a.to_host() == h,
+           line);
+    std::string error;
+    try
+    {
+        a.resize(0);
+        shrink_array::ArrayState<int> empty{};
+        empty.chunk_size = S;
+        a.assign(empty);
+        const unsigned long long folded = a.compress();
+        std::snprintf(line, sizeof line, "resize(0), assign(empty state), compress(): %llu folded, %d motifs", folded,
+                      a.motif_count());
+        expect(folded == 0 && a.motif_count() == 0, line);
+        a.resize(4 * S, 3);
+        expect(a.to_host() == std::vector<int>(4 * S, 3), "then resize(4S, 3): every element reads 3");
+    }
+    catch (const std::exception& e)
+    {
+        error = e.what();
+    }
+    std::snprintf(line, sizeof line, "no device error%s%s", error.empty() ? "" : ": ", error.c_str());
+    expect(error.empty(), line);
+}
+
 } // namespace
 
 int main()
@@ -337,6 +401,7 @@ int main()
     run<int>(0, "int");
     run<int>(-1000000, "int, negative base");
     run<long long>(-(5LL << 32), "long long");
+    run_stale_repeats();
     std::printf("%s: %d failure(s)\n", g_failures == 0 ? "PASSED" : "FAILED", g_failures);
     return g_failures == 0 ? 0 : 1;
 }
