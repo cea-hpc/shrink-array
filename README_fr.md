@@ -178,7 +178,7 @@ de 256 threads et de plus de threads que de cœurs demande `CHUNK_THREAD_CAPACIT
 est fourni avec la bibliothèque, qui ne dépend pas de TBB : c'est au programme de se lier à TBB.
 
 ```cmake
-find_package(shrink_array 0.4 REQUIRED)
+find_package(shrink_array 0.5 REQUIRED)
 find_package(TBB REQUIRED)
 target_link_libraries(my_app PRIVATE shrink_array::zero_any TBB::tbb)
 ```
@@ -388,7 +388,7 @@ d'autres machines, les nœuds de calcul d'un cluster par exemple, ajoutez
 Puis, dans votre projet :
 
 ```cmake
-find_package(shrink_array 0.4 REQUIRED)            # -DCMAKE_PREFIX_PATH=<préfixe d'installation>
+find_package(shrink_array 0.5 REQUIRED)            # -DCMAKE_PREFIX_PATH=<préfixe d'installation>
 target_link_libraries(my_app PRIVATE shrink_array::zero_any)
 ```
 
