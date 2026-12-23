@@ -58,10 +58,10 @@ class RechunkGeometryScope
     {
         restore();
     }
-    RechunkGeometryScope(const RechunkGeometryScope&)            = delete;
-    RechunkGeometryScope& operator=(const RechunkGeometryScope&) = delete;
-    RechunkGeometryScope(RechunkGeometryScope&&)                 = delete;
-    RechunkGeometryScope& operator=(RechunkGeometryScope&&)      = delete;
+    RechunkGeometryScope(const RechunkGeometryScope&)            = delete ("a scope: it restores the chunk size once");
+    RechunkGeometryScope& operator=(const RechunkGeometryScope&) = delete ("a scope: it restores the chunk size once");
+    RechunkGeometryScope(RechunkGeometryScope&&)                 = delete ("a scope: it restores the chunk size once");
+    RechunkGeometryScope& operator=(RechunkGeometryScope&&)      = delete ("a scope: it restores the chunk size once");
 
     /// @brief Put both sizes back now.
     void restore() const noexcept

@@ -93,10 +93,10 @@ class BufferParker
             own_->reserve(std::max(needed, 2 * own_->capacity()));
         }
     }
-    BufferParker(const BufferParker&)            = delete;
-    BufferParker& operator=(const BufferParker&) = delete;
-    BufferParker(BufferParker&&)                 = delete;
-    BufferParker& operator=(BufferParker&&)      = delete;
+    BufferParker(const BufferParker&)            = delete ("a scope: it counts and publishes its parked buffers once");
+    BufferParker& operator=(const BufferParker&) = delete ("a scope: it counts and publishes its parked buffers once");
+    BufferParker(BufferParker&&)                 = delete ("a scope: it counts and publishes its parked buffers once");
+    BufferParker& operator=(BufferParker&&)      = delete ("a scope: it counts and publishes its parked buffers once");
     /// @brief Hand the count of the misplaced buffers over.
     ~BufferParker()
     {

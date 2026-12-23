@@ -155,11 +155,10 @@ class RebuildState
         g_in_rechunk_rebuild.store(false, std::memory_order_release);
         chunk_pmp_set_schedule(caller_schedule_);
     }
-    // A scope: neither copied nor moved.
-    RebuildState(const RebuildState&)            = delete;
-    RebuildState& operator=(const RebuildState&) = delete;
-    RebuildState(RebuildState&&)                 = delete;
-    RebuildState& operator=(RebuildState&&)      = delete;
+    RebuildState(const RebuildState&)            = delete ("a scope: it restores the process state once");
+    RebuildState& operator=(const RebuildState&) = delete ("a scope: it restores the process state once");
+    RebuildState(RebuildState&&)                 = delete ("a scope: it restores the process state once");
+    RebuildState& operator=(RebuildState&&)      = delete ("a scope: it restores the process state once");
 
   private:
     ChunkPmpSchedule caller_schedule_ = chunk_pmp_get_schedule();

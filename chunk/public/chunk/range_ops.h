@@ -1128,10 +1128,10 @@ class ThreadBuffer
             cache_->lent = false;
         }
     }
-    ThreadBuffer(const ThreadBuffer&)            = delete;
-    ThreadBuffer& operator=(const ThreadBuffer&) = delete;
-    ThreadBuffer(ThreadBuffer&&)                 = delete;
-    ThreadBuffer& operator=(ThreadBuffer&&)      = delete;
+    ThreadBuffer(const ThreadBuffer&)            = delete ("a loan of the thread's buffer, given back once");
+    ThreadBuffer& operator=(const ThreadBuffer&) = delete ("a loan of the thread's buffer, given back once");
+    ThreadBuffer(ThreadBuffer&&)                 = delete ("a loan of the thread's buffer, given back once");
+    ThreadBuffer& operator=(ThreadBuffer&&)      = delete ("a loan of the thread's buffer, given back once");
 
     [[nodiscard]] V* data() const noexcept
     {

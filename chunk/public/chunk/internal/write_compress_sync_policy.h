@@ -329,7 +329,7 @@ inline void choose_next_phase_protocol() noexcept
 
         static double ns_per_request = 0.0; // last asymmetric phase's
 
-        [[maybe_unused]] const ChoiceGuard guard;
+        const ChoiceGuard _; // P2169: unnamed, alive to the end of the scope
 
         const auto now      = std::chrono::steady_clock::now();
         const auto requests = phase_heavy_requests.exchange(0, std::memory_order_relaxed);

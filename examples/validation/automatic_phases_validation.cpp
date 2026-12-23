@@ -102,10 +102,10 @@ struct ForcedDeferrals
     {
         test_hooks::force_defer_every = saved;
     }
-    ForcedDeferrals(const ForcedDeferrals&)            = delete;
-    ForcedDeferrals& operator=(const ForcedDeferrals&) = delete;
-    ForcedDeferrals(ForcedDeferrals&&)                 = delete;
-    ForcedDeferrals& operator=(ForcedDeferrals&&)      = delete;
+    ForcedDeferrals(const ForcedDeferrals&)            = delete ("a scope: it restores the hook once");
+    ForcedDeferrals& operator=(const ForcedDeferrals&) = delete ("a scope: it restores the hook once");
+    ForcedDeferrals(ForcedDeferrals&&)                 = delete ("a scope: it restores the hook once");
+    ForcedDeferrals& operator=(ForcedDeferrals&&)      = delete ("a scope: it restores the hook once");
 
     unsigned saved = test_hooks::force_defer_every;
 };

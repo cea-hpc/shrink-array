@@ -151,10 +151,10 @@ inline thread_local bool        t_overflow = false;   ///< This thread found no 
 struct SlotReturn
 {
     SlotReturn() noexcept                    = default;
-    SlotReturn(const SlotReturn&)            = delete;
-    SlotReturn& operator=(const SlotReturn&) = delete;
-    SlotReturn(SlotReturn&&)                 = delete;
-    SlotReturn& operator=(SlotReturn&&)      = delete;
+    SlotReturn(const SlotReturn&)            = delete ("one per thread: it gives the slot back once");
+    SlotReturn& operator=(const SlotReturn&) = delete ("one per thread: it gives the slot back once");
+    SlotReturn(SlotReturn&&)                 = delete ("one per thread: it gives the slot back once");
+    SlotReturn& operator=(SlotReturn&&)      = delete ("one per thread: it gives the slot back once");
 
     ~SlotReturn();
 };
@@ -175,10 +175,7 @@ inline ReaderSlot* claim_slot() noexcept
         }
         // Raised, or seen raised, before the announce and its fence: the grace
         // period then walks this slot.
-        for (int n = g_nslots.load(std::memory_order_acquire);
-             n <= i && !g_nslots.compare_exchange_weak(n, i + 1, std::memory_order_acq_rel, std::memory_order_acquire);)
-        {
-        }
+        g_nslots.fetch_max(i + 1, std::memory_order_acq_rel);
         [[maybe_unused]] thread_local const SlotReturn at_thread_exit;
         t_slot = &slot;
         return t_slot;
