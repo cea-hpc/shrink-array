@@ -109,7 +109,6 @@ void CompressCandidates<ChunkT, T>::resize_lists()
         if constexpr (IsZeroOrValue<ChunkT, T>)
         {
             zero_or_value_candidates_map_thr.resize(nthr);
-            zero_or_value_candidates_thr.resize(nthr);
         }
 
         // Specific to zero_any: Per-chunk secondary value compression
@@ -203,8 +202,6 @@ std::size_t CompressCandidates<ChunkT, T>::count_candidates([[maybe_unused]] int
                     count += list ? list->size() : 0;
                 }
             }
-            // Not zero_or_value_candidates_thr: its lists are the empty ones the map's are
-            // copied from, one per second-value index, and would be counted as candidates.
         }
         else if constexpr (IsZeroAnyFamily<ChunkT, T>)
         {

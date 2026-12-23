@@ -216,16 +216,6 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>
         return entries_.size();
     }
 
-    /**
-     * @brief Replaces the value and index of an existing entry with the same key.
-     *
-     * @param key Pointer key to match.
-     * @param val New value to assign.
-     * @param second_index New index to assign.
-     * @note A key that is not registered is an invariant failure (CHUNK_INVARIANT_FAILED: message, then abort).
-     */
-    void replace_all_other_elm(Key key, InT<T> val, int second_index) noexcept;
-
     /// @brief Record that second value @p key sits at index @p second_index of the
     ///        shared value table.
     void insert_second_value_idx(InT<T> key, int second_index)

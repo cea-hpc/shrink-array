@@ -210,6 +210,8 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
      * @param sec_value value chunks may now compress to
      * @param message   log the warnings: useless for bool, T{} ignored on an array without
      *                  a second value
+     * @throws std::bad_alloc the array then keeps its elements and its old second value, and
+     *         the same call can be made again.
      * @warning second_value blocks never move and are never released: a live chunk
      *          of another array may hold the address as its `values`. One block
      *          per distinct value declared, plus a candidate list per thread.
@@ -323,10 +325,11 @@ class Array : public SecondValueArrayBase<Array<T, IntType>>,
     // The steps of set_second_value().
     /// @brief Give every chunk compressed to the OLD second value a buffer of its own, filled with it.
     void give_old_second_value_chunks_a_buffer(const T& sec_value);
-    /// @brief Install @p sec_value (not T{}) as this array's second value: its index, block and candidate lists.
-    void install_second_value(const T& sec_value);
-    /// @brief bool and Bit: install `true` as the second value.
-    void install_bool_second_value(const T& sec_value);
+    /// @brief The index of @p sec_value (not T{}, not bool), registered with its block, record and
+    ///        candidate lists if it is new. Leaves this array alone; std::bad_alloc: still unknown.
+    int find_or_register_second_value(const T& sec_value);
+    /// @brief Give every rank a candidate list for @p value, where it has none (threaded builds).
+    void create_missing_candidate_lists(const T& value);
 
     // The steps of compress_int(), in the order it runs them.
     /// @brief Drain the pending compression list first, outside a region, so a queued compression is not a miss.

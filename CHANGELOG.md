@@ -393,6 +393,11 @@ the tag's checksum to the recipe.
 - `zero::Array<Bit>` compiled, and its destruction zeroed memory past its buffers: the elements
   of other arrays were lost. It is refused at compile time, as is `zero_any::Array<Bit>`, with a
   message that names `BitArray` (`chunk/bit_array.h`), which is not affected.
+- `zero_or_value::Array::set_second_value()` that runs out of memory: the array keeps its old second
+  value, and the call can be made again. The new value could stay half registered: `second_value()`
+  gave it although the call had failed, and no array declaring it compressed its chunks any more,
+  for the rest of the program. A `zero_or_value` array whose construction ran out of memory could
+  also make a later one crash.
 - An array built after `release_chunk_pools()` (static geometry, `zero_or_value` and `zero_any`,
   threaded builds) parks its buffers again: the call destroyed the per-thread lists themselves, and a
   later array's buffers were pushed onto destroyed vectors. The lists now give their storage back and

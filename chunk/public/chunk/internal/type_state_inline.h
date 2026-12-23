@@ -253,8 +253,6 @@ void TypeState<ChunkT, T>::compute_max_parked_buffers()
 template <template <typename> typename ChunkT, typename T>
 void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
 {
-    auto& global_stats = Singleton<GlobalStatsChunkList>::get_ref();
-
     // Take the tuning constants from THIS manager's own variant: they differ a great deal
     // (see ChunkDef / zero_or_value::ChunkDef / zero_any::ChunkDef). The value is divided by the thread count, so at
     // high thread counts the floor IS the threshold. Another variant's higher floor means a
@@ -272,10 +270,11 @@ void TypeState<ChunkT, T>::compute_size_max_number_of_chunk_to_check_compress()
     const size_t element_size = sizeof(std::tuple<ChunkT<T>*, int, int>);
 
     // A line of the memory report: given up without memory, resize() and the
-    // destructors call this once the array has changed.
+    // destructors call this once the array has changed. get_ref() too: the first call allocates.
     try
     {
-        global_stats.record(type_name<ChunkT<T>>(), total_chunk_create, threshold, element_size);
+        Singleton<GlobalStatsChunkList>::get_ref().record(type_name<ChunkT<T>>(), total_chunk_create, threshold,
+                                                          element_size);
     }
     catch (const std::bad_alloc&) // NOLINT(bugprone-empty-catch): see above
     {
