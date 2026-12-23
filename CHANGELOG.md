@@ -390,6 +390,8 @@ the tag's checksum to the recipe.
   another element of the chunk. The constant was skipped as already there when that read applied the
   deferred write between the two looks of the test. A window of a few nanoseconds; found by reading,
   shown with a delay in the window. Every variant, threaded builds that compress during the regions.
+- A program that includes only `chunk/zero_or_value_array.h` compiles again in a check build with the
+  dynamic geometry: `range_ops.h` called a function declared after it.
 - `zero_or_value::Array::compress()` called by the team inside a region: a thread already back from the
   call and reading the array could get a value of another array. The buffers of the chunks it compressed
   were released without waiting for the readers, as the other passes do.

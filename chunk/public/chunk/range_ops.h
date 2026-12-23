@@ -68,6 +68,9 @@ struct CompressionManager;
 
 namespace internal
 {
+// Declared only, as above (zero_or_value_proxy_inline.h): the check builds' second_value_info().
+template <typename Derived, typename Ptr, typename ArrayInfo>
+void verify_armed_second_value_mirror(Ptr ptr, const ArrayInfo& armed);
 
 /**
  * @brief Can this variant be raw-filled, or must every element go through the
