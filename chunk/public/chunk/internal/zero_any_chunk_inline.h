@@ -708,20 +708,8 @@ void zero_any::ChunkImpl<T, Derived>::classify_rank_candidates([[maybe_unused]] 
 template <typename T, typename ChunkT>
 void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank) noexcept
 {
-    // 1000 pauses, then a yield (cpu_pause.h): a pause alone spins out a whole time slice
+    // 1000 pauses, then a yield (spin_wait_while, cpu_pause.h): a pause alone spins out a whole time slice
     // when the pass holding the mark waits for a core (more threads than cores).
-    auto relax = [spins = 0]() mutable
-    {
-        if (++spins > 1000)
-        {
-            std::this_thread::yield();
-            spins = 0;
-        }
-        else
-        {
-            CHUNK_CPU_PAUSE();
-        }
-    };
     if constexpr (chunk_config::use_chunk_steal_mark)
     {
         using Policy = WriteCompressSyncPolicy<typename ChunkTraits<ChunkT>::ProxyType>;
@@ -729,17 +717,11 @@ void wait_before_materialise(const ChunkT& chunk, [[maybe_unused]] int thr_rank)
         {
             return; // our own write session: the pass holding the mark is parked on our flag
         }
-        while (chunk.steal_marked())
-        {
-            relax();
-        }
+        spin_wait_while([&chunk] { return chunk.steal_marked(); });
     }
     else
     {
-        while (CompressionManager<T, ChunkT>::is_hard_compression_inflight())
-        {
-            relax();
-        }
+        spin_wait_while([] { return CompressionManager<T, ChunkT>::is_hard_compression_inflight(); });
     }
 }
 

@@ -98,7 +98,7 @@
 #include "chunk/config.h"                              // build_config::threaded
 #include "chunk/internal/abi_settings.h"               // CHUNK_READ_RECLAIM_SLOTS
 #include "chunk/internal/chunk_size_policy.h"          // t_active_chunk_size / t_alloc_key, restored per released block
-#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE
+#include "chunk/internal/cpu_pause.h"                  // CHUNK_CPU_PAUSE, spin_wait_while
 #include "chunk/internal/def_force_inline.h"           // CHUNK_FORCE_INLINE (retry_after, retry, fold)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::heavy_barrier / asymmetric_active
 
@@ -349,25 +349,10 @@ inline void wait_for_readers() noexcept
         {
             continue;
         }
-        for (int spins = 0; g_slots[i].seq.load(std::memory_order_acquire) == seq;)
-        {
-            CHUNK_CPU_PAUSE();
-            if (++spins == 1000)
-            {
-                std::this_thread::yield(); // the reader may have been preempted on this CPU
-                spins = 0;
-            }
-        }
+        // The yield: the reader may have been preempted on this CPU.
+        spin_wait_while([&] { return g_slots[i].seq.load(std::memory_order_acquire) == seq; });
     }
-    for (int spins = 0; g_overflow_readers.load(std::memory_order_acquire) != 0;)
-    {
-        CHUNK_CPU_PAUSE();
-        if (++spins == 1000)
-        {
-            std::this_thread::yield();
-            spins = 0;
-        }
-    }
+    spin_wait_while([] { return g_overflow_readers.load(std::memory_order_acquire) != 0; });
 }
 
 /// @brief A released buffer with what its release needs: the chunk (for the type), the
