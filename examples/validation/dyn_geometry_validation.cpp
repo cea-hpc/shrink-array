@@ -312,7 +312,7 @@ static int run_body(int argc, char** argv)
 
     println("\n[{}] {}", variant_name(),
             fails == 0 ? "=== ALL GEOMETRIES ROUND-TRIP ===" : "=== GEOMETRY FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 int run(int argc, char** argv)

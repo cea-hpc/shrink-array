@@ -247,7 +247,7 @@ int run(int argc, char** argv)
     }
 
     println("\n[{}] {}", variant_name(), fails == 0 ? "=== STALE PROXY OK ===" : "=== STALE PROXY FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::stale_proxy_validation

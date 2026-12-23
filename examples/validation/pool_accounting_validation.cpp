@@ -523,7 +523,7 @@ int run(int argc, char** argv)
 
     println("\n[{}] {}", variant_name(),
             g_fails == 0 ? "=== POOL ACCOUNTING OK, TEARDOWN OK ===" : "=== POOL ACCOUNTING FAILURES ===");
-    return g_fails;
+    return g_fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::pool_accounting_validation

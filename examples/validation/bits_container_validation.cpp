@@ -865,7 +865,7 @@ int run(int argc, char** argv)
     Runtime::shutdown();
 
     println("[bits] {}", fails == 0 ? "=== ALL CHECKS PASSED ===" : "=== FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::bits_container_validation

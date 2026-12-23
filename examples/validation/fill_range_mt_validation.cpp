@@ -428,7 +428,7 @@ static int run_body(int argc, char** argv)
                       run_partial_span_queueing<std::complex<double>>("std::complex<double>") +
                       run_partial_span_queueing<PlainPair>("PlainPair");
     println("[{}] === {} ===", variant_name(), fails ? "FILL_RANGE_MT FAILED" : "FILL_RANGE_MT OK");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 int run(int argc, char** argv)

@@ -590,7 +590,7 @@ int run(int argc, char** argv)
     Runtime::shutdown();
 
     println("\n[{}] {}", variant_name(), fails == 0 ? "=== SIGNED ZERO OK ===" : "=== SIGNED ZERO FAILURES ===");
-    return fails;
+    return fails == 0 ? 0 : 1; // a count could read as 77 (skipped) or wrap to 0 mod 256
 }
 
 } // namespace validation::signed_zero_validation
