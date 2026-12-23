@@ -169,10 +169,10 @@ struct AfterBarrier
     {
         at_barrier();
     }
-    AfterBarrier(const AfterBarrier&)            = delete;
-    AfterBarrier& operator=(const AfterBarrier&) = delete;
-    AfterBarrier(AfterBarrier&&)                 = delete;
-    AfterBarrier& operator=(AfterBarrier&&)      = delete;
+    AfterBarrier(const AfterBarrier&)            = delete ("a scope guard: a copy would run the barrier work twice");
+    AfterBarrier& operator=(const AfterBarrier&) = delete ("a scope guard: a copy would run the barrier work twice");
+    AfterBarrier(AfterBarrier&&)                 = delete ("a scope guard: a copy would run the barrier work twice");
+    AfterBarrier& operator=(AfterBarrier&&)      = delete ("a scope guard: a copy would run the barrier work twice");
 };
 
 /// @brief A region of the program: its body, and what the library does around it.

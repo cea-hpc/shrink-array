@@ -31,7 +31,7 @@
 #ifdef _OPENMP
     #include <omp.h> // omp_set_schedule
 #endif
-#include <functional> // std::function
+#include <functional> // std::copyable_function
 #include <utility>    // std::as_const
 #include <vector>     // std::vector
 
@@ -66,8 +66,9 @@ int value(int round, int index)
 
 struct Case
 {
-    const char*                           name;
-    std::function<long(Array<int>&, int)> run; ///< writes round r then r + 1; the wrong reads seen inside
+    const char* name;
+    std::copyable_function<long(Array<int>&, int) const>
+        run; ///< writes round r then r + 1; the wrong reads seen inside
 };
 
 /// Reads the whole array back inside the region: every rank reads the others' writes.

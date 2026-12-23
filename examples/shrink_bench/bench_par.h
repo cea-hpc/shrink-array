@@ -1398,10 +1398,7 @@ inline void run_team_task(void (*task)(std::uint64_t),
         }
         else if (ts.gen.load(std::memory_order_acquire) == gen)
         {
-            long long cur = ts.last_ns.load(std::memory_order_relaxed);
-            while (cur < d && !ts.last_ns.compare_exchange_weak(cur, d, std::memory_order_acq_rel))
-            {
-            }
+            ts.last_ns.fetch_max(d, std::memory_order_acq_rel);
             ts.came.fetch_add(1, std::memory_order_acq_rel);
         }
     }

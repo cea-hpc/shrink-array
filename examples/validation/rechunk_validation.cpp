@@ -56,7 +56,7 @@
 #include <cstdio>      // std::fprintf, stderr
 #include <cstring>     // std::strcmp
 #include <expected>    // std::expected (the try_ forms' refusals)
-#include <functional>  // std::function
+#include <functional>  // std::copyable_function
 #include <limits>      // std::numeric_limits (index-split)
 #include <memory>      // std::make_unique (the reference values)
 #include <string>      // std::string
@@ -995,9 +995,9 @@ double sliced_second_value_mix(long i)
 
 struct Case
 {
-    const char*          name;
-    unsigned             start_size;
-    std::function<int()> run;
+    const char*                         name;
+    unsigned                            start_size;
+    std::copyable_function<int() const> run;
 };
 
 /// @brief Declare @p size as the ambient geometry, to the arrays AND to the

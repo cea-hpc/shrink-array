@@ -308,10 +308,10 @@ struct ChoiceGuard
     {
         leave_choice();
     }
-    ChoiceGuard(const ChoiceGuard&)            = delete;
-    ChoiceGuard& operator=(const ChoiceGuard&) = delete;
-    ChoiceGuard(ChoiceGuard&&)                 = delete;
-    ChoiceGuard& operator=(ChoiceGuard&&)      = delete;
+    ChoiceGuard(const ChoiceGuard&)            = delete ("a scope guard: a copy would end the choice twice");
+    ChoiceGuard& operator=(const ChoiceGuard&) = delete ("a scope guard: a copy would end the choice twice");
+    ChoiceGuard(ChoiceGuard&&)                 = delete ("a scope guard: a copy would end the choice twice");
+    ChoiceGuard& operator=(ChoiceGuard&&)      = delete ("a scope guard: a copy would end the choice twice");
 };
 
 /**

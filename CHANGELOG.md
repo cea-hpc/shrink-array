@@ -149,6 +149,11 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- cpp26: `CHUNK_VALUE_IDENTITY`'s comparison, hash and order, and the part-wise relaxed access of
+  `zero_any`, go through structured binding packs (`const auto [... part] = parts`) instead of an
+  `index_sequence`; the recursion behind the order is gone. `shrink_bench` takes its two remaining running
+  extrema with `fetch_max` / `fetch_min`, two validation harnesses hold `std::copyable_function`,
+  and the deletes added under `chunk/` since give their reason. No behaviour change.
 - `compile_all.sh`, when the memory limits the number of compilers: they are admitted by the memory
   really free (`scripts/memory_gate.py`) instead of a worst-case budget each, 6 GB for an ASan job
   when most files peak at 1 to 3 GB. The peaks measured are kept in `.compile_peaks.json`, in the

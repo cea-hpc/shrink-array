@@ -210,13 +210,10 @@ template <typename T>
     }
     else
     {
-        T          out;
-        auto       dst = ValueIdentity<T>::mut_parts(out);
-        const auto src = ValueIdentity<T>::mut_parts(*const_cast<T*>(ptr)); // NOSONAR(cpp:S859) read only
-        [&]<std::size_t... I>(std::index_sequence<I...> /*seq*/)
-        {
-            ((std::get<I>(dst) = load_parts_relaxed(&std::get<I>(src))), ...);
-        }(std::make_index_sequence<std::tuple_size_v<decltype(dst)>>{});
+        T out;
+        const auto [... dst] = ValueIdentity<T>::mut_parts(out);
+        const auto [... src] = ValueIdentity<T>::mut_parts(*const_cast<T*>(ptr)); // NOSONAR(cpp:S859) read only
+        ((dst = load_parts_relaxed(&src)), ...);
         return out;
     }
 }
@@ -249,12 +246,9 @@ void store_parts_relaxed(T* ptr, const T& value) noexcept
     }
     else
     {
-        auto       dst = ValueIdentity<T>::mut_parts(*ptr);
-        const auto src = ValueIdentity<T>::mut_parts(const_cast<T&>(value)); // NOSONAR(cpp:S859) read only
-        [&]<std::size_t... I>(std::index_sequence<I...> /*seq*/)
-        {
-            (store_parts_relaxed(&std::get<I>(dst), std::get<I>(src)), ...);
-        }(std::make_index_sequence<std::tuple_size_v<decltype(dst)>>{});
+        const auto [... dst] = ValueIdentity<T>::mut_parts(*ptr);
+        const auto [... src] = ValueIdentity<T>::mut_parts(const_cast<T&>(value)); // NOSONAR(cpp:S859) read only
+        (store_parts_relaxed(&dst, src), ...);
     }
 }
 

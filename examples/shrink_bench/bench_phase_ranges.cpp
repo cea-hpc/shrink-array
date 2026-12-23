@@ -84,10 +84,7 @@ Int find_first(Int from, Int to, Hit&& hit)
                 {
                     if (hit(i))
                     {
-                        Int cur = found.load(std::memory_order_relaxed);
-                        while (i < cur && !found.compare_exchange_weak(cur, i, std::memory_order_relaxed))
-                        {
-                        }
+                        found.fetch_min(i, std::memory_order_relaxed);
                         return; // the windows below are claimed: theirs are lower
                     }
                 }

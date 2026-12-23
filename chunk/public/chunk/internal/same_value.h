@@ -14,6 +14,8 @@
  * limitations under the License.
  */
 
+// clang-format Language: Cpp
+
 #pragma once
 
 /**
@@ -61,9 +63,8 @@
 #include <cstdint>     // std::uint32_t, std::uint64_t
 #include <cstring>     // std::memcpy, std::memcmp
 #include <limits>      // std::numeric_limits (NaN payload bytes)
-#include <tuple>       // std::tuple_size_v
+#include <tuple>       // std::tie (CHUNK_VALUE_IDENTITY), std::tuple_size_v
 #include <type_traits> // std::is_floating_point_v, std::conditional_t, std::is_class_v, std::is_array_v
-#include <utility>     // std::index_sequence (CHUNK_VALUE_IDENTITY)
 #include <vector>      // std::vector (consteval only: the member lists)
 
 #include <meta> // std::meta (reflection): the members of an aggregate
@@ -356,10 +357,12 @@ namespace internal
 {
 /// @brief same_value() on every pair of members: two std::tie tuples of the
 ///        same aggregate type (CHUNK_VALUE_IDENTITY).
-template <typename Tuple, std::size_t... I>
-[[nodiscard]] inline bool same_parts(const Tuple& a, const Tuple& b, std::index_sequence<I...> /*seq*/) noexcept
+template <typename Tuple>
+[[nodiscard]] inline bool same_parts(const Tuple& a, const Tuple& b) noexcept
 {
-    return (same_value(std::get<I>(a), std::get<I>(b)) && ...);
+    const auto [... pa] = a;
+    const auto [... pb] = b;
+    return (same_value(pa, pb) && ...);
 }
 } // namespace internal
 
@@ -387,11 +390,12 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept;
 }
 
 /// @brief value_hash_bits() of every member of a std::tie tuple, folded (CHUNK_VALUE_IDENTITY).
-template <typename Tuple, std::size_t... I>
-[[nodiscard]] inline std::uint64_t hash_parts(const Tuple& parts, std::index_sequence<I...> /*seq*/) noexcept
+template <typename Tuple>
+[[nodiscard]] inline std::uint64_t hash_parts(const Tuple& parts) noexcept
 {
-    std::uint64_t acc = 0;
-    ((acc = hash_fold(acc, value_hash_bits(std::get<I>(parts)))), ...);
+    const auto [... part] = parts;
+    std::uint64_t acc     = 0;
+    ((acc = hash_fold(acc, value_hash_bits(part))), ...);
     return acc;
 }
 
@@ -519,51 +523,48 @@ inline std::uint64_t value_hash_bits(const T& value) noexcept
  */
 // The parameters cannot be parenthesized: a type name and a binding list.
 // NOLINTBEGIN(bugprone-macro-parentheses)
-#define CHUNK_VALUE_IDENTITY(Type, ...)                                                                               \
-    template <>                                                                                                       \
-    struct shrink_array::ValueIdentity<Type>                                                                          \
-    {                                                                                                                 \
-        [[nodiscard]] static bool same(const Type& a, const Type& b) noexcept                                         \
-        {                                                                                                             \
-            const auto parts = [](const Type& v) noexcept                                                             \
-            {                                                                                                         \
-                const auto& [__VA_ARGS__] = v;                                                                        \
-                return std::tie(__VA_ARGS__);                                                                         \
-            };                                                                                                        \
-            const auto pa = parts(a);                                                                                 \
-            const auto pb = parts(b);                                                                                 \
-            return ::shrink_array::internal::same_parts(pa, pb,                                                       \
-                                                        std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
-        }                                                                                                             \
-        [[nodiscard]] static std::uint64_t hash(const Type& v) noexcept                                               \
-        {                                                                                                             \
-            const auto parts = [](const Type& w) noexcept                                                             \
-            {                                                                                                         \
-                const auto& [__VA_ARGS__] = w;                                                                        \
-                return std::tie(__VA_ARGS__);                                                                         \
-            };                                                                                                        \
-            const auto pv = parts(v);                                                                                 \
-            return ::shrink_array::internal::hash_parts(pv,                                                           \
-                                                        std::make_index_sequence<std::tuple_size_v<decltype(pv)>>{}); \
-        }                                                                                                             \
-        /* The members, writable: the part-wise relaxed access of zero_any (relaxed_element.h). */                    \
-        [[nodiscard]] static auto mut_parts(Type& v) noexcept                                                         \
-        {                                                                                                             \
-            auto& [__VA_ARGS__] = v;                                                                                  \
-            return std::tie(__VA_ARGS__);                                                                             \
-        }                                                                                                             \
-        [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                                         \
-        {                                                                                                             \
-            const auto parts = [](const Type& v) noexcept                                                             \
-            {                                                                                                         \
-                const auto& [__VA_ARGS__] = v;                                                                        \
-                return std::tie(__VA_ARGS__);                                                                         \
-            };                                                                                                        \
-            const auto pa = parts(a);                                                                                 \
-            const auto pb = parts(b);                                                                                 \
-            return ::shrink_array::internal::less_parts(pa, pb,                                                       \
-                                                        std::make_index_sequence<std::tuple_size_v<decltype(pa)>>{}); \
-        }                                                                                                             \
+#define CHUNK_VALUE_IDENTITY(Type, ...)                                                            \
+    template <>                                                                                    \
+    struct shrink_array::ValueIdentity<Type>                                                       \
+    {                                                                                              \
+        [[nodiscard]] static bool same(const Type& a, const Type& b) noexcept                      \
+        {                                                                                          \
+            const auto parts = [](const Type& v) noexcept                                          \
+            {                                                                                      \
+                const auto& [__VA_ARGS__] = v;                                                     \
+                return std::tie(__VA_ARGS__);                                                      \
+            };                                                                                     \
+            const auto pa = parts(a);                                                              \
+            const auto pb = parts(b);                                                              \
+            return ::shrink_array::internal::same_parts(pa, pb);                                   \
+        }                                                                                          \
+        [[nodiscard]] static std::uint64_t hash(const Type& v) noexcept                            \
+        {                                                                                          \
+            const auto parts = [](const Type& w) noexcept                                          \
+            {                                                                                      \
+                const auto& [__VA_ARGS__] = w;                                                     \
+                return std::tie(__VA_ARGS__);                                                      \
+            };                                                                                     \
+            const auto pv = parts(v);                                                              \
+            return ::shrink_array::internal::hash_parts(pv);                                       \
+        }                                                                                          \
+        /* The members, writable: the part-wise relaxed access of zero_any (relaxed_element.h). */ \
+        [[nodiscard]] static auto mut_parts(Type& v) noexcept                                      \
+        {                                                                                          \
+            auto& [__VA_ARGS__] = v;                                                               \
+            return std::tie(__VA_ARGS__);                                                          \
+        }                                                                                          \
+        [[nodiscard]] static bool less(const Type& a, const Type& b) noexcept                      \
+        {                                                                                          \
+            const auto parts = [](const Type& v) noexcept                                          \
+            {                                                                                      \
+                const auto& [__VA_ARGS__] = v;                                                     \
+                return std::tie(__VA_ARGS__);                                                      \
+            };                                                                                     \
+            const auto pa = parts(a);                                                              \
+            const auto pb = parts(b);                                                              \
+            return ::shrink_array::internal::less_parts(pa, pb);                                   \
+        }                                                                                          \
     }
 // NOLINTEND(bugprone-macro-parentheses)
 
@@ -767,35 +768,18 @@ template <typename T>
     }
 }
 
-/// @brief identity_order() lexicographic over the parts K.. of two std::tie
-///        tuples: the first part where one comes first decides.
-template <std::size_t K, typename Tuple>
-[[nodiscard]] inline bool less_parts_from(const Tuple& a, const Tuple& b) noexcept
-{
-    if constexpr (K == std::tuple_size_v<Tuple>)
-    {
-        return false; // equivalent
-    }
-    else
-    {
-        if (identity_order(std::get<K>(a), std::get<K>(b)))
-        {
-            return true;
-        }
-        if (identity_order(std::get<K>(b), std::get<K>(a)))
-        {
-            return false;
-        }
-        return less_parts_from<K + 1>(a, b);
-    }
-}
-
 /// @brief identity_order() lexicographic over two std::tie tuples of the same
-///        aggregate type (CHUNK_VALUE_IDENTITY's less()).
-template <typename Tuple, std::size_t... I>
-[[nodiscard]] inline bool less_parts(const Tuple& a, const Tuple& b, std::index_sequence<I...> /*seq*/) noexcept
+///        aggregate type (CHUNK_VALUE_IDENTITY's less()): the first part where one
+///        comes first decides.
+template <typename Tuple>
+[[nodiscard]] inline bool less_parts(const Tuple& a, const Tuple& b) noexcept
 {
-    return less_parts_from<0>(a, b);
+    const auto [... pa] = a;
+    const auto [... pb] = b;
+    bool less           = false; // equivalent
+    // Stops at the first part that decides, less or greater.
+    (void)(((less = identity_order(pa, pb)) || identity_order(pb, pa)) || ...);
+    return less;
 }
 } // namespace internal
 

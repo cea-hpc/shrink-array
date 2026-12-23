@@ -347,11 +347,15 @@ inline std::atomic<const void*> g_level0_holder{nullptr};
 /// Gives level 0 back when its holder exits.
 struct Level0Release
 {
-    Level0Release()                                = default;
-    Level0Release(const Level0Release&)            = delete;
-    Level0Release& operator=(const Level0Release&) = delete;
-    Level0Release(Level0Release&&)                 = delete;
-    Level0Release& operator=(Level0Release&&)      = delete;
+    Level0Release() = default;
+    Level0Release(const Level0Release&) =
+        delete ("one per thread: a copy would give level 0 back while its thread holds it");
+    Level0Release& operator=(const Level0Release&) =
+        delete ("one per thread: a copy would give level 0 back while its thread holds it");
+    Level0Release(Level0Release&&) =
+        delete ("one per thread: a copy would give level 0 back while its thread holds it");
+    Level0Release&
+    operator=(Level0Release&&) = delete ("one per thread: a copy would give level 0 back while its thread holds it");
     ~Level0Release()
     {
         const void* me = level0_thread_id();

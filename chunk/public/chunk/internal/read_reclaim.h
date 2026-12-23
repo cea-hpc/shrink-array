@@ -197,10 +197,14 @@ class AnnouncedSection
     /// @brief Leave: the sequence goes even, released after the element load.
     ~AnnouncedSection();
     // A scope: neither copied nor moved.
-    AnnouncedSection(const AnnouncedSection&)            = delete;
-    AnnouncedSection& operator=(const AnnouncedSection&) = delete;
-    AnnouncedSection(AnnouncedSection&&)                 = delete;
-    AnnouncedSection& operator=(AnnouncedSection&&)      = delete;
+    AnnouncedSection(const AnnouncedSection&) =
+        delete ("a scope guard: the read section closes once, in the scope that opened it");
+    AnnouncedSection& operator=(const AnnouncedSection&) =
+        delete ("a scope guard: the read section closes once, in the scope that opened it");
+    AnnouncedSection(AnnouncedSection&&) =
+        delete ("a scope guard: the read section closes once, in the scope that opened it");
+    AnnouncedSection&
+    operator=(AnnouncedSection&&) = delete ("a scope guard: the read section closes once, in the scope that opened it");
 
   private:
     ReaderSlot*   slot_ = nullptr;

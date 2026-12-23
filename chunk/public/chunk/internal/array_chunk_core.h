@@ -126,8 +126,8 @@ class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes
         store(other.load());
         return *this;
     }
-    SizeCell(SizeCell&&)            = delete;
-    SizeCell& operator=(SizeCell&&) = delete;
+    SizeCell(SizeCell&&)            = delete ("copied, not moved: a moved-from array would have no size cell");
+    SizeCell& operator=(SizeCell&&) = delete ("copied, not moved: a moved-from array would have no size cell");
     ~SizeCell()                     = default;
 
     /// @brief The size.
