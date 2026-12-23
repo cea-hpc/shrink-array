@@ -144,13 +144,15 @@
 //   More threads than CHUNK_READ_RECLAIM_SLOTS, one after the other, each
 //   opening one announced section (ScanSection): every one must get a slot. A
 //   section opened by a thread_local destructor that runs after the slot's
-//   return must not use a slot.
+//   return must not use a slot. And a section opened inside another one of the same
+//   thread, which would end the outer announce, stops a check build (in a child).
 
 #include <atomic>      // std::atomic, std::memory_order
 #include <thread>      // std::thread (slots)
 #include <chrono>      // std::chrono::steady_clock, std::chrono::duration
 #include <cstdint>     // std::uint64_t
 #include <cstdlib>     // std::getenv, std::atol
+#include <string>      // std::string::npos
 #include <string_view> // std::string_view
 #include <omp.h>       // omp_get_thread_num, omp_get_max_threads
 
@@ -162,7 +164,7 @@
 #include "chunk/internal/read_reclaim.h" // read_reclaim::optimistic_retries
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "validation_harness.h" // run() is called by validation_driver.cpp
+#include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
 
 namespace validation::read_reclaim_validation
@@ -680,7 +682,16 @@ struct LateRead
     }
 };
 
-int run_slots()
+/// @brief The child of `slots`: two sections at once on this thread. Returns only if not stopped.
+int run_nested_sections()
+{
+    const shrink_array::read_reclaim::ScanSection outer;
+    const shrink_array::read_reclaim::ScanSection inner;
+    println("nested sections: not stopped");
+    return 0;
+}
+
+int run_slots(const char* self)
 {
     namespace rr             = shrink_array::read_reclaim;
     constexpr int    threads = rr::slot_count + 64;
@@ -707,7 +718,14 @@ int run_slots()
     shrink_array::println(
         "slots: {} threads, {} without a slot, {} late reads with a slot, overflow {}, {} slot(s) used: {}", threads,
         without_slot.load(), late_with_slot.load(), overflow, rr::g_nslots.load(), ok ? "OK" : "FAILED");
-    return ok ? 0 : 1;
+    bool stopped = true;
+    if constexpr (build_config::any_check)
+    {
+        const validation::ProcessResult child = validation::run_self(self, {"nested"});
+        stopped = child.stopped() && child.output.find("read section opened inside another") != std::string::npos;
+        println("nested sections: {}", stopped ? "stopped, OK" : "FAILED\n" + child.output);
+    }
+    return ok && stopped ? 0 : 1;
 }
 } // namespace
 
@@ -750,7 +768,11 @@ int run(int argc, char** argv)
 
     if (argc > 1 && std::string_view(argv[1]) == "slots")
     {
-        return run_slots();
+        return run_slots(argv[0]);
+    }
+    if (argc > 1 && std::string_view(argv[1]) == "nested")
+    {
+        return run_nested_sections();
     }
     if (argc > 1 && std::string_view(argv[1]) == "compound")
     {

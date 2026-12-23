@@ -220,6 +220,7 @@ class AnnouncedSection
 {
   public:
     /// @brief Enter: the slot's sequence goes odd, then the light fence.
+    /// @pre No other section of this thread is open (the check builds stop).
     AnnouncedSection() noexcept;
     /// @brief Leave: the sequence goes even, released after the element load.
     ~AnnouncedSection();
