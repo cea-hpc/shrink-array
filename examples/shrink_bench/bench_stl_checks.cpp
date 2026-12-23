@@ -34,6 +34,23 @@
 // bench_init.cpp reaches this file in a unity build only (SHRINK_BENCH_UNITY).
 using shrink_array::tc;
 
+/// @brief Whether assign(count, value) gives count elements reading value.
+/// @details A function of its own: inlined in run_stl_self_checks() with the other
+///          blocks, GCC 16.1 warns of an uninitialised pointer in the vector baseline
+///          (-Wmaybe-uninitialized, a false positive).
+[[gnu::noinline]] static bool assign_sizes_and_fills(Int count)
+{
+    Array<double> arr(5);
+    arr.assign(count, 2.5);
+    const std::size_t size = arr.size();
+    bool              all  = (size == static_cast<std::size_t>(count));
+    for (std::size_t i = 0; all && i < size; ++i)
+    {
+        all = (arr[i] == 2.5);
+    }
+    return all;
+}
+
 bool run_stl_self_checks(bool test_stl)
 {
     bool passed = true;
@@ -192,17 +209,7 @@ bool run_stl_self_checks(bool test_stl)
         vec.at(3) = 3.0; // restore
 
         // --- assign(count, val) ----------------------------------------------
-        {
-            Array<double> arr(5);
-            arr.assign(n_stl, 2.5);
-            const std::size_t asz = arr.size();
-            bool              all = (asz == static_cast<std::size_t>(n_stl));
-            for (std::size_t i = 0; all && i < asz; ++i)
-            {
-                all = (arr[i] == 2.5);
-            }
-            expect(all, "assign(count,val) sizes and fills");
-        }
+        expect(assign_sizes_and_fills(n_stl), "assign(count,val) sizes and fills");
 
         // --- swap() exchanges contents ----------------------------------------
         {
