@@ -215,9 +215,14 @@ void park_live_chunks(pmp::Team&   team,
     }
     {
         BufferParker<Chunk, T> parker(alone, chunk_size, live.size());
-        for (Chunk* chunk : live)
+        // Last chunk first: the reuse list is a stack, the next array then takes the buffers in
+        // the order this one had them. Parked first to last they came back reversed, and a
+        // sequential read of the new array missed the prefetcher at every chunk (1.8 against
+        // 0.64 ns an element, Ryzen 9900X).
+        for (auto it = live.rbegin(); it != live.rend(); ++it)
         {
-            T* const values = chunk->values_;
+            Chunk* const chunk  = *it;
+            T* const     values = chunk->values_;
             if constexpr (fill == ParkedBuffer::zero_filled)
             {
                 std::uninitialized_fill_n(values, chunk_size, T{});
