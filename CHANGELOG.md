@@ -77,7 +77,8 @@ the tag's checksum to the recipe.
 - Element writes are faster. With GCC 16, which left the small functions of the write path out of
   line, 12 to 35 % less time per write at 1 thread and 6 to 23 % at 12 (Ryzen 9900X); with clang,
   the read-modify-writes of `zero`, whose body was passed by value, take 58 % less at 1 thread.
-- The library's system calls are in two internal headers, `os_memory.h` and `os_process.h`.
+- The library's system calls are in three internal headers, `os_memory.h`, `os_process.h` and
+  `os_diagnostics.h`, but for the interposition of libgomp's entry points (`gomp_region_end.cpp`).
   `tc_allocator.h` no longer declares `fast_alloc::page_size()`: it is `fast_alloc::os::page_size()`.
 
 ### Fixed

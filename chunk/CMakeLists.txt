@@ -881,6 +881,7 @@ if (CHUNK_STD_ALLOC)
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/env_parse.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/fatal.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_diagnostics.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_memory.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_process.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops.h

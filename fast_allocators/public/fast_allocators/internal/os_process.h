@@ -19,22 +19,22 @@
 /**
  * @file os_process.h
  * @brief The process and thread calls of the library: identifiers, the
- *        terminal test, the yield, the process-wide barrier (membarrier) and
- *        the hook at a thread's exit. With os_memory.h, what another system
+ *        terminal test, the yield, the process-wide barrier (membarrier),
+ *        the mutex that is never destroyed and the hook at a thread's exit. With os_memory.h, what another system
  *        has to provide.
  *
- * Not here: the backtrace and the debugger test (fatal.h), the resident size
- * (chunk's exact_rss.h), each alone in its file already.
+ * Not here: what only the diagnostics ask for (os_diagnostics.h).
  *
  * Standard library and POSIX only: chunk's std-alloc build installs it
  * (chunk/CMakeLists.txt).
  */
 
-#include <cerrno>    // errno, ENOSYS (process_barrier without membarrier)
-#include <cstdint>   // std::int64_t
-#include <pthread.h> // pthread_key_create, pthread_setspecific
-#include <sched.h>   // sched_yield
-#include <unistd.h>  // getpid, isatty, syscall
+#include <cerrno>      // errno, ENOSYS (process_barrier without membarrier)
+#include <cstdint>     // std::int64_t
+#include <type_traits> // std::is_trivially_destructible_v (StaticMutex)
+#include <pthread.h>   // pthread_mutex_t, pthread_key_create, pthread_setspecific
+#include <sched.h>     // sched_yield
+#include <unistd.h>    // getpid, isatty, syscall
 #ifdef __linux__
     #include <sys/syscall.h> // SYS_gettid, SYS_membarrier
 #endif
@@ -102,6 +102,32 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
     return false;
 #endif
 }
+
+/**
+ * @brief A mutex initialised at compile time and never destroyed, for a global
+ *        that threads may still lock after the static destructors.
+ * @details Not std::mutex: its destructor is not trivial everywhere (libc++ calls
+ *          pthread_mutex_destroy). For std::lock_guard.
+ */
+class StaticMutex
+{
+  public:
+    /// @brief Take the lock; the calling thread must not hold it.
+    void lock() noexcept
+    {
+        (void)::pthread_mutex_lock(&mutex_); // cannot fail: a default mutex, never locked twice by a thread
+    }
+
+    /// @brief Give it back.
+    void unlock() noexcept
+    {
+        (void)::pthread_mutex_unlock(&mutex_);
+    }
+
+  private:
+    pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
+};
+static_assert(std::is_trivially_destructible_v<StaticMutex>, "threads lock it after the static destructors");
 
 /**
  * @brief A function run when a thread that armed the hook exits, AFTER the
