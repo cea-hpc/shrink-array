@@ -18,6 +18,7 @@
 
 #include <algorithm> // std::max (get_size_max_array_omp)
 
+#include "chunk/internal/def_force_inline.h"      // CHUNK_FORCE_INLINE (get_thr_rank_fast)
 #include "chunk/config.h"                         // build_config::any_check, build_config::threaded
 #include "fast_allocators/internal/pmp_loops.h"   // fast_alloc::pmp: the loops and teams re-exported below
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp: the runtime queries, FAST_ALLOC_PMP_THREADED
@@ -378,6 +379,27 @@ inline void chunk_level0_claim() noexcept
     }
 }
 
+namespace internal
+{
+/// @brief The library rank inside a nested region: the slow path of get_thr_rank_fast(),
+///        kept out of line so that the fast one inlines into every element write.
+/// @return chunk_pmp_library_rank().
+[[gnu::noinline, gnu::cold]] inline int nested_library_rank() noexcept
+{
+    return ::shrink_array::chunk_pmp_library_rank();
+}
+
+/// @brief Store a rank the cache does not hold yet, checked against the capacity, and
+///        claim level 0: the other slow path of get_thr_rank_fast().
+/// @param cache The calling thread's chunk_rank_cache().
+/// @param rank  Its rank in the active team.
+[[gnu::noinline, gnu::cold]] inline void cache_new_rank(int& cache, int rank) noexcept
+{
+    cache = ::shrink_array::chunk_pmp_checked_rank(rank);
+    chunk_level0_claim();
+}
+} // namespace internal
+
 /// @brief Rank of the calling thread in the active OpenMP team.
 /// @details Read from the thread-local cache (chunk_rank_cache()), filled on first
 ///          use. In an OpenMP build without OMPT and without checks it is re-read on
@@ -389,16 +411,16 @@ inline void chunk_level0_claim() noexcept
 ///          time at 8 threads. A check build stops on a stale cache; with OMPT and on
 ///          the std backend the cache is cleared when the team changes.
 /// @return The rank in the active team.
-inline int get_thr_rank_fast() noexcept
+CHUNK_FORCE_INLINE int get_thr_rank_fast() noexcept
 {
     if constexpr (build_config::use_openmp && build_config::phases_by_call && !build_config::any_check)
     {
         int&      cache = ::shrink_array::chunk_rank_cache();
-        const int rank  = ::shrink_array::chunk_pmp_library_rank();
+        const int rank =
+            ::fast_alloc::pmp::level() <= 1 ? ::fast_alloc::pmp::team_rank() : internal::nested_library_rank();
         if (cache != rank) [[unlikely]]
         {
-            cache = ::shrink_array::chunk_pmp_checked_rank(rank); // a new rank: checked against the capacity
-            chunk_level0_claim();
+            internal::cache_new_rank(cache, rank);
         }
         return rank;
     }
