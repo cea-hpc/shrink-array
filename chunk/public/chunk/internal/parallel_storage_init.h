@@ -50,6 +50,7 @@
 
 #include <algorithm>   // std::max
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::int64_t
 #include <memory>      // std::allocator, std::construct_at
 #include <new>         // std::bad_alloc
 #include <type_traits> // std::is_trivially_destructible_v
@@ -259,7 +260,7 @@ inline bool can_open_team() noexcept
 
 /// @brief Does a loop over @p count chunks take a team of its own? At least
 ///        parallel_init_min_chunks of them, and can_open_team().
-inline bool use_own_team(long count) noexcept
+inline bool use_own_team(std::int64_t count) noexcept
 {
     return count >= parallel_init_min_chunks && can_open_team();
 }
@@ -308,7 +309,7 @@ void for_each_chunk_in(int first, int last, MakeCtx&& make_ctx, Body&& body)
     }
     if constexpr (build_config::threaded)
     {
-        if (use_own_team(static_cast<long>(last) - first))
+        if (use_own_team(static_cast<std::int64_t>(last) - first))
         {
             pmp::parallel_for_local(first, last, pmp::Options{}, make_ctx, body);
             return;
@@ -335,8 +336,8 @@ void construct_range(T* base, std::size_t first, std::size_t last, Make&& make)
     {
         if ((last - first) * sizeof(T) >= first_touch_min_bytes && can_open_team())
         {
-            pmp::parallel_for(static_cast<long>(first), static_cast<long>(last), pmp::Options{},
-                              [base, &make](long i) { make(base + i); });
+            pmp::parallel_for(static_cast<std::int64_t>(first), static_cast<std::int64_t>(last), pmp::Options{},
+                              [base, &make](std::int64_t i) { make(base + i); });
             return;
         }
     }
@@ -447,8 +448,8 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept
             auto* const       base       = static_cast<char*>(ptr);
             try
             {
-                pmp::parallel_for(0L, static_cast<long>(slices), pmp::Options{},
-                                  [base, per, length](long s)
+                pmp::parallel_for(std::int64_t{0}, static_cast<std::int64_t>(slices), pmp::Options{},
+                                  [base, per, length](std::int64_t s)
                                   {
                                       const std::size_t off = static_cast<std::size_t>(s) * per;
                                       if (off < length)

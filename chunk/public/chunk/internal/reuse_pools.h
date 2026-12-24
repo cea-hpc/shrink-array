@@ -108,9 +108,9 @@ class ReusePools
     ///        (zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse).
     /// @details The chunks counted include compressed ones. Halved or doubled it
     ///          changed neither time nor memory.
-    [[nodiscard]] static constexpr long reuse_share_div() noexcept
+    [[nodiscard]] static constexpr std::int64_t reuse_share_div() noexcept
     {
-        return static_cast<long>(zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse);
+        return static_cast<std::int64_t>(zero_any::ChunkDef::factor_div_total_chunk_buffer_reuse);
     }
 
     /// @brief Size the legacy (unsized) reuse list to @p max_thr threads.
@@ -224,7 +224,7 @@ class ReusePools
 
     /// @brief Count @p blocks more buffers parked away from their owner's list, and ask for a
     ///        rehome_parked() at the next phase end once there are more than the reuse budget.
-    static void note_misplaced(long blocks) noexcept;
+    static void note_misplaced(std::int64_t blocks) noexcept;
 
   protected:
     /// @brief Map key of reuse_lists_keyed_: (@p key << 32) | @p size.
@@ -234,7 +234,7 @@ class ReusePools
     }
 
     /// Buffers parked away from their owner's list since the last rehome_parked().
-    static inline constinit std::atomic<long> misplaced_{0};
+    static inline constinit std::atomic<std::int64_t> misplaced_{0};
 
     // Atomic: set on the cold path (under its lock), read when a buffer is parked.
     static inline constinit std::atomic<int> max_parked_buffers{0};

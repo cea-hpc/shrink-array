@@ -16,6 +16,8 @@
 
 #pragma once
 
+#include <cstdint> // std::int64_t
+
 #include "chunk/build_options.h" // CHUNK_OPT_DO_CHECK
 
 #if CHUNK_OPT_DO_CHECK
@@ -33,7 +35,7 @@ namespace shrink_array
 /// @param in_array true: @p i is the index in the array; false: only the
 ///                 position in its chunk is known (a chunk read, a proxy not
 ///                 armed by an array).
-inline void global_check_nan(long i, bool in_array) noexcept
+inline void global_check_nan(std::int64_t i, bool in_array) noexcept
 {
     if (in_array)
     {
@@ -48,7 +50,7 @@ inline void global_check_nan(long i, bool in_array) noexcept
 /// @param val      Value to check.
 /// @param i        Index of the element, reported on failure.
 /// @param in_array See global_check_nan(long, bool).
-inline void global_check_nan(const double& val, long i, bool in_array) noexcept
+inline void global_check_nan(const double& val, std::int64_t i, bool in_array) noexcept
 {
     if (std::isnan(val))
     {
@@ -60,7 +62,7 @@ inline void global_check_nan(const double& val, long i, bool in_array) noexcept
 /// @param val      Value to check.
 /// @param i        Index of the element, reported on failure.
 /// @param in_array See global_check_nan(long, bool).
-inline void global_check_nan(const float& val, long i, bool in_array) noexcept
+inline void global_check_nan(const float& val, std::int64_t i, bool in_array) noexcept
 {
     if (std::isnan(val))
     {
@@ -72,7 +74,7 @@ inline void global_check_nan(const float& val, long i, bool in_array) noexcept
 /// @param val      Value to check.
 /// @param i        Index of the element, reported on failure.
 /// @param in_array See global_check_nan(long, bool).
-inline void global_check_nan(const std::complex<double>& val, long i, bool in_array) noexcept
+inline void global_check_nan(const std::complex<double>& val, std::int64_t i, bool in_array) noexcept
 {
     if (std::isnan(val.real()) && std::isnan(val.imag()))
     {
@@ -82,7 +84,9 @@ inline void global_check_nan(const std::complex<double>& val, long i, bool in_ar
 
 /// @brief Other element types: no check.
 template <typename T>
-void global_check_nan([[maybe_unused]] const T& val, [[maybe_unused]] long i, [[maybe_unused]] bool in_array) noexcept
+void global_check_nan([[maybe_unused]] const T&     val,
+                      [[maybe_unused]] std::int64_t i,
+                      [[maybe_unused]] bool         in_array) noexcept
 {
 }
 

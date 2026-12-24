@@ -101,8 +101,9 @@ void stress_hooks_from_env()
         std::atexit(
             []
             {
-                std::fprintf(stderr, "[stress] forced deferrals %lu, forced start() give-ups %lu\n",
-                             hooks::forced_deferrals.load(), hooks::forced_start_giveups.load());
+                std::fprintf(stderr, "[stress] forced deferrals %llu, forced start() give-ups %llu\n",
+                             static_cast<unsigned long long>(hooks::forced_deferrals.load()),
+                             static_cast<unsigned long long>(hooks::forced_start_giveups.load()));
             });
     }
 }

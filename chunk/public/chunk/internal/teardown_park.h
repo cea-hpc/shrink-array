@@ -24,6 +24,7 @@
 #pragma once
 
 #include <algorithm>   // std::max
+#include <cstdint>     // std::int64_t
 #include <memory>      // std::uninitialized_fill_n
 #include <type_traits> // std::remove_reference_t
 #include <vector>      // std::vector
@@ -103,7 +104,7 @@ class BufferParker
         if constexpr (!build_config::use_fast_alloc)
         {
             // No owner to compare with: a list over the budget is worth a look at the balance.
-            misplaced_ = any_list_ ? 0 : static_cast<long>(own_->size());
+            misplaced_ = any_list_ ? 0 : static_cast<std::int64_t>(own_->size());
         }
         Chunk::Manager::note_misplaced(misplaced_);
     }
@@ -144,7 +145,7 @@ class BufferParker
     bool                       any_list_;      ///< no other thread runs: any rank's list may be touched
     int                        rank_;          ///< this thread's rank
     unsigned int               chunk_size_;    ///< the array's chunk size
-    long                       misplaced_ = 0; ///< buffers parked here that another rank owns
+    std::int64_t               misplaced_ = 0; ///< buffers parked here that another rank owns
 };
 
 /**

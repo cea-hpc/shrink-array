@@ -293,13 +293,14 @@ inline std::size_t coalesce_runs(std::vector<Run>& spans) noexcept
 ///          team costs more than it saves. Callers hold their own lock; the team does not need it.
 inline void advise_runs(const std::vector<Run>& runs) noexcept
 {
-    const auto n_runs = static_cast<long>(runs.size());
+    const auto n_runs = static_cast<std::int64_t>(runs.size());
     if (const int nthr = reclaim_sweep_threads();
-        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
+        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= std::int64_t{4} * nthr)
     {
         const Run* data = runs.data();
-        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
-                          [data](long i) { ::madvise(addr_ptr(data[i].begin), data[i].len, MADV_DONTNEED); });
+        pmp::parallel_for(std::int64_t{0}, n_runs,
+                          pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
+                          [data](std::int64_t i) { ::madvise(addr_ptr(data[i].begin), data[i].len, MADV_DONTNEED); });
         return;
     }
     for (const Run& run : runs)

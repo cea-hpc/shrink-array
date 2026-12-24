@@ -229,10 +229,10 @@ class RechunkDecider
         int visited_head = 0; // next write slot (ring)
         // The churn trace (rechunk=debug): the previous tick's counters (the baseline
         // is reset when the key changes, i.e. after a re-chunk of this array).
-        unsigned churn_key     = 0;
-        long     churn_creates = -1;
-        long     churn_phases  = 0;
-        long     churn_mat     = 0;
+        unsigned     churn_key     = 0;
+        std::int64_t churn_creates = -1;
+        std::int64_t churn_phases  = 0;
+        std::int64_t churn_mat     = 0;
         // Back-off (max_backoff_ticks): the current gap, in ticks, between two
         // analyses of this array, and the first tick it is analysed again.
         int backoff        = 1;

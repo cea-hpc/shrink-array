@@ -690,7 +690,7 @@ ChunkBase<T, Derived>::scan_constants(InT<T> first_v, InT<T> second_v, unsigned 
         { return scan == (bit ? bits::Uniform::all_true : bits::Uniform::all_false); };
         if constexpr (chunk_config::stats)
         {
-            add_chunk_scan_read<Derived>(static_cast<long>(count));
+            add_chunk_scan_read<Derived>(static_cast<std::int64_t>(count));
         }
         ConstantScan packed{all_of_v(first_v), all_of_v(second_v)};
         if (packed.first)
@@ -739,7 +739,7 @@ ChunkBase<T, Derived>::scan_constants(InT<T> first_v, InT<T> second_v, unsigned 
     }
     if constexpr (chunk_config::stats)
     {
-        add_chunk_scan_read<Derived>(static_cast<long>(i)); // block granularity
+        add_chunk_scan_read<Derived>(static_cast<std::int64_t>(i)); // block granularity
     }
     if (scan.first)
     {
@@ -755,7 +755,7 @@ template <typename T, typename Derived>
     {
         if constexpr (chunk_config::stats)
         {
-            add_chunk_scan_read<Derived>(static_cast<long>(count));
+            add_chunk_scan_read<Derived>(static_cast<std::int64_t>(count));
         }
         return bits::scan_words(internal::as_words(values_load()), count) ==
                (static_cast<bool>(value) ? bits::Uniform::all_true : bits::Uniform::all_false);
@@ -763,7 +763,7 @@ template <typename T, typename Derived>
     const ConstantWalk walk = walk_constant(values_load(), value, 0, count);
     if constexpr (chunk_config::stats)
     {
-        add_chunk_scan_read<Derived>(static_cast<long>(walk.end)); // block granularity
+        add_chunk_scan_read<Derived>(static_cast<std::int64_t>(walk.end)); // block granularity
     }
     return walk.holds;
 }
@@ -856,7 +856,7 @@ T ChunkBase<T, Derived>::operator[](int offset) const noexcept
     // compiler must keep.
     const T value = element_at(offset);
     // A chunk does not know its index in the array: the position in the chunk.
-    chunk_config::CheckNaN<chunk_config::do_check>::maybe(value, static_cast<long>(offset), false);
+    chunk_config::CheckNaN<chunk_config::do_check>::maybe(value, static_cast<std::int64_t>(offset), false);
     return value;
 }
 

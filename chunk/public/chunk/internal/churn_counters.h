@@ -34,10 +34,11 @@
  * only dynamic builds give arrays their own key.
  */
 
-#include <array>  // std::array
-#include <atomic> // std::atomic, std::memory_order
-#include <mutex>  // std::once_flag, std::call_once
-#include <vector> // std::vector
+#include <array>   // std::array
+#include <atomic>  // std::atomic, std::memory_order
+#include <cstdint> // std::int64_t
+#include <mutex>   // std::once_flag, std::call_once
+#include <vector>  // std::vector
 
 #include "chunk/config.h"             // build_config::chunk_dynamic, needs_explicit_phases
 #include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_MAX_THREADS
@@ -45,7 +46,7 @@
 namespace shrink_array::churn
 {
 
-inline std::atomic<long> g_phase_ends{0}; ///< compression phases ended (phase_ends())
+inline std::atomic<std::int64_t> g_phase_ends{0}; ///< compression phases ended (phase_ends())
 
 /// The library counted the end of the region that has just joined; the program's own phase
 /// call after it, if any, is the same phase's.
@@ -72,7 +73,7 @@ inline void note_program_phase_end() noexcept
 }
 
 /// @brief Compression phases ended so far.
-[[nodiscard]] inline long phase_ends() noexcept
+[[nodiscard]] inline std::int64_t phase_ends() noexcept
 {
     return g_phase_ends.load(std::memory_order_relaxed);
 }
@@ -88,14 +89,14 @@ class Materialisations
     /// @brief One rank's counters, one per key slot.
     struct alignas(128) RankSlot
     {
-        std::array<long, key_slots> n; ///< materialisations per key slot
+        std::array<std::int64_t, key_slots> n; ///< materialisations per key slot
     };
 
     /// @brief One materialisation of array @p key on rank @p thr (rank-local).
     static void note(int thr, unsigned key) noexcept;
 
     /// @brief All ranks' materialisations of array @p key (quiescent point).
-    [[nodiscard]] static long total(unsigned key) noexcept;
+    [[nodiscard]] static std::int64_t total(unsigned key) noexcept;
 
   private:
     /// @brief Size slots_ once to CHUNK_PMP_MAX_THREADS entries (at least 1), zero-initialised.

@@ -129,7 +129,7 @@ class TypeState final : public virtual TypeStateInterface,
     ///        allocator sets.
     static inline int registered_block_size_ = 0;
 
-    static inline long total_chunk_create{0};
+    static inline std::int64_t total_chunk_create{0};
 
   public:
     /**
@@ -188,7 +188,7 @@ class TypeState final : public virtual TypeStateInterface,
     }
     /// @brief Chunks created minus chunks destroyed -- what the compression
     ///        threshold is computed from, so it must track the chunks alive.
-    [[nodiscard]] static long get_total_chunk_create() noexcept
+    [[nodiscard]] static std::int64_t get_total_chunk_create() noexcept
     {
         return total_chunk_create;
     }

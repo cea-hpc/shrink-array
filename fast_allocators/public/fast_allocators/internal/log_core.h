@@ -395,7 +395,7 @@ inline void*          sink_user = nullptr;
 inline std::atomic<std::FILE*> out{nullptr};
 
 /// @brief The calling thread's kernel id, read once per thread.
-[[nodiscard]] inline long thread_id() noexcept
+[[nodiscard]] inline std::int64_t thread_id() noexcept
 {
     // syscall, not ::gettid(): the glibc wrapper is 2.30+ and RHEL 8 ships 2.28
     thread_local const long id = ::syscall(SYS_gettid);
@@ -604,9 +604,9 @@ inline void read_environment() noexcept
             if (p[0] == '%' && p[1] == 'p')
             {
                 // The pid, without std::format (append_text.h).
-                used = static_cast<std::size_t>(
-                    append_int(expanded + used, expanded + sizeof(expanded) - 1, static_cast<long>(::getpid())) -
-                    expanded);
+                used = static_cast<std::size_t>(append_int(expanded + used, expanded + sizeof(expanded) - 1,
+                                                           static_cast<std::int64_t>(::getpid())) -
+                                                expanded);
                 ++p;
             }
             else
