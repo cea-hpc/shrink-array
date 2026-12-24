@@ -53,7 +53,10 @@ avant une région et qu'un thread de l'équipe lit dedans, dans les builds `cmak
 des 482 tests échouent ; 136 000 rapports sur un nœud Turin avant la 0.5.0, tous avec un côté avant une région ou sur
 une équipe terminée, aucun dans le build std des mêmes sources). Ses rapports ne disent rien : ne pas les lire comme des
 courses. TSan sur OpenMP demande un runtime instrumenté, la libomp de LLVM avec Archer (`libarcher.so`, livré avec
-LLVM), que ce dépôt ne met pas en place.
+LLVM) : un build Clang (`-DCHUNK_OPENMP=ON -DCHUNK_SANITIZER=thread`), lancé avec
+`OMP_TOOL_LIBRARIES=/usr/lib/llvm-23/lib/libarcher.so` (la libomp d'Ubuntu ne le trouve pas seule, et n'en
+dit rien) et `TSAN_OPTIONS=ignore_noninstrumented_modules=1`. `ARCHER_OPTIONS=verbose=1` affiche une ligne
+quand Archer est là : sans cette ligne, ne pas lire les rapports.
 
 Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, la bibliothèque
 prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui
