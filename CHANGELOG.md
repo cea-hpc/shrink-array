@@ -78,6 +78,8 @@ the tag's checksum to the recipe.
   and as many compilers at once. `CHUNK_TMP_COMPILER=off` leaves it out.
 - `scripts/memory_gate.py` read too little memory on kernels with 64 KB pages (GH200: 234 GB for
   compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
+- CI: a ThreadSanitizer false positive in `tbb_validation`, the end of a library team's oneTBB task
+  against a new `task_arena` at the same address, is suppressed (`tsan_tbb.supp`).
 
 ## 0.5.0 -- 2026-12-23
 
