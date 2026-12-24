@@ -41,6 +41,7 @@
 #include "fast_allocators/internal/svalloc.h" // svfree
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/same_value.h"                 // same_value
+#include "fast_allocators/internal/os_memory.h"        // os::map_pages, os::protect_pages (map_first_value_buffer)
 
 namespace shrink_array
 {
@@ -1186,12 +1187,10 @@ template <typename T, typename Derived>
 T* ChunkBase<T, Derived>::map_first_value_buffer()
 {
     const size_t bytes     = const_buffer_size * sizeof(T);
-    const size_t pagesize  = sysconf(_SC_PAGESIZE);
-    const size_t allocsize = ((bytes + pagesize - 1) / pagesize) * pagesize;
+    const size_t allocsize = ::fast_alloc::os::round_up_to_pages(bytes);
 
-    void* const ptr = mmap(nullptr, allocsize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-    if (ptr == MAP_FAILED)
+    void* const ptr = ::fast_alloc::os::map_pages(allocsize);
+    if (ptr == nullptr)
     {
         CHUNK_INVARIANT_FAILED("mmap of the read-only first-value buffer ({} bytes) failed: {}", allocsize,
                                std::strerror(errno));
@@ -1206,7 +1205,7 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
     // Read-only from here: the buffer is shared by every chunk compressed to the first
     // value, a stray store through it would change them all. A failure would leave it
     // writable without a word: fatal, as the mmap above.
-    if (mprotect(ptr, allocsize, PROT_READ) != 0)
+    if (!::fast_alloc::os::protect_pages(ptr, allocsize, ::fast_alloc::os::Access::read))
     {
         CHUNK_INVARIANT_FAILED("mprotect(PROT_READ) of the first-value buffer ({} bytes) failed: {}", allocsize,
                                std::strerror(errno));

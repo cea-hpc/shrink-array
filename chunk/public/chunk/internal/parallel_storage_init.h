@@ -56,12 +56,11 @@
 #include <type_traits> // std::is_trivially_destructible_v
 #include <utility>     // std::forward
 #include <vector>      // std::vector
-#include <sys/mman.h>  // mmap, munmap, madvise: the large per-chunk vectors
-#include <unistd.h>    // sysconf(_SC_PAGESIZE)
 
-#include "chunk/internal/pmp_chunk.h"  // CHUNK_PMP_MAX_THREADS / CHUNK_PMP_IN_PARALLEL_REGION, pmp loops
-#include "chunk/config.h"              // build_config::threaded
-#include "chunk/internal/test_hooks.h" // forced_alloc_failure
+#include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_MAX_THREADS / CHUNK_PMP_IN_PARALLEL_REGION, pmp loops
+#include "chunk/config.h"                       // build_config::threaded
+#include "chunk/internal/test_hooks.h"          // forced_alloc_failure
+#include "fast_allocators/internal/os_memory.h" // os::map_pages, os::unmap_pages, os::discard_pages: the large per-chunk vectors
 
 namespace shrink_array
 {
@@ -77,24 +76,6 @@ namespace internal
 ///          freed. Below this size the heap's retention is negligible and a
 ///          mapping per vector not worth it.
 inline constexpr std::size_t mapped_min_bytes = std::size_t{1} << 20U;
-
-/// @brief The system page size, read once.
-[[nodiscard]] inline std::size_t page_bytes() noexcept
-{
-    static const std::size_t page = []
-    {
-        const long size = ::sysconf(_SC_PAGESIZE);
-        return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
-    }();
-    return page;
-}
-
-/// @brief @p bytes rounded up to whole pages: the length mapped and unmapped.
-[[nodiscard]] inline std::size_t mapped_length(std::size_t bytes) noexcept
-{
-    const std::size_t page = page_bytes();
-    return (bytes + page - 1) / page * page;
-}
 
 /// @brief Unmap a NoInitAllocator mapping of @p length bytes (whole pages); a
 ///        large one gives its pages back from a team first (defined at the end
@@ -118,7 +99,7 @@ struct MappedAllocator : std::allocator<T>
     ///          aligned beyond a page stays on the heap.
     [[nodiscard]] static bool mapped(std::size_t n) noexcept
     {
-        return alignof(T) <= internal::page_bytes() && n >= internal::mapped_min_bytes / sizeof(T);
+        return alignof(T) <= ::fast_alloc::os::page_size() && n >= internal::mapped_min_bytes / sizeof(T);
     }
 
     /// @brief Storage for @p n elements: mapped from mapped_min_bytes on (see
@@ -132,9 +113,8 @@ struct MappedAllocator : std::allocator<T>
         {
             return std::allocator<T>::allocate(n);
         }
-        void* const ptr = ::mmap(nullptr, internal::mapped_length(n * sizeof(T)), PROT_READ | PROT_WRITE,
-                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (ptr == MAP_FAILED)
+        void* const ptr = ::fast_alloc::os::map_pages(::fast_alloc::os::round_up_to_pages(n * sizeof(T)));
+        if (ptr == nullptr)
         {
             throw std::bad_alloc{};
         }
@@ -160,7 +140,7 @@ struct MappedAllocator : std::allocator<T>
             std::allocator<T>::deallocate(ptr, n);
             return;
         }
-        internal::release_mapped(ptr, internal::mapped_length(n * sizeof(T)));
+        internal::release_mapped(ptr, ::fast_alloc::os::round_up_to_pages(n * sizeof(T)));
     }
 
     MappedAllocator() noexcept = default;
@@ -443,7 +423,7 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept
             const auto        threads    = static_cast<std::size_t>(CHUNK_PMP_MAX_THREADS);
             const std::size_t max_slices = length / release_slice_min_bytes;
             const std::size_t slices     = threads < max_slices ? threads : max_slices;
-            const std::size_t page       = page_bytes();
+            const std::size_t page       = ::fast_alloc::os::page_size();
             const std::size_t per        = (length / slices + page - 1) / page * page;
             auto* const       base       = static_cast<char*>(ptr);
             try
@@ -455,7 +435,7 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept
                                       if (off < length)
                                       {
                                           const std::size_t len = length - off < per ? length - off : per;
-                                          (void)::madvise(base + off, len, MADV_DONTNEED);
+                                          (void)::fast_alloc::os::discard_pages(base + off, len);
                                       }
                                   });
             }
@@ -465,6 +445,6 @@ inline void release_mapped(void* ptr, std::size_t length) noexcept
             }
         }
     }
-    (void)::munmap(ptr, length);
+    (void)::fast_alloc::os::unmap_pages(ptr, length);
 }
 } // namespace shrink_array::internal

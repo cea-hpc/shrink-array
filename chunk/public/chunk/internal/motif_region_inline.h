@@ -15,8 +15,6 @@
  */
 
 #pragma once
-#include <sys/mman.h>  // madvise, mmap, mprotect
-#include <unistd.h>    // sysconf
 #include <algorithm>   // std::copy_if, std::find_if, std::none_of
 #include <cerrno>      // errno (protect)
 #include <atomic>      // std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
@@ -28,8 +26,9 @@
 #include <type_traits> // std::make_unsigned_t
 #include <vector>      // std::vector
 
-#include "chunk/internal/motif_region.h"    // the class these bodies belong to
-#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (reserve)
+#include "chunk/internal/motif_region.h"        // the class these bodies belong to
+#include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED (reserve)
+#include "fast_allocators/internal/os_memory.h" // os::reserve_pages, os::protect_pages, os::discard_pages, os::page_size
 
 namespace shrink_array
 {
@@ -226,10 +225,10 @@ void pattern::MotifRegion<T>::release_segment(std::size_t s)
     }
     // Only whole pages of the segment, and the result is not tested: pages kept cost
     // memory, not a wrong value (an entry is written whole before it is published).
-    if (const long page = ::sysconf(_SC_PAGESIZE); page > 0 && segment_bytes % static_cast<std::size_t>(page) == 0)
+    if (segment_bytes % ::fast_alloc::os::page_size() == 0)
     {
-        (void)::madvise(begin_.load(std::memory_order_relaxed) + s * segment_bytes, seg.carved * seg.bytes,
-                        MADV_DONTNEED);
+        (void)::fast_alloc::os::discard_pages(begin_.load(std::memory_order_relaxed) + s * segment_bytes,
+                                              seg.carved * seg.bytes);
     }
     seg.count.store(0, std::memory_order_relaxed);
     seg.bytes  = 0;
@@ -240,9 +239,10 @@ void pattern::MotifRegion<T>::release_segment(std::size_t s)
 template <typename T>
 void pattern::MotifRegion<T>::reserve()
 {
-    constexpr int access = build_config::any_check ? PROT_READ : PROT_READ | PROT_WRITE; // protect()
-    void* const   raw    = ::mmap(nullptr, region_bytes, access, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (raw == MAP_FAILED)
+    using ::fast_alloc::os::Access;
+    constexpr Access access = build_config::any_check ? Access::read : Access::read_write; // protect()
+    void* const      raw    = ::fast_alloc::os::reserve_pages(region_bytes, access);
+    if (raw == nullptr)
     {
         CHUNK_INVARIANT_FAILED("pattern::MotifRegion: cannot reserve {} bytes of address space", region_bytes);
     }
@@ -255,12 +255,13 @@ void pattern::MotifRegion<T>::reserve()
 template <typename T>
 void pattern::MotifRegion<T>::protect(T* entry, std::size_t bytes, bool writable)
 {
-    const auto        page  = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+    const auto        page  = ::fast_alloc::os::page_size();
     std::byte* const  base  = begin_.load(std::memory_order_relaxed); // page-aligned (mmap)
     const std::size_t first = ::fast_alloc::address_bits(entry) - ::fast_alloc::address_bits(base);
     const std::size_t begin = first / page * page;
     const std::size_t end   = (first + bytes + page - 1) / page * page;
-    if (::mprotect(base + begin, end - begin, writable ? PROT_READ | PROT_WRITE : PROT_READ) != 0)
+    using ::fast_alloc::os::Access;
+    if (!::fast_alloc::os::protect_pages(base + begin, end - begin, writable ? Access::read_write : Access::read))
     {
         CHUNK_INVARIANT_FAILED("pattern::MotifRegion: mprotect of a motif's pages failed: {}", std::strerror(errno));
     }

@@ -40,9 +40,9 @@
 #include <system_error> // std::errc
 #include <stop_token>   // std::stop_token (the sampler's stop)
 #include <thread>       // std::jthread, std::this_thread::sleep_for
-#include <unistd.h>     // sysconf(_SC_PAGESIZE)
 
-#include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (the peak)
+#include "chunk/internal/atomic_fetch_max.h"    // atomic_fetch_max_relaxed (the peak)
+#include "fast_allocators/internal/os_memory.h" // os::page_size
 
 namespace shrink_array
 {
@@ -86,8 +86,7 @@ inline std::int64_t exact_rss_kib() noexcept
         long      res    = 0;
         const int fields = std::fscanf(file, "%ld %ld", &size, &res);
         (void)std::fclose(file);
-        const long         ps        = ::sysconf(_SC_PAGESIZE);
-        const std::int64_t kib_by_pg = ps / 1024;
+        const std::int64_t kib_by_pg = static_cast<std::int64_t>(::fast_alloc::os::page_size() / 1024);
         // A count read from the file: bounded before the product, so that a
         // nonsensical one gives -1, not an overflow.
         if (fields == 2 && kib_by_pg > 0 && res >= 0 && res <= std::numeric_limits<std::int64_t>::max() / kib_by_pg)

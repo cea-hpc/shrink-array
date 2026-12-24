@@ -37,6 +37,8 @@ set(ALLOCATORS_INTERNAL_HEADERS
   public/fast_allocators/internal/env_parse.h
   public/fast_allocators/internal/fatal.h
   public/fast_allocators/internal/log_core.h
+  public/fast_allocators/internal/os_memory.h
+  public/fast_allocators/internal/os_process.h
   public/fast_allocators/internal/pmp_loops.h
   public/fast_allocators/internal/pmp_std.h
   public/fast_allocators/internal/pmp_std_state.h

@@ -22,7 +22,6 @@
  *        virtual range (docs/algo_pattern.md, sections 3 and 6).
  */
 
-#include <sys/mman.h> // mmap, mprotect, MAP_NORESERVE
 
 #include <array>   // std::array (the probation table, the segments)
 #include <atomic>  // std::atomic (the range bounds, the index, the probation counters)

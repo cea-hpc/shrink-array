@@ -28,6 +28,7 @@
 #include "chunk/internal/second_value_registry.h" // the class these bodies belong to
 #include "chunk/internal/same_value.h"            // same_value
 #include "chunk/internal/test_hooks.h"            // forced_alloc_failure (reclaim_unmarked)
+#include "fast_allocators/internal/os_memory.h"   // os::reserve_pages, os::discard_pages
 
 namespace shrink_array
 {
@@ -579,8 +580,8 @@ void GlobalVecHolder<T>::region_init()
     // PROT_NONE for good, in every build: nothing is ever stored in the
     // region, so arr(i) on a chunk compressed to a second value faults
     // instead of reading a plausible zero, or of losing the write.
-    void* const raw = mmap(nullptr, region_usable, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (raw == MAP_FAILED) [[unlikely]]
+    void* const raw = ::fast_alloc::os::reserve_pages(region_usable, ::fast_alloc::os::Access::none);
+    if (raw == nullptr) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot reserve the second-value region ({} MiB): {}",
                                region_usable >> 20U, std::strerror(errno));
@@ -597,9 +598,8 @@ void GlobalVecHolder<T>::region_init()
     // The value table: one T per identifier this run can hand out, plus [0].
     // Reserved the same way, so only the pages of identifiers actually handed
     // out are backed; alloc_chunk() constructs each value.
-    void* const vals =
-        mmap(nullptr, value_table_bytes(), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (vals == MAP_FAILED) [[unlikely]]
+    void* const vals = ::fast_alloc::os::reserve_pages(value_table_bytes(), ::fast_alloc::os::Access::read_write);
+    if (vals == nullptr) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot reserve the second-value table ({} MiB): {}",
                                value_table_bytes() >> 20U, std::strerror(errno));
@@ -630,7 +630,7 @@ void GlobalVecHolder<T>::region_reset() noexcept
     // page, so it is constructed again: T{} need not be all-zero bytes.
     T* const          table  = values();
     const std::size_t carved = ((used / region_stride) + 1u) * sizeof(T);
-    madvise(table, carved < value_table_bytes() ? carved : value_table_bytes(), MADV_DONTNEED);
+    (void)::fast_alloc::os::discard_pages(table, carved < value_table_bytes() ? carved : value_table_bytes());
     std::construct_at(table, T{});
 }
 

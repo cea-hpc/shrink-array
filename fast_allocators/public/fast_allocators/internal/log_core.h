@@ -80,10 +80,8 @@
 #include <string_view>     // std::string_view
 #include <type_traits> // std::remove_cvref_t, std::conditional_t, std::is_lvalue_reference_v, std::is_pointer_v, std::is_object_v, std::is_floating_point_v
 #include <utility>     // std::forward, std::declval
-#include <sched.h>     // sched_yield (emit_fatal)
-#include <sys/syscall.h> // SYS_gettid
-#include <unistd.h>      // getpid, syscall
 
+#include "fast_allocators/internal/os_process.h"  // os::thread_id, os::process_id, os::yield_thread
 #include "fast_allocators/internal/append_text.h" // append_int (CHUNK_LOG_FILE's %p), append_text
 
 #ifndef CHUNK_LOG_MAX_LEVEL
@@ -397,8 +395,7 @@ inline std::atomic<std::FILE*> out{nullptr};
 /// @brief The calling thread's kernel id, read once per thread.
 [[nodiscard]] inline std::int64_t thread_id() noexcept
 {
-    // syscall, not ::gettid(): the glibc wrapper is 2.30+ and RHEL 8 ships 2.28
-    thread_local const long id = ::syscall(SYS_gettid);
+    thread_local const std::int64_t id = os::thread_id();
     return id;
 }
 
@@ -521,7 +518,7 @@ inline void emit_fatal(const Record& record) noexcept
                 }
                 return;
             }
-            ::sched_yield();
+            os::yield_thread();
         }
     }
     if (to_file)
@@ -604,9 +601,8 @@ inline void read_environment() noexcept
             if (p[0] == '%' && p[1] == 'p')
             {
                 // The pid, without std::format (append_text.h).
-                used = static_cast<std::size_t>(append_int(expanded + used, expanded + sizeof(expanded) - 1,
-                                                           static_cast<std::int64_t>(::getpid())) -
-                                                expanded);
+                used = static_cast<std::size_t>(
+                    append_int(expanded + used, expanded + sizeof(expanded) - 1, os::process_id()) - expanded);
                 ++p;
             }
             else
