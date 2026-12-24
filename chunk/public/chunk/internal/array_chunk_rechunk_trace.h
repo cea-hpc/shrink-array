@@ -41,6 +41,7 @@
 #include <atomic>  // SliceProbe's team-shared maxima
 #include <chrono>  // steady_clock
 #include <cstddef> // std::size_t
+#include <cstdint> // std::int64_t
 #include <ratio>   // std::milli
 
 #include "chunk/internal/atomic_fetch_max.h" // atomic_fetch_max_relaxed (SliceProbe maxima)
@@ -77,9 +78,9 @@ namespace shrink_array::internal
 /// @brief Resident set size of this process in MiB, or -1 if unreadable.
 /// @details EXACT (smaps_rollup, see exact_rss.h): statm lags by gigabytes
 ///          under many threads. Only the traces read it.
-[[nodiscard]] inline long rss_mib_now() noexcept
+[[nodiscard]] inline std::int64_t rss_mib_now() noexcept
 {
-    const long kib = exact_rss_kib();
+    const std::int64_t kib = exact_rss_kib();
     return kib >= 0 ? kib / 1024 : -1;
 }
 
@@ -262,7 +263,7 @@ class RechunkPhaseTrace
     bool phases_ = rechunk_trace_on();                                  ///< rechunk=debug, read once
     bool memory_ = rechunk_trace_mem_on();                              ///< memory=debug, read once
     std::array<std::chrono::steady_clock::time_point, n_marks> time_{}; ///< the instants, by Mark
-    std::array<long, n_marks>                                  rss_{};  ///< the RSS (MiB), by Mark; -1: not read
+    std::array<std::int64_t, n_marks>                          rss_{};  ///< the RSS (MiB), by Mark; -1: not read
     double teardown_rest_ms_ = 0.0;                                     ///< tmp's teardown after the probe's last step
 };
 } // namespace shrink_array::internal

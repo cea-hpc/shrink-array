@@ -51,7 +51,6 @@
  * identifiers referenced, GlobalVecHolder::reclaim_unmarked() frees the others).
  */
 
-#include <sys/mman.h>  // mmap, madvise
 #include <cerrno>      // errno (the region's mmap)
 #include <cstring>     // std::memcpy, std::strerror
 #include <cstddef>     // std::byte (the region)

@@ -17,7 +17,6 @@
 #pragma once
 
 #include <vector>      // std::vector
-#include <unistd.h>    // sysconf(_SC_PAGESIZE)
 #include <map>         // std::map
 #include <cstdint>     // uint32_t, int32_t, std::uint64_t
 #include <type_traits> // std::conditional_t, std::is_arithmetic_v
@@ -31,7 +30,6 @@
 #include <memory>      // std::unique_ptr, std::make_unique
 #include <optional>    // std::optional (constant_value)
 #include <print>       // std::println
-#include <sys/mman.h>  // mmap, mprotect, PROT_READ
 
 #include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE (element_at)
 #include "chunk/internal/chunk_traits.h"                // ChunkTraits, is_zero_any_family_v (element_at variant gate)

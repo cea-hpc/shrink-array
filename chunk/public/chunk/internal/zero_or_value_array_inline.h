@@ -20,6 +20,7 @@
 #include <array>       // std::array (the residual's sample)
 #include <atomic>      // std::memory_order
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::int64_t
 #include <memory>      // std::make_shared
 #include <ostream>     // print_compression_stats(std::ostream&)
 #include <string>      // the healed-chunk report
@@ -1021,7 +1022,7 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
         // A large shrink takes a team of its own: each thread parks into ITS rank's
         // reuse list of this geometry. Otherwise the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
-        const bool         alone = !parallel_storage_init::use_own_team(static_cast<long>(last) - first);
+        const bool         alone = !parallel_storage_init::use_own_team(static_cast<std::int64_t>(last) - first);
         parallel_storage_init::for_each_chunk_in(
             first, last, [my_sz, alone]() { return internal::BufferParker<Chunk<T>, T>(alone, my_sz); },
             [this, first, last](int j, auto& parker)

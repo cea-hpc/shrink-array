@@ -20,6 +20,7 @@
 // end of array_chunk_base.h (after the class), so every TU that uses the class
 // sees the definitions. Kept separate to keep array_chunk_base.h to declarations.
 #include <algorithm>   // std::min, std::max (push_back)
+#include <cstdint>     // std::int64_t
 #include <iterator>    // std::forward_iterator, std::distance (assign)
 #include <limits>      // std::numeric_limits (push_back)
 #include <new>         // std::bad_alloc (resize_storage)
@@ -332,7 +333,7 @@ void ArrayChunkBase<Derived>::write_range_by_chunks(this Derived& self,
 
     if constexpr (build_config::threaded)
     {
-        if (parallel_storage_init::use_own_team(static_cast<long>(c_last) - c_first))
+        if (parallel_storage_init::use_own_team(static_cast<std::int64_t>(c_last) - c_first))
         {
             // The team parallel_phase opens is the calling thread's current one.
             parallel_phase([&] { pmp::current_team().for_static<int>(c_first, c_last, [&](int c) { span(c); }); });

@@ -602,7 +602,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
     {
         if constexpr (chunk_config::stats)
         {
-            add_chunk_gate_window<ChunkT>(static_cast<long>(
+            add_chunk_gate_window<ChunkT>(static_cast<std::int64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - window_t0)
                     .count()));
         }
@@ -613,7 +613,7 @@ bool CompressionManagerThreadPolicy<T, ChunkT, Enabled>::start()
         {
             const auto t0   = std::chrono::steady_clock::now();
             const bool shut = window_shut();
-            add_chunk_gate_scan<ChunkT>(static_cast<long>(
+            add_chunk_gate_scan<ChunkT>(static_cast<std::int64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()));
             return shut;
         }

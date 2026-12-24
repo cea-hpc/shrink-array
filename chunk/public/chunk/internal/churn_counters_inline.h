@@ -16,6 +16,7 @@
 
 #pragma once
 #include <cstddef> // std::size_t
+#include <cstdint> // std::int64_t
 
 #include "chunk/internal/churn_counters.h" // the class these bodies belong to
 
@@ -38,13 +39,13 @@ void churn::Materialisations<T>::note(int thr, unsigned key) noexcept
 }
 
 template <typename T>
-[[nodiscard]] long churn::Materialisations<T>::total(unsigned key) noexcept
+[[nodiscard]] std::int64_t churn::Materialisations<T>::total(unsigned key) noexcept
 {
     if (key == 0)
     {
         return 0;
     }
-    long sum = 0;
+    std::int64_t sum = 0;
     for (const RankSlot& slot : slots_)
     {
         sum += slot.n[key % key_slots];

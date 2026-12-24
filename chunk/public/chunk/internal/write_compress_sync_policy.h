@@ -33,19 +33,8 @@
 #include "chunk/internal/cpu_pause.h"       // CHUNK_CPU_PAUSE (heavy_barrier's wait for a combined call)
 #include "chunk/internal/env_parse.h"       // warn_invalid_env (CHUNK_DEKKER)
 
-#ifdef __linux__
-    #include <sys/syscall.h> // SYS_membarrier
-    #include <unistd.h>      // syscall
-#endif
-
 namespace shrink_array
 {
-
-// membarrier(2) commands, spelled out: the values are ABI (Linux 4.14), older
-// uapi headers stop before them, and <linux/membarrier.h> declares them as
-// enumerators, which a fallback macro could not detect.
-inline constexpr int membarrier_cmd_private_expedited          = 1 << 3; // MEMBARRIER_CMD_PRIVATE_EXPEDITED
-inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED
 
 /**
  * @brief The heavy side of the asymmetric handshake: process-wide, not per
@@ -150,17 +139,15 @@ inline bool register_membarrier() noexcept
     static const bool registered = []() noexcept
     {
         registrations.fetch_add(1, std::memory_order_relaxed);
-        long rc = -1;
-#if defined(__linux__) && defined(SYS_membarrier)
+        bool ready = false;
         if constexpr (chunk_config::asymmetric_dekker)
         {
-            rc = ::syscall(SYS_membarrier, membarrier_cmd_register_private_expedited, 0, 0);
+            ready = ::fast_alloc::os::register_process_barrier();
         }
-#endif
         phase_start = std::chrono::steady_clock::now();
-        membarrier_ready.store(rc == 0, std::memory_order_release);
-        asymmetric_mode.store(rc == 0 && protocol_choice() != ProtocolChoice::symmetric, std::memory_order_release);
-        return rc == 0;
+        membarrier_ready.store(ready, std::memory_order_release);
+        asymmetric_mode.store(ready && protocol_choice() != ProtocolChoice::symmetric, std::memory_order_release);
+        return ready;
     }();
     return registered;
 }
@@ -178,13 +165,12 @@ inline IsolatedAtomic<bool> membarrier_issuing{false};
 ///        if it fails.
 inline void issue_membarrier() noexcept
 {
-#if defined(__linux__) && defined(SYS_membarrier)
     const auto t0 = std::chrono::steady_clock::now();
     // The writers announce with a compiler barrier only: this call is the whole
     // of their ordering. Registered, it does not fail (membarrier(2)); if it
     // does anyway (a seccomp filter installed later), a pass could free the
     // buffer a writer is in. Stop, in every build.
-    if (::syscall(SYS_membarrier, membarrier_cmd_private_expedited, 0, 0) != 0) [[unlikely]]
+    if (!::fast_alloc::os::process_barrier()) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED) failed after its registration "
                                "(errno {}): the asymmetric write/compress handshake cannot hold",
@@ -192,7 +178,6 @@ inline void issue_membarrier() noexcept
     }
     const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0);
     phase_membarrier_ns.fetch_add(static_cast<std::uint64_t>(ns.count()), std::memory_order_relaxed);
-#endif
 }
 
 /**
@@ -220,7 +205,6 @@ inline void heavy_barrier() noexcept
     std::atomic_thread_fence(std::memory_order_seq_cst);
     if constexpr (chunk_config::asymmetric_dekker)
     {
-#if defined(__linux__) && defined(SYS_membarrier)
         // Counted in both shapes: a symmetric phase still informs
         // choose_next_phase_protocol().
         phase_heavy_requests.fetch_add(1, std::memory_order_relaxed);
@@ -248,7 +232,6 @@ inline void heavy_barrier() noexcept
             // Orders the loads after the barrier as a call of our own would.
             std::atomic_thread_fence(std::memory_order_seq_cst);
         }
-#endif
     }
 }
 
@@ -751,3 +734,4 @@ class WriteCompressSyncPolicy<ProxyT, false>
 } // namespace shrink_array
 
 #include "chunk/internal/write_compress_sync_policy_inline.h" // the template bodies
+#include "fast_allocators/internal/os_process.h" // os::register_process_barrier, os::process_barrier (membarrier)

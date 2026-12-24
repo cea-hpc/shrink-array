@@ -98,7 +98,7 @@ namespace internal
 ///          converting a pointer outside the region indexes value_by_id[] out
 ///          of bounds.
 template <typename T>
-[[nodiscard]] T element_of(const T* vals, std::size_t index) noexcept
+[[nodiscard]] CHUNK_FORCE_INLINE T element_of(const T* vals, std::size_t index) noexcept
 {
     if constexpr (requires(const T* ptr) {
                       SecondValueRegistry<T>::is_second_value_ptr(ptr);

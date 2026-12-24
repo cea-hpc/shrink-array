@@ -21,7 +21,8 @@
 #include <cstdint>   // std::uintptr_t
 #include <mutex>     // std::scoped_lock
 
-#include "chunk/internal/deferred_op_pool.h" // the class these bodies belong to
+#include "chunk/internal/deferred_op_pool.h"    // the class these bodies belong to
+#include "fast_allocators/internal/os_memory.h" // os::is_mapped (the allocation probe)
 
 namespace shrink_array
 {
@@ -257,17 +258,9 @@ void FastAllocatorConcrete<T, Arena>::probe_returned_block(const void* ptr, cons
             CHUNK_INVARIANT_FAILED("[ALLOC_PROBE {}] misaligned block p={} (T size={})", path, ptr, sizeof(T));
         }
 
-        // msync(MS_ASYNC) only reads the VMA table: 0 = mapped, -1/ENOMEM = not.
-        // The object may straddle two pages: check both ends. Page bases by
-        // pointer arithmetic from p, not int -> pointer casts (performance-no-int-to-ptr).
-        const long  pg   = ::sysconf(_SC_PAGESIZE);
-        const auto  mask = static_cast<std::uintptr_t>(pg - 1);
-        const auto* base = static_cast<const char*>(ptr);
-        const void* pg0  = base - (addr & mask);
-        const void* pg1  = base + (sizeof(T) - 1) - ((addr + sizeof(T) - 1) & mask);
-
-        if (::msync(const_cast<void*>(pg0), 1, MS_ASYNC) != 0 || // NOSONAR(cpp:S859)
-            ::msync(const_cast<void*>(pg1), 1, MS_ASYNC) != 0)   // NOSONAR(cpp:S859)
+        // The object may straddle two pages: check both ends.
+        const auto* const base = static_cast<const std::byte*>(ptr);
+        if (!::fast_alloc::os::is_mapped(base) || !::fast_alloc::os::is_mapped(base + (sizeof(T) - 1)))
         {
             CHUNK_INVARIANT_FAILED("[ALLOC_PROBE {}] block NOT MAPPED (wild ptr): p={} T size={} slab={}", path, ptr,
                                    sizeof(T), build_config::use_fast_alloc ? &allocator() : nullptr);

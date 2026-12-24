@@ -713,7 +713,7 @@ void zero_or_value::Proxy<T>::count_constant_transitions([[maybe_unused]] bool w
 
 template <typename T>
 template <typename Lambda>
-void zero_or_value::Proxy<T>::execute_simple_operation(Lambda operation)
+void zero_or_value::Proxy<T>::execute_simple_operation(const Lambda& operation)
 {
     ensure_writable_storage();
 

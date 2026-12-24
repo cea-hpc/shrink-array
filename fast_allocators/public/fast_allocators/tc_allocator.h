@@ -64,12 +64,11 @@
 #include <limits>      // std::numeric_limits: FixedGeometrySlab's index range, slab_bytes_for()'s bound
 #include <type_traits> // std::conditional_t (FreeIndexT)
 #include <cassert>     // assert (FAST_ALLOC_DBG_ASSERT)
-#include <sys/mman.h>  // mmap, munmap
-#include <unistd.h>    // sysconf (fast_alloc::page_size)
 
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
 
+#include "fast_allocators/internal/os_memory.h"      // os::map_pages
 #include "fast_allocators/internal/raw_memory.h"     // address_bits, load_from_bytes, store_to_bytes
 #include "fast_allocators/internal/slab_meta_heap.h" // slab_meta: slab headers and side links
 #include "fast_allocators/internal/alloc_config.h"   // alloc_config::use_std_alloc / is_debug / threaded
@@ -98,13 +97,6 @@ namespace fast_alloc
 }
 
 
-/// @brief The system page size, read once (sysconf).
-[[nodiscard]] inline long page_size() noexcept
-{
-    static const long ps = ::sysconf(_SC_PAGESIZE);
-    return ps;
-}
-
 /// @brief CHUNK_LOG=alloc=trace: trace the evictions of emptied slabs.
 [[nodiscard]] inline bool trace_evictions() noexcept
 {
@@ -119,14 +111,8 @@ namespace fast_alloc
  */
 inline void* map_anonymous(size_t size)
 {
-    // Anonymous pages are zero (mmap(2)). MAP_ANON is the older BSD spelling.
-#ifdef MAP_ANONYMOUS
-    void* const tmp = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-#else
-    void* const tmp = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
-#endif
-
-    if (tmp == MAP_FAILED)
+    void* const tmp = os::map_pages(size);
+    if (tmp == nullptr)
     {
         const int err = errno;
         FAST_ALLOC_FATAL("mmap of {} bytes failed: errno = {} ({})", size, err, std::strerror(err));

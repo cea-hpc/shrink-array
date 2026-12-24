@@ -31,7 +31,6 @@
 // build add: the queries read the calling thread's frames, pmp_std_state.h)
 // and serial (one thread, rank 0, no region).
 
-#include <pthread.h> // pthread_key_create, pthread_setspecific (a rank given back at the thread's exit)
 #include <algorithm> // std::max (the registry's default capacity), std::clamp
 #include <atomic>    // std::atomic (the rank registry)
 #include <memory>    // std::unique_ptr (the registry's slots)
@@ -56,6 +55,7 @@
 // Every build, not the std backend's only: standard library only, its
 // per-thread state made on first use. The std backend's blocks below written as
 // `if constexpr` are then compiled -- and checked -- whatever the backend.
+#include "fast_allocators/internal/os_process.h"    // os::ThreadExitHook (a rank given back at the thread's exit)
 #include "fast_allocators/internal/pmp_std_state.h" // std_backend::tls, std_backend::settings: what the queries read
 
 /// 1 when the build's backend runs threads (OpenMP, std), 0 for the serial
@@ -526,7 +526,7 @@ inline void give_rank_back() noexcept
 }
 
 /// @brief A thread exits: its rank goes back. The destructor of
-///        rank_exit_key(), which runs after every thread_local destructor of
+///        rank_exit_hook(), which runs after every thread_local destructor of
 ///        the thread: given back from one of those, the rank would go to
 ///        another thread while the later ones still use it.
 extern "C" inline void fast_alloc_rank_thread_exit(void* /*slot*/) noexcept
@@ -534,23 +534,11 @@ extern "C" inline void fast_alloc_rank_thread_exit(void* /*slot*/) noexcept
     give_rank_back();
 }
 
-/// @brief The key whose destructor runs at a thread's exit.
-struct RankExitKey
-{
-    pthread_key_t key{};         ///< The key, when #valid.
-    bool          valid = false; ///< pthread_key_create() succeeded.
-};
-
-/// @brief The process's exit key, created at the first rank. Without one (no
+/// @brief The hook at a thread's exit, created at the first rank. Without one (no
 ///        key left) a thread keeps its rank until release_registered_rank().
-[[nodiscard]] inline const RankExitKey& rank_exit_key() noexcept
+[[nodiscard]] inline const os::ThreadExitHook& rank_exit_hook() noexcept
 {
-    static const RankExitKey made = []() noexcept
-    {
-        RankExitKey out;
-        out.valid = ::pthread_key_create(&out.key, &fast_alloc_rank_thread_exit) == 0;
-        return out;
-    }();
+    static const os::ThreadExitHook made{&fast_alloc_rank_thread_exit};
     return made;
 }
 } // namespace detail
@@ -569,11 +557,11 @@ struct RankExitKey
     if (rank < 0) [[unlikely]]
     {
         rank = thread_rank_registry().acquire();
-        if (const detail::RankExitKey& exit = detail::rank_exit_key(); rank >= 0 && exit.valid)
+        if (rank >= 0)
         {
             // Any non-null value: it makes the key's destructor run, again if
             // the rank is taken from another key's destructor.
-            (void)::pthread_setspecific(exit.key, &rank);
+            detail::rank_exit_hook().arm(&rank);
         }
     }
     return rank;

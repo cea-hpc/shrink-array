@@ -19,17 +19,17 @@
 // Bodies of the slab classes declared in tc_allocator.h, which includes this
 // file at its end.
 
-#include <sys/mman.h> // madvise, MADV_DONTNEED (advise_free_pages)
-#include <algorithm>  // std::min, std::max (slab_bytes_for)
-#include <bit>        // std::bit_width (the element-size shift), std::bit_ceil (slab_bytes_for)
-#include <cstddef>    // std::ptrdiff_t, the element offsets; std::byte (the blocks)
-#include <cstdint>    // std::uintptr_t
-#include <utility>    // std::cmp_less (the element-size check), std::cmp_greater_equal
-#include <vector>     // std::vector
-#include <atomic>     // std::memory_order_relaxed
-#include <cstring>    // std::memset, std::strerror
-#include <limits>     // std::numeric_limits
+#include <algorithm> // std::min, std::max (slab_bytes_for)
+#include <bit>       // std::bit_width (the element-size shift), std::bit_ceil (slab_bytes_for)
+#include <cstddef>   // std::ptrdiff_t, the element offsets; std::byte (the blocks)
+#include <cstdint>   // std::uintptr_t
+#include <utility>   // std::cmp_less (the element-size check), std::cmp_greater_equal
+#include <vector>    // std::vector
+#include <atomic>    // std::memory_order_relaxed
+#include <cstring>   // std::memset, std::strerror
+#include <limits>    // std::numeric_limits
 
+#include "fast_allocators/internal/os_memory.h"  // os::discard_pages, os::unmap_pages, os::page_size
 #include "fast_allocators/internal/raw_memory.h" // store_to_bytes
 #include "fast_allocators/tc_allocator.h"        // the declarations these bodies belong to
 #include "fast_allocators/slab_arena.h"          // disjoint op/ctx/value slab arenas
@@ -260,7 +260,7 @@ std::size_t TCSlab<Links>::advise_free_pages(std::size_t page, std::vector<unsig
             if (run_begin < run_end)
             {
                 const std::size_t len = (run_end - run_begin) * page;
-                if (::madvise(data + (run_begin * page), len, MADV_DONTNEED) == 0)
+                if (os::discard_pages(data + (run_begin * page), len))
                 {
                     advised += len;
                     reclaim_partial_syscalls().fetch_add(1, std::memory_order_relaxed);
@@ -708,7 +708,7 @@ std::size_t TCTypeCAllocator<ElemT>::tidy_slabs_in_use() noexcept
     }
     else
     {
-        const std::size_t          page = detail::reclaim_page_size();
+        const std::size_t          page = os::page_size();
         std::vector<unsigned char> scratch;
         std::size_t                advised = 0;
         // Only #block: a full slab has no free element, an empty one is
@@ -744,7 +744,7 @@ FixedGeometrySlab<ElementBytes, BlockBytes>::~FixedGeometrySlab()
 {
     if (use_mmap_)
     {
-        munmap(data, block_size);
+        (void)os::unmap_pages(data, block_size);
     }
     else
     {
@@ -794,7 +794,7 @@ int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
     // uintptr_t from the start, not an int product widened afterwards.
     constexpr uintptr_t block_bytes   = block_size;
     constexpr uintptr_t mapping_bytes = 2 * block_bytes;
-    if (const long ps = page_size(); ps > 0 && mapping_bytes % static_cast<uintptr_t>(ps) == 0)
+    if (mapping_bytes % os::page_size() == 0)
     {
         use_mmap_ = true;
 
@@ -803,12 +803,12 @@ int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
         data = mapping + ((0 - address_bits(mapping)) & (block_bytes - 1)); // align up
 
         const auto lng = static_cast<uintptr_t>(data - mapping);
-        if (lng != 0 && munmap(mapping, lng) == -1)
+        if (lng != 0 && !os::unmap_pages(mapping, lng))
         {
             const int err = errno;
             CHUNK_LOG(warn, alloc, "munmap (head trim) failed: {} -- surplus left mapped", std::strerror(err));
         }
-        if (munmap(data + block_bytes, mapping_bytes - (lng + block_bytes)) == -1)
+        if (!os::unmap_pages(data + block_bytes, mapping_bytes - (lng + block_bytes)))
         {
             const int err = errno;
             CHUNK_LOG(warn, alloc, "munmap (tail trim) failed: {} -- surplus left mapped", std::strerror(err));

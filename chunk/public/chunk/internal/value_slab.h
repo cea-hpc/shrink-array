@@ -22,9 +22,10 @@
  *        of an element type.
  */
 
-#include <unistd.h>  // sysconf(_SC_PAGESIZE)
 #include <algorithm> // std::max
 #include <cstddef>   // std::size_t
+
+#include "fast_allocators/internal/os_memory.h" // os::page_size
 
 namespace shrink_array
 {
@@ -49,11 +50,10 @@ namespace shrink_array
 template <typename T>
 [[nodiscard]] std::size_t value_slab_request(int block_size, std::size_t max_element_bytes) noexcept
 {
-    constexpr int     per_word = std::max(static_cast<int>(8 / sizeof(T)), 1);
-    static const long page     = ::sysconf(_SC_PAGESIZE);
+    constexpr int per_word = std::max(static_cast<int>(8 / sizeof(T)), 1);
 
     auto bytes = static_cast<std::size_t>(block_size / per_word);
-    bytes      = std::max(bytes, page > 0 ? static_cast<std::size_t>(page) : std::size_t{4096});
+    bytes      = std::max(bytes, ::fast_alloc::os::page_size());
     return std::max(bytes, max_element_bytes + sizeof(void*));
 }
 
