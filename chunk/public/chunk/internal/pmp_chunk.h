@@ -381,10 +381,11 @@ inline void chunk_level0_claim() noexcept
 
 namespace internal
 {
-/// @brief The library rank inside a nested region: the slow path of get_thr_rank_fast(),
-///        kept out of line so that the fast one inlines into every element write.
+/// @brief The library rank, nested regions and checks included: the slow path of
+///        get_thr_rank_fast(), kept out of line so that the fast one inlines into every
+///        element write.
 /// @return chunk_pmp_library_rank().
-[[gnu::noinline, gnu::cold]] inline int nested_library_rank() noexcept
+[[gnu::noinline, gnu::cold]] inline int slow_library_rank() noexcept
 {
     return ::shrink_array::chunk_pmp_library_rank();
 }
@@ -406,21 +407,26 @@ namespace internal
 ///          every call: nothing clears the cache at every team change there (the libgomp
 ///          interposition does at the phases only), and a rank left from another team
 ///          would use another thread's per-rank structures without a lock
-///          (hangs and crashes, measured). The re-read is one omp_get_level() and one
-///          omp_get_thread_num() at level 1, 2 to 5 % of shrink_bench's computation
-///          time at 8 threads. A check build stops on a stale cache; with OMPT and on
-///          the std backend the cache is cleared when the team changes.
+///          (hangs and crashes, measured). The re-read is one omp_get_thread_num() while it
+///          gives the cached rank. A nested region gives another number than the rank only
+///          to a thread of rank 1 or more (0, in a serialised region): its cache does not
+///          match and the slow path looks at the levels. Rank 0's cache matches, rightly.
+///          A check build stops on a stale cache; with OMPT and on the std backend the
+///          cache is cleared when the team changes.
 /// @return The rank in the active team.
 CHUNK_FORCE_INLINE int get_thr_rank_fast() noexcept
 {
     if constexpr (build_config::use_openmp && build_config::phases_by_call && !build_config::any_check)
     {
-        int&      cache = ::shrink_array::chunk_rank_cache();
-        const int rank =
-            ::fast_alloc::pmp::level() <= 1 ? ::fast_alloc::pmp::team_rank() : internal::nested_library_rank();
-        if (cache != rank) [[unlikely]]
+        int& cache = ::shrink_array::chunk_rank_cache();
+        int  rank  = ::fast_alloc::pmp::team_rank();
+        if (cache != rank) [[unlikely]] // first use, another team, or a nested region
         {
-            internal::cache_new_rank(cache, rank);
+            rank = internal::slow_library_rank();
+            if (cache != rank)
+            {
+                internal::cache_new_rank(cache, rank);
+            }
         }
         return rank;
     }
