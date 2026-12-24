@@ -82,6 +82,7 @@ inline std::int64_t exact_rss_kib() noexcept
     }
     if (std::FILE* file = std::fopen("/proc/self/statm", "r"))
     {
+        // long: what fscanf's "%ld" stores.
         long      size   = 0;
         long      res    = 0;
         const int fields = std::fscanf(file, "%ld %ld", &size, &res);

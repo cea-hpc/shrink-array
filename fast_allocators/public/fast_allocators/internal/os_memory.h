@@ -65,7 +65,7 @@ enum class Access : std::uint8_t
 {
     static const std::size_t page = []() noexcept
     {
-        const long size = ::sysconf(_SC_PAGESIZE);
+        const long size = ::sysconf(_SC_PAGESIZE); // long: sysconf's result
         return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
     }();
     return page;

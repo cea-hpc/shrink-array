@@ -311,7 +311,7 @@ extern "C"
     }
 
 // A combined loop with a chunk size, and one without (the runtime schedules).
-#define CHUNK_GOMP_LOOP(name)                                                                                    \
+#define CHUNK_GOMP_LOOP(name) /* long: libgomp's ABI */                                                          \
     void name(GompBody body, void* data, unsigned num_threads, long start, long end, long incr, long chunk_size, \
               unsigned flags)                                                                                    \
     {                                                                                                            \
@@ -320,7 +320,7 @@ extern "C"
         real(region.body(), region.data(), num_threads, start, end, incr, chunk_size, flags);                    \
         region.end();                                                                                            \
     }
-#define CHUNK_GOMP_LOOP_RUNTIME(name)                                                                           \
+#define CHUNK_GOMP_LOOP_RUNTIME(name) /* long: libgomp's ABI */                                                 \
     void name(GompBody body, void* data, unsigned num_threads, long start, long end, long incr, unsigned flags) \
     {                                                                                                           \
         CHUNK_GOMP_ENTRY(name);                                                                                 \

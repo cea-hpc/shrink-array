@@ -93,6 +93,7 @@ The source checks run with the others (`ctest -R check_`):
 | test | rule |
 |---|---|
 | `check_includes` | every `#include` says why it is there; system and project headers are not mixed in one block |
+| `check_int64` | no `long` in `chunk/` and `fast_allocators/`, whose size depends on the platform: `std::int64_t`, or a `long: <why>` comment naming the interface that imposes it. The CI also runs `scripts/check_int64.py --compile <build directory>`, which compiles the library and the harnesses as where `std::int64_t` is `long long` (Windows, macOS): a mix of the two types, which Linux accepts, fails there |
 | `check_naming` | the naming convention of section 3, as far as a line shows it: snake_case constants, enumerators, functions and variables, PascalCase types, aliases and template parameters, no reserved `__` name |
 | `check_inline_bodies` | no member function body longer than 5 lines inside a class of `chunk/` or `fast_allocators/`: the body is in the header's `<header>_inline.h` companion; a header without one may keep one or two such bodies |
 | `check_headers` | every C++ file opens with the Apache license header (years up to date) and carries no IDE `Created by` stamp; scripts and build files (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) carry `# Copyright ... CEA` and `# SPDX-License-Identifier: Apache-2.0`; the vendored headers, their upstream SPDX line; `scripts/check_headers.py --fix` repairs |
