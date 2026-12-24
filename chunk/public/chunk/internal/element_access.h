@@ -34,9 +34,10 @@
 
 #include <cstddef> // std::size_t
 
-#include "chunk/bit.h"                // Bit, is_packed_bit_v
-#include "chunk/config.h"             // build_config::threaded
-#include "chunk/internal/bit_words.h" // bits::WordT, bits::get_bit, bits::set_bit_atomic
+#include "chunk/internal/def_force_inline.h" // CHUNK_FORCE_INLINE (elem_get, elem_set)
+#include "chunk/bit.h"                       // Bit, is_packed_bit_v
+#include "chunk/config.h"                    // build_config::threaded
+#include "chunk/internal/bit_words.h"        // bits::WordT, bits::get_bit, bits::set_bit_atomic
 
 namespace shrink_array
 {
@@ -59,7 +60,7 @@ template <typename T>
 
 /// @brief Read element @p index of the buffer @p buf.
 template <typename T>
-[[nodiscard]] inline T elem_get(const T* buf, std::size_t index) noexcept
+[[nodiscard]] CHUNK_FORCE_INLINE T elem_get(const T* buf, std::size_t index) noexcept
 {
     if constexpr (is_packed_bit_v<T>)
     {
@@ -80,7 +81,7 @@ template <typename T>
 
 /// @brief Write @p value at element @p index of the buffer @p buf.
 template <typename T>
-inline void elem_set(T* buf, std::size_t index, T value) noexcept
+CHUNK_FORCE_INLINE void elem_set(T* buf, std::size_t index, T value) noexcept
 {
     if constexpr (is_packed_bit_v<T>)
     {

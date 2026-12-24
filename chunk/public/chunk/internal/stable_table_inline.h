@@ -18,7 +18,8 @@
 #include <atomic>  // std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
 #include <cstddef> // std::size_t
 
-#include "chunk/internal/stable_table.h" // the class these bodies belong to
+#include "chunk/internal/def_force_inline.h" // CHUNK_FORCE_INLINE (operator[])
+#include "chunk/internal/stable_table.h"     // the class these bodies belong to
 
 namespace shrink_array
 {
@@ -28,7 +29,7 @@ namespace shrink_array
 // ---------------------------------------------------------------------------
 
 template <typename Row>
-[[nodiscard]] Row& internal::StableTable<Row>::operator[](std::size_t index) noexcept
+[[nodiscard]] CHUNK_FORCE_INLINE Row& internal::StableTable<Row>::operator[](std::size_t index) noexcept
 {
     if (index < first_size) [[likely]]
     {
@@ -40,7 +41,7 @@ template <typename Row>
 }
 
 template <typename Row>
-[[nodiscard]] const Row& internal::StableTable<Row>::operator[](std::size_t index) const noexcept
+[[nodiscard]] CHUNK_FORCE_INLINE const Row& internal::StableTable<Row>::operator[](std::size_t index) const noexcept
 {
     if (index < first_size) [[likely]]
     {
