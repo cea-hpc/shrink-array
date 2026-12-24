@@ -375,7 +375,7 @@ Le banc, construit par défaut avec les exemples, demande les en-têtes de **bzi
 `bzip2-devel`) ; `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` ne construit que les bibliothèques, sans eux.
 
 Avec `-DCHUNK_MODULES=ON` (expérimental, désactivé par défaut), le module `shrink_array`
-(`import shrink_array;`) est construit aussi, via `import std` : **GCC 16**, **CMake 4.2** et le
+(`import shrink_array;`) est construit aussi, via `import std` : **GCC 16**, **CMake 4.2 ou 4.3** et le
 générateur **Ninja** (`-G Ninja`).
 
 ```shell

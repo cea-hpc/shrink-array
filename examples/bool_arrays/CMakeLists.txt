@@ -15,10 +15,14 @@
 cmake_minimum_required(VERSION 3.20)
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  option(CHUNK_MODULES "Import the shrink_array module (experimental: CMake 4.2, Ninja)" OFF)
-  if (CHUNK_MODULES)
-    # import std: CMake 4.2's gate value (it changes with CMake's version).
-    set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+  option(CHUNK_MODULES "Import the shrink_array module (experimental: CMake 4.2 or 4.3, Ninja)" OFF)
+  if (CHUNK_MODULES AND NOT DEFINED CMAKE_EXPERIMENTAL_CXX_IMPORT_STD)
+    # import std: the gate's value changes with CMake's version (4.2, 4.3).
+    if (CMAKE_VERSION VERSION_LESS 4.3)
+      set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+    else()
+      set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+    endif()
   endif()
   project(bool_arrays LANGUAGES CXX)
   set(CMAKE_CXX_STANDARD 20)

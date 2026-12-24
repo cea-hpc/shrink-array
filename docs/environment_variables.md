@@ -33,7 +33,7 @@
 |---|---|---|
 | `CHUNK_OPENMP` | `OFF` | build with OpenMP |
 | `CHUNK_THREADS` | empty | threading backend of the library: `openmp`, `std` (`std::jthread` workers of its own, no OpenMP) or `serial`; empty: `openmp` with `CHUNK_OPENMP=ON`, `serial` otherwise. Set, it sets `CHUNK_OPENMP` to match |
-| `CHUNK_MODULES` | `OFF` | experimental: also build the `shrink_array` C++ module (`import shrink_array;`), installed as `shrink_array::<variant>_module`; needs CMake 4.2, the Ninja generator and GCC 16 (`import std`). docs/developer_settings.md, section 6 |
+| `CHUNK_MODULES` | `OFF` | experimental: also build the `shrink_array` C++ module (`import shrink_array;`), installed as `shrink_array::<variant>_module`; needs CMake 4.2 or 4.3, the Ninja generator and GCC 16 (`import std`). docs/developer_settings.md, section 6 |
 | `CHUNK_PHASES` | `manual` | who marks the phases of the OpenMP regions, and when the library compresses ([getting_started.md](getting_started.md), section 5). `manual`: the program makes the phase calls; with OMPT (Clang, oneAPI) the library does. `auto`: the library does with GCC's libgomp too. `between`: no compression during a region, no phase call either; with libgomp the library compresses at the regions' ends, elsewhere the program calls `compress_all()`. No effect on a serial build |
 | `CHUNK_STATIC_SIZES` | `auto` | static chunk sizes built (targets `_<size>`); `auto`: `256;1024`, `256` alone in a Debug or sanitizer build |
 | `CHUNK_BUILD_DYN` | `ON` | also build a dynamic-geometry library (`_dyn`) per variant |

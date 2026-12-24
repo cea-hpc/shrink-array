@@ -46,6 +46,18 @@ if(TARGET chunk::chunk_vector_module)
     endif()
   endforeach()
   unset(_shrink_array_std)
+  # CMake 4.3 makes the std module's target while it generates: it takes the
+  # CMAKE_CXX_FLAGS of the directory that calls find_package(), once.
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 4.3 AND NOT _shrink_array_std_flags_set)
+    set(_shrink_array_std_flags "@SHRINK_ARRAY_STD_MODULE_FLAGS@")
+    if(chunk_OPENMP)
+      list(APPEND _shrink_array_std_flags ${OpenMP_CXX_FLAGS})
+    endif()
+    list(JOIN _shrink_array_std_flags " " _shrink_array_std_flags)
+    string(APPEND CMAKE_CXX_FLAGS " ${_shrink_array_std_flags}")
+    set(_shrink_array_std_flags_set TRUE)
+    unset(_shrink_array_std_flags)
+  endif()
 endif()
 
 # What this installation holds, for a consumer that wants to choose:

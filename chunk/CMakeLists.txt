@@ -874,7 +874,7 @@ endif()
 # BMI per variant library (it carries the variant's defines):
 # chunk_<variant>_module, over chunk_<variant>. Experimental, with
 # CHUNK_MODULES=ON only: the Ninja generator (module dependency scanning) and
-# `import std` (its experimental gate, CMake 4.2's, is set before project() in
+# `import std` (its experimental gate, CMake 4.2's or 4.3's, is set before project() in
 # the top CMakeLists.txt); the chunk_<variant> ones are installed (below).
 if (CHUNK_MODULES)
 if (CMAKE_VERSION VERSION_LESS 4.2 OR NOT CMAKE_GENERATOR MATCHES "Ninja")
@@ -883,9 +883,10 @@ if (CMAKE_VERSION VERSION_LESS 4.2 OR NOT CMAKE_GENERATOR MATCHES "Ninja")
 endif()
 if (NOT "23" IN_LIST CMAKE_CXX_COMPILER_IMPORT_STD)
   message(FATAL_ERROR "shrink_array module: no `import std` for C++23 "
-                      "(${CMAKE_CXX23_COMPILER_IMPORT_STD_NOT_FOUND_MESSAGE}); another CMake than 4.2 "
-                      "needs its own CMAKE_EXPERIMENTAL_CXX_IMPORT_STD value (top CMakeLists.txt; "
-                      "a project that adds this one as a subdirectory sets it before its own project())")
+                      "(${CMAKE_CXX23_COMPILER_IMPORT_STD_NOT_FOUND_MESSAGE}${CMAKE_CXX_COMPILER_IMPORT_STD_ERROR_MESSAGE}); "
+                      "another CMake than 4.2 and 4.3 (this is ${CMAKE_VERSION}) needs its own "
+                      "-DCMAKE_EXPERIMENTAL_CXX_IMPORT_STD value, and may build the std module otherwise "
+                      "(top CMakeLists.txt; a project that adds this one as a subdirectory sets it before its own project())")
 endif()
 # project() picked the std module of the standard library it found then:
 # -stdlib=libc++ (CHUNK_USE_LIBCXX) comes after it, so it must be given at configure.
@@ -917,6 +918,18 @@ foreach(_std_target __CMAKE::CXX23 __CMAKE::CXX26)
     endif()
   endif()
 endforeach()
+# CMake 4.3 has no such imported target: it makes __cmake_cxx_std_<nn> while it
+# generates, out of a project's reach, built with the CMAKE_CXX_FLAGS of the
+# directory. The same flags go there; the libraries of this directory have them
+# already.
+if (CMAKE_VERSION VERSION_GREATER_EQUAL 4.3)
+  set(_chunk_std_flags ${_chunk_top_compile_options} ${CHUNK_REFLECTION_FLAG} ${CHUNK_CONTRACTS_FLAG})
+  if (CHUNK_OPENMP)
+    list(APPEND _chunk_std_flags ${OpenMP_CXX_FLAGS})
+  endif()
+  list(JOIN _chunk_std_flags " " _chunk_std_flags)
+  string(APPEND CMAKE_CXX_FLAGS " ${_chunk_std_flags}")
+endif()
 # chunk_add_module(<lib>): <lib>_module, the module over the variant library
 # <lib> (chunk_zero_any, chunk_zero_any_256, chunk_zero_any_dyn, ...): its BMI
 # carries <lib>'s defines (variant, CHUNK_SIZE / CHUNK_DYNAMIC). Every one is

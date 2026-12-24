@@ -91,16 +91,17 @@ add_executable(mon_appli main.cpp)
 target_link_libraries(mon_appli PRIVATE shrink_array::zero_any)
 ```
 
-Une bibliothèque construite avec `-DCHUNK_MODULES=ON` (expérimental : CMake 4.2, le générateur
+Une bibliothèque construite avec `-DCHUNK_MODULES=ON` (expérimental : CMake 4.2 ou 4.3, le générateur
 Ninja, GCC 16) installe aussi le module `shrink_array` : un programme peut alors faire
 `import shrink_array;` au lieu d'inclure les en-têtes. Il lie le module de la variante,
 `shrink_array::zero_any_module` (un par bibliothèque de variante à la taille par défaut, installé
-avec elle), et se construit avec CMake 4.2 et `-G Ninja` :
+avec elle), et se construit avec CMake 4.2 ou 4.3 et `-G Ninja` :
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
-# import std : la porte expérimentale de CMake 4.2, avant project() (la valeur change avec la version de CMake).
-set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+# import std : la porte expérimentale, avant project() (cette valeur est celle de CMake 4.3 ; celle de
+# CMake 4.2 est d0edc3af-4c50-42ea-a356-e2862fe7a444).
+set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
 project(mon_appli LANGUAGES CXX)
 
 find_package(shrink_array 0.3 REQUIRED)

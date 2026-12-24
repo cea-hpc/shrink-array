@@ -12,16 +12,20 @@
 #
 # With -DCHUNK_MODULES=ON (experimental) getting_started.cpp imports the
 # shrink_array module (`import std;`, `import shrink_array;`) instead of
-# including the headers: CMake 4.2, the Ninja generator and import std, whose
+# including the headers: CMake 4.2 or 4.3, the Ninja generator and import std, whose
 # experimental gate is set before project(), as in the library's own build.
 # On its own, the installed library must have been built with CHUNK_MODULES=ON.
 cmake_minimum_required(VERSION 3.20)
 
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-  option(CHUNK_MODULES "Import the shrink_array module (experimental: CMake 4.2, Ninja)" OFF)
-  if (CHUNK_MODULES)
-    # import std: CMake 4.2's gate value (it changes with CMake's version).
-    set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+  option(CHUNK_MODULES "Import the shrink_array module (experimental: CMake 4.2 or 4.3, Ninja)" OFF)
+  if (CHUNK_MODULES AND NOT DEFINED CMAKE_EXPERIMENTAL_CXX_IMPORT_STD)
+    # import std: the gate's value changes with CMake's version (4.2, 4.3).
+    if (CMAKE_VERSION VERSION_LESS 4.3)
+      set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+    else()
+      set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+    endif()
   endif()
   project(getting_started LANGUAGES CXX)
   set(CMAKE_CXX_STANDARD 20)

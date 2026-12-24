@@ -82,6 +82,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `CHUNK_MODULES=ON` works with CMake 4.3 as with 4.2: its value of the `import std` gate, and the
+  library's flags given to its std module, whose target changed (GCC 16: "conflicting type for
+  imported declaration `__mbstate_t`"), in the build and for a program that uses the installed module.
 - `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
   memory next to the cores, dropped the compiler's pages and read them again from Lustre without end:
   the OpenMP GCC builds take 641 s, and had not finished after 38 minutes with the compiler on Lustre

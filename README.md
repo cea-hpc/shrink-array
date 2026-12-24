@@ -362,7 +362,7 @@ The benchmark, built by default with the examples, needs the **bzip2** headers (
 `bzip2-devel`); `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` builds the libraries alone, without them.
 
 With `-DCHUNK_MODULES=ON` (experimental, off by default) the `shrink_array` module
-(`import shrink_array;`) is built too, through `import std`: **GCC 16**, **CMake 4.2** and the
+(`import shrink_array;`) is built too, through `import std`: **GCC 16**, **CMake 4.2 or 4.3** and the
 **Ninja** generator (`-G Ninja`).
 
 ```shell

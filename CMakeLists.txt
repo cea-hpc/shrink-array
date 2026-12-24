@@ -10,12 +10,17 @@ endif()
 # The shrink_array C++ module (experimental, chunk/CMakeLists.txt): its
 # programs `import std;`, which CMake supports behind an experimental gate set
 # before project() (project() looks for the standard library's modules). The
-# value is CMake 4.2's: it changes with CMake's version (chunk/CMakeLists.txt
-# stops when import std is not found). Off, the module, its programs and the
+# value changes with CMake's version, 4.2's and 4.3's are known here: another
+# CMake needs its own, given with -DCMAKE_EXPERIMENTAL_CXX_IMPORT_STD=<value>
+# (chunk/CMakeLists.txt stops when import std is not found). Off, the module, its programs and the
 # examples' import form are not built: the examples include the headers.
-option(CHUNK_MODULES "Build the shrink_array C++ module, and the examples through import (experimental: CMake 4.2, Ninja, GCC 16)" OFF)
-if(CHUNK_MODULES)
-    set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+option(CHUNK_MODULES "Build the shrink_array C++ module, and the examples through import (experimental: CMake 4.2 or 4.3, Ninja, GCC 16)" OFF)
+if(CHUNK_MODULES AND NOT DEFINED CMAKE_EXPERIMENTAL_CXX_IMPORT_STD)
+    if(CMAKE_VERSION VERSION_LESS 4.3)
+        set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "d0edc3af-4c50-42ea-a356-e2862fe7a444")
+    else()
+        set(CMAKE_EXPERIMENTAL_CXX_IMPORT_STD "451f2fe2-a8a2-47c3-bc32-94786d8fc91b")
+    endif()
 endif()
 project(shrink_array VERSION 0.5.0 LANGUAGES CXX)
 
