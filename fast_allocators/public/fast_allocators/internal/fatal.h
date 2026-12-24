@@ -44,33 +44,18 @@
  *   (docs/environment_variables.md) forces it on (1) or off (0).
  */
 
-#include <array>           // std::array (the backtrace frames)
 #include <atomic>          // std::atomic_flag (one thread reports)
-#include <csignal>         // std::raise, SIGTRAP (break_on_failure)
 #include <cstddef>         // std::size_t
-#include <cstdint>         // std::int64_t
-#include <cstdio>          // std::fprintf, std::fputs, std::fwrite, std::fflush
-#include <cstdlib>         // std::abort, std::free
+#include <cstdio>          // std::fputs, std::fwrite, std::fflush
+#include <cstdlib>         // std::abort, std::getenv
 #include <cstring>         // std::memcpy
 #include <format>          // std::format_to_n, std::format_string
 #include <source_location> // std::source_location
 #include <string_view>     // std::string_view
 #include <utility>         // std::forward
-#include <fcntl.h>         // open, O_RDONLY, O_CLOEXEC (read_small_file)
-#include <unistd.h>        // pause, read, write, close
 
-// CHUNK_HAVE_STACKTRACE: set by chunk/CMakeLists.txt when the standard library
-// has std::stacktrace (and linked with the archive that holds it).
-#ifdef CHUNK_HAVE_STACKTRACE
-    #include <print>      // std::println (the stacktrace)
-    #include <stacktrace> // std::stacktrace
-#else
-    #include <cxxabi.h>   // abi::__cxa_demangle
-    #include <execinfo.h> // backtrace, backtrace_symbols
-#endif
-
-#include "fast_allocators/internal/append_text.h" // append_text, append_int (debugger_attached)
-#include "fast_allocators/internal/log_core.h"    // format_message, emit_fatal, FmtArgT
+#include "fast_allocators/internal/log_core.h"       // format_message, emit_fatal, FmtArgT
+#include "fast_allocators/internal/os_diagnostics.h" // os::print_backtrace, os::debugger_attached, os::debug_break
 
 namespace fast_alloc::logging
 {
@@ -82,121 +67,13 @@ namespace detail
 inline std::atomic_flag fatal_reporting{};
 
 /**
- * @brief The pid after "TracerPid:" in @p status, the text of a
- *        `/proc/<pid>/status`: the process tracing this one, 0 when none (or
- *        when the line is missing, or cut off by the buffer it was read into).
- *
- * The line is looked for after a newline: it is never the first one (Name
- * is), and a process may be called "TracerPid:".
- */
-[[nodiscard]] constexpr std::int64_t tracer_pid(std::string_view status) noexcept
-{
-    constexpr std::string_view key = "\nTracerPid:";
-    std::size_t                pos = status.find(key);
-    if (pos == std::string_view::npos)
-    {
-        return 0;
-    }
-    pos += key.size();
-    while (pos < status.size() && (status[pos] == '\t' || status[pos] == ' '))
-    {
-        ++pos;
-    }
-    std::int64_t pid = 0;
-    for (; pos < status.size() && status[pos] >= '0' && status[pos] <= '9'; ++pos)
-    {
-        pid = pid * 10 + (status[pos] - '0');
-    }
-    return pid;
-}
-
-/**
- * @brief True when @p comm, the text of a `/proc/<pid>/comm` (newline
- *        included), names a debugger: gdb, cuda-gdb, gdbserver, lldb,
- *        lldb-server (the process lldb traces through on Linux).
- *
- * Only these: strace, ltrace, perf, rr and the like trace a process too, and
- * a SIGTRAP there, which none of them stops on, would kill it with SIGTRAP
- * where it should abort. TotalView (tvdsvr, tvdsvrmain, totalview) and
- * Linaro DDT / Forge are not detected either: they use SIGTRAP for their own
- * breakpoints, and how they take a foreign one is not known; they stop on
- * SIGABRT already, the failing frames live a few frames up from abort.
- * CHUNK_BREAK_ON_FAILURE=1 forces the stop under them if wanted. The kernel
- * cuts comm to 15 characters: every name of the list is shorter, so the
- * comparison is exact, and a longer name (a wrapper) never matches.
- */
-[[nodiscard]] constexpr bool is_debugger_name(std::string_view comm) noexcept
-{
-    while (!comm.empty() && (comm.back() == '\n' || comm.back() == '\0'))
-    {
-        comm.remove_suffix(1);
-    }
-    return comm == "gdb" || comm == "cuda-gdb" || comm == "gdbserver" || comm == "lldb" || comm == "lldb-server";
-}
-
-/// @brief Read up to @p cap bytes of file @p path into @p buf, with the
-///        system calls alone (no allocation, no stdio); the bytes read, 0
-///        when it cannot be opened.
-inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap) noexcept
-{
-    const int fd = ::open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return 0;
-    }
-    std::size_t used = 0;
-    while (used < cap)
-    {
-        const auto got = ::read(fd, buf + used, cap - used);
-        if (got <= 0)
-        {
-            break; // end of file, or an error (EINTR included): what was read is used
-        }
-        used += static_cast<std::size_t>(got);
-    }
-    ::close(fd);
-    return used;
-}
-
-/**
- * @brief True when a debugger traces the process: Linux's TracerPid in
- *        /proc/self/status, then that process's name (is_debugger_name()).
- *        Read with the system calls into the stack, as the rest of the
- *        report: the failure may be an allocator's. False elsewhere than on
- *        Linux, and when either file cannot be read.
- */
-[[nodiscard]] inline bool debugger_attached() noexcept
-{
-#if defined(__linux__)
-    char               status[4096]; // ~1.5 KiB; TracerPid is on its eighth line
-    const std::int64_t tracer =
-        tracer_pid(std::string_view{status, read_small_file("/proc/self/status", status, sizeof(status))});
-    if (tracer <= 0)
-    {
-        return false;
-    }
-    // "/proc/<pid>/comm" without std::format: append_text.h says why.
-    char              path[48]; // "/proc/" + 20 digits + "/comm" + NUL fits
-    const char* const end    = path + sizeof(path) - 1;
-    char*             cursor = append_text(path, end, "/proc/");
-    cursor                   = append_int(cursor, end, tracer);
-    cursor                   = append_text(cursor, end, "/comm");
-    *cursor                  = '\0';
-    char comm[64];
-    return is_debugger_name(std::string_view{comm, read_small_file(path, comm, sizeof(comm))});
-#else
-    return false;
-#endif
-}
-
-/**
  * @brief Stop the reporting thread under a debugger: say so on stderr, then
  *        raise SIGTRAP, after which the debugger shows the failure's frames
  *        live; continued, fatal_report() aborts as without one.
  *
  * CHUNK_BREAK_ON_FAILURE decides: 0, never; 1, always -- without a debugger,
  * SIGTRAP then kills the process, unless the program handles it; anything
- * else, or unset, when debugger_attached().
+ * else, or unset, when os::debugger_attached().
  */
 inline void break_on_failure() noexcept
 {
@@ -206,18 +83,13 @@ inline void break_on_failure() noexcept
     {
         return;
     }
-    if (!forced && !debugger_attached())
+    if (!forced && !os::debugger_attached())
     {
         return;
     }
-    if (const std::string_view line =
-            forced ? "[shrink_array] CHUNK_BREAK_ON_FAILURE=1: stopping on SIGTRAP; continue to abort\n"
-                   : "[shrink_array] debugger attached: stopping on SIGTRAP; continue to abort\n";
-        ::write(STDERR_FILENO, line.data(), line.size()) < 0)
-    {
-        // Nothing to do: the stop does not depend on the line.
-    }
-    std::raise(SIGTRAP);
+    os::write_stderr(forced ? "[shrink_array] CHUNK_BREAK_ON_FAILURE=1: stopping on SIGTRAP; continue to abort\n"
+                            : "[shrink_array] debugger attached: stopping on SIGTRAP; continue to abort\n");
+    os::debug_break();
 }
 
 #ifdef CHUNK_GCOV_DUMP
@@ -238,11 +110,11 @@ inline void gcov_dump_before_abort() noexcept
 }
 } // namespace detail
 
-// The functions below print the backtrace one way or the other depending on
-// CHUNK_HAVE_STACKTRACE, which the chunk targets define and fast_allocators'
-// own sources do not: an inline namespace per way gives them distinct names,
-// so a program holding both kinds of translation units has two definitions,
-// not one definition twice (ODR). The flag above stays shared.
+// The functions below call os::print_backtrace(), which is one function or the
+// other depending on CHUNK_HAVE_STACKTRACE (os_diagnostics.h): an inline
+// namespace per way, as there, so that a program holding both kinds of
+// translation units has two definitions, not one definition twice (ODR). The
+// flag above stays shared.
 #ifdef CHUNK_HAVE_STACKTRACE
 inline namespace with_stacktrace
 {
@@ -250,85 +122,6 @@ inline namespace with_stacktrace
 inline namespace with_execinfo
 {
 #endif
-/**
- * @brief Print the calling thread's backtrace (up to 100 frames) on stderr.
- * @details With std::stacktrace (CHUNK_HAVE_STACKTRACE): demangled names, and
- *          file:line when the binary has debug info. No frame is skipped: this
- *          function is inline, and when it is inlined the first frame is its
- *          caller's. Otherwise <execinfo.h>: module+offset, names demangled
- *          when the symbol is exported (-rdynamic).
- */
-inline void print_backtrace() noexcept
-{
-    constexpr int max_frames = 100;
-#ifdef CHUNK_HAVE_STACKTRACE
-    try
-    {
-        std::println(stderr, "{}", std::stacktrace::current(0, max_frames));
-    }
-    catch (...) // std::stacktrace allocates, std::println formats: a failing report prints nothing more
-    {
-    }
-#else
-    std::array<void*, max_frames> buffer{};
-    const int                     nptrs   = ::backtrace(buffer.data(), max_frames);
-    char**                        symbols = ::backtrace_symbols(buffer.data(), nptrs);
-    if (symbols == nullptr)
-    {
-        return; // backtrace_symbols could not allocate
-    }
-
-    for (int i = 0; i < nptrs; ++i)
-    {
-        const char* mangled_name = nullptr;
-        char*       offset_begin = nullptr;
-        char*       offset_end   = nullptr;
-
-        for (char* p = symbols[i]; *p != '\0'; ++p)
-        {
-            if (*p == '(')
-            {
-                mangled_name = p + 1;
-            }
-            else if (*p == '+')
-            {
-                offset_begin = p;
-            }
-            else if (*p == ')')
-            {
-                offset_end = p;
-                break;
-            }
-        }
-
-        if (mangled_name != nullptr && offset_begin != nullptr && offset_end != nullptr && mangled_name < offset_begin)
-        {
-            *offset_begin = '\0';
-            *offset_end   = '\0';
-
-            int   status    = -1;
-            char* real_name = abi::__cxa_demangle(mangled_name, nullptr, nullptr, &status);
-
-            if (status == 0 && real_name != nullptr)
-            {
-                std::fprintf(stderr, "%s : %s+%s\n", symbols[i], real_name, offset_begin + 1);
-                std::free(real_name);
-            }
-            else
-            {
-                std::fprintf(stderr, "%s : %s+%s\n", symbols[i], mangled_name, offset_begin + 1);
-            }
-        }
-        else
-        {
-            std::fprintf(stderr, "%s\n", symbols[i]);
-        }
-    }
-
-    std::free(static_cast<void*>(symbols));
-#endif
-}
-
 /**
  * @brief Report the failure @p msg at @p loc -- on stderr, one block headed
  *        by @p prefix, then the backtrace; then to the log's sink -- and
@@ -353,10 +146,7 @@ fatal_report(std::string_view prefix, const std::source_location& loc, std::stri
     // Another thread is reporting: it aborts the process.
     if (detail::fatal_reporting.test_and_set(std::memory_order_acq_rel))
     {
-        while (true)
-        {
-            ::pause();
-        }
+        os::park_forever();
     }
 
     // 1. Location and message, in one write. A template's function name can
@@ -384,7 +174,7 @@ fatal_report(std::string_view prefix, const std::source_location& loc, std::stri
 
     // 2. The execution backtrace, for the post-mortem.
     std::fputs("\n--- Execution Backtrace ---\n", stderr);
-    print_backtrace();
+    os::print_backtrace();
     std::fputs("---------------------------\n", stderr);
     std::fflush(stderr);
 

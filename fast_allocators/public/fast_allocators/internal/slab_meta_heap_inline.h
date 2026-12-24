@@ -21,16 +21,15 @@
  * @brief The bodies of slab_meta_heap.h.
  */
 
-#include <pthread.h> // pthread_mutex_t
-#include <array>     // std::array (the free lists)
-#include <atomic>    // std::atomic (n_chunks_mapped, the depot)
-#include <cerrno>    // errno (a failed mmap)
-#include <cstddef>   // std::size_t, std::byte
-#include <cstring>   // std::memset, std::strerror
-#include <new>       // std::nothrow, std::align_val_t, placement new
+#include <array>   // std::array (the free lists)
+#include <atomic>  // std::atomic (n_chunks_mapped, the depot)
+#include <cerrno>  // errno (a failed mmap)
+#include <cstddef> // std::size_t, std::byte
+#include <cstring> // std::memset, std::strerror
+#include <new>     // std::nothrow, std::align_val_t, placement new
 
 #include "fast_allocators/internal/os_memory.h"      // os::reserve_pages
-#include "fast_allocators/internal/os_process.h"     // os::ThreadExitHook
+#include "fast_allocators/internal/os_process.h"     // os::StaticMutex, os::ThreadExitHook
 #include "fast_allocators/internal/fatal.h"          // FAST_ALLOC_FATAL
 #include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, unit, max_bytes
 
@@ -78,29 +77,29 @@ struct ThreadCache
 ///          holder that loses the processor would leave the others spinning.
 struct OrphanCaches
 {
-    pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER; ///< Guards #head.
-    ThreadCache*    head = nullptr;                   ///< The most recently left cache.
+    os::StaticMutex lock;           ///< Guards #head.
+    ThreadCache*    head = nullptr; ///< The most recently left cache.
 
     /// @brief Leave @p cache for the next thread.
     void push(ThreadCache* cache) noexcept
     {
-        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
+        lock.lock();
         cache->next_orphan = head;
         head               = cache;
-        (void)::pthread_mutex_unlock(&lock);
+        lock.unlock();
     }
 
     /// @brief Take a cache a thread left; null when there is none.
     [[nodiscard]] ThreadCache* pop() noexcept
     {
-        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
+        lock.lock();
         ThreadCache* const cache = head;
         if (cache != nullptr)
         {
             head               = cache->next_orphan;
             cache->next_orphan = nullptr;
         }
-        (void)::pthread_mutex_unlock(&lock);
+        lock.unlock();
         return cache;
     }
 };
@@ -113,16 +112,16 @@ inline constinit OrphanCaches orphan_caches{};
 ///          seen there.
 struct Depot
 {
-    pthread_mutex_t                             lock = PTHREAD_MUTEX_INITIALIZER; ///< Guards the lists.
-    std::array<std::atomic<FreeNode*>, n_sizes> heads{};                          ///< First batch of each size.
+    os::StaticMutex                             lock;    ///< Guards the lists.
+    std::array<std::atomic<FreeNode*>, n_sizes> heads{}; ///< First batch of each size.
 
     /// @brief Leave @p batch, full, of size index @p idx.
     void push(std::size_t idx, FreeNode* batch) noexcept
     {
-        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
+        lock.lock();
         batch->next_batch = heads[idx].load(std::memory_order_relaxed);
         heads[idx].store(batch, std::memory_order_relaxed);
-        (void)::pthread_mutex_unlock(&lock);
+        lock.unlock();
     }
 
     /// @brief Take a batch of size index @p idx; null when there is none (or when
@@ -133,13 +132,13 @@ struct Depot
         {
             return nullptr;
         }
-        (void)::pthread_mutex_lock(&lock); // cannot fail: a default mutex, never locked twice by a thread
+        lock.lock();
         FreeNode* const batch = heads[idx].load(std::memory_order_relaxed);
         if (batch != nullptr)
         {
             heads[idx].store(batch->next_batch, std::memory_order_relaxed);
         }
-        (void)::pthread_mutex_unlock(&lock);
+        lock.unlock();
         return batch;
     }
 };

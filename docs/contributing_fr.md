@@ -53,7 +53,10 @@ avant une région et qu'un thread de l'équipe lit dedans, dans les builds `cmak
 des 482 tests échouent ; 136 000 rapports sur un nœud Turin avant la 0.5.0, tous avec un côté avant une région ou sur
 une équipe terminée, aucun dans le build std des mêmes sources). Ses rapports ne disent rien : ne pas les lire comme des
 courses. TSan sur OpenMP demande un runtime instrumenté, la libomp de LLVM avec Archer (`libarcher.so`, livré avec
-LLVM), que ce dépôt ne met pas en place.
+LLVM) : un build Clang (`-DCHUNK_OPENMP=ON -DCHUNK_SANITIZER=thread`), lancé avec
+`OMP_TOOL_LIBRARIES=/usr/lib/llvm-23/lib/libarcher.so` (la libomp d'Ubuntu ne le trouve pas seule, et n'en
+dit rien) et `TSAN_OPTIONS=ignore_noninstrumented_modules=1`. `ARCHER_OPTIONS=verbose=1` affiche une ligne
+quand Archer est là : sans cette ligne, ne pas lire les rapports.
 
 Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, la bibliothèque
 prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui
@@ -94,6 +97,7 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
 | test | règle |
 |---|---|
 | `check_includes` | chaque `#include` dit pourquoi il est là ; les en-têtes système et ceux du projet ne sont pas mélangés dans un même bloc |
+| `check_int64` | pas de `long`, dont la taille dépend de la plateforme, dans `chunk/` et `fast_allocators/` : `std::int64_t`, ou un commentaire `long: <raison>` qui nomme l'interface qui l'impose. La CI lance aussi `scripts/check_int64.py --compile <dossier de build>`, qui compile la bibliothèque et les tests comme là où `std::int64_t` est un `long long` (Windows, macOS) : un mélange des deux types, que Linux accepte, y échoue |
 | `check_naming` | la convention de nommage de la section 3, pour ce qu'une ligne en montre : constantes, énumérateurs, fonctions et variables en snake_case, types, alias et paramètres de template en PascalCase, aucun nom réservé en `__` |
 | `check_inline_bodies` | aucun corps de méthode de plus de 5 lignes dans une classe de `chunk/` ou `fast_allocators/` : le corps est dans le compagnon `<en-tête>_inline.h` de l'en-tête ; un en-tête qui n'en a pas peut garder un ou deux corps de ce genre |
 | `check_headers` | chaque fichier C++ commence par l'en-tête de licence Apache (années à jour) et ne porte pas de tampon `Created by` de l'IDE ; les scripts et fichiers de build (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) portent `# Copyright ... CEA` et `# SPDX-License-Identifier: Apache-2.0` ; les en-têtes vendorés, la ligne SPDX de leur licence d'origine ; `scripts/check_headers.py --fix` corrige |

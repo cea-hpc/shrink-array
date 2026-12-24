@@ -3,10 +3,11 @@
 # What the CI's Python job runs with (ci.yml), installed with --require-hashes: pyproject.toml's
 # test extra, dependencies included, by the content of the wheels. pyproject.toml says what is
 # needed, this file which release was tested; raise a pin here, not in the workflow. The wheels
-# are those of CPython 3.12 on x86-64 Linux (glibc 2.28 and later). Dependabot (dependabot.yml,
+# are those of CPython 3.12 on x86-64 Linux (glibc 2.34 and later). Dependabot (dependabot.yml,
 # pip in /.github) proposes the next releases, hashes included.
-pytest==9.1.1 \
-    --hash=sha256:37a86b45efb9a47a61a36449063e8e18d0cab3161329fc099eb21783169c4f0c
+pytest==9.2.0 \
+    --hash=sha256:07acdcf88ec174f907dc01af70bf52d49b014bbab03faeeade31c96b18c2e588 \
+    --hash=sha256:97c4f3b1f3c7414aa36465e09b8220f1d03627993bd51b1282e193753c80557b
 iniconfig==2.3.1 \
     --hash=sha256:9121e2c1fdb355232495be3194c8dfe87ccc2d5dee45947b78e68f499790d7a7
 packaging==26.4 \
@@ -15,11 +16,11 @@ pluggy==1.7.0 \
     --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec
 pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
-pyside6==6.9.3 \
-    --hash=sha256:6485aebec8eba4e55d1ec1cebe68ca1413589880cc8ccd8a49acae852ec6cfb3
-pyside6-essentials==6.9.3 \
-    --hash=sha256:c70d5544e892b201a677b615156fab6a0fef865e7fc287f55a0eae00a682e83f
-pyside6-addons==6.9.3 \
-    --hash=sha256:68932327e1c33d729d79b2b94242f97b77601efe0427e757cd3fd588939ea479
-shiboken6==6.9.3 \
-    --hash=sha256:f3f5337a3a8fc660ba1462265bd9a2bdda9588f8d90fbc3d5ac4ce3134c11e59
+# Not the pyside6 package itself: it only requires the ones below, and WebEngine and Pdf,
+# which shrink_gui does not use. The three go together, at one version.
+pyside6-essentials==6.12.1 \
+    --hash=sha256:a00502f8690532b30eb5a40fc2b9268cb43448c668030812f29b542c09f5cec2
+pyside6-addons==6.12.1 \
+    --hash=sha256:c6a0f5f9a0b20ee3e90f0213ad91502d42d7537e462aa4f60b5ea4cd0c71acd3
+shiboken6==6.12.1 \
+    --hash=sha256:d03e14ac31e1c14929ac3962120000165a14d87ffef518c6b06457786c1b6f03

@@ -1212,6 +1212,11 @@ if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND Python3_Interpreter_FOUND)
     add_test(NAME check_includes
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_includes.py ${PROJECT_SOURCE_DIR})
     set_property(TEST check_includes PROPERTY LABELS validation)
+    # A 64-bit integer is a std::int64_t: `long` has 32 bits on Windows
+    # (scripts/check_int64.py; its --compile mode, slower, runs in the CI).
+    add_test(NAME check_int64
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check_int64.py ${PROJECT_SOURCE_DIR})
+    set_property(TEST check_int64 PROPERTY LABELS validation)
     # Constants are snake_case; UPPER_CASE is for macros, and no k-prefix
     # (scripts/check_naming.py).
     add_test(NAME check_naming

@@ -353,7 +353,7 @@ endif()
 install(TARGETS chunk_warnings EXPORT chunk-targets)
 
 # --- std::stacktrace (print_backtrace) -----------------------------------
-# print_backtrace() (fast_allocators/internal/fatal.h, called on a failed invariant) prints a
+# print_backtrace() (fast_allocators/internal/os_diagnostics.h, called on a failed invariant) prints a
 # std::stacktrace where the standard library has one: demangled, and with
 # file:line when the binary has debug info. libstdc++ ships it in a separate
 # archive -- stdc++exp since GCC 14, stdc++_libbacktrace in 12-13 -- so the
@@ -938,6 +938,7 @@ if (CHUNK_STD_ALLOC)
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/env_parse.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/fatal.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_diagnostics.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_memory.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_process.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops.h
