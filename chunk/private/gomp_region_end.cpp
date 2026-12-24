@@ -44,25 +44,24 @@
  *          Without the pass, a region costs two thread-local reads and a clock read more.
  */
 
-#include <algorithm>     // std::max, std::min
-#include <atomic>        // std::atomic (phase_guard::teams::arrays_exist)
-#include <bit>           // std::bit_cast (dlsym's result)
-#include <chrono>        // std::chrono::steady_clock (the look at the lists, spaced out)
-#include <cstdlib>       // std::getenv (CHUNK_COMPRESS_AT_REGION_END)
-#include <dlfcn.h>       // dlsym, dladdr
-#include <omp.h>         // omp_get_level, omp_get_num_teams
-#include <sys/syscall.h> // SYS_gettid
-#include <unistd.h>      // getpid, syscall
+#include <algorithm> // std::max, std::min
+#include <atomic>    // std::atomic (phase_guard::teams::arrays_exist)
+#include <bit>       // std::bit_cast (dlsym's result)
+#include <chrono>    // std::chrono::steady_clock (the look at the lists, spaced out)
+#include <cstdlib>   // std::getenv (CHUNK_COMPRESS_AT_REGION_END)
+#include <dlfcn.h>   // dlsym, dladdr
+#include <omp.h>     // omp_get_level, omp_get_num_teams
 
 #include "chunk/config.h"  // chunk_config::compress_at_region_end
 #include "region_events.h" // region_ends, thread_begins, barrier_of_phase
 
-#include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/phase_guard.h"         // phase_guard::teams::arrays_exist
-#include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_MAX_THREADS
-#include "chunk/internal/type_state_registry.h" // TypeStateRegistry::queued_candidates
-#include "chunk/log.h"                          // CHUNK_LOG
-#include "chunk/phases.h"                       // compress_all, check_region_end_hook
+#include "chunk/internal/invariant_check.h"      // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/phase_guard.h"          // phase_guard::teams::arrays_exist
+#include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_MAX_THREADS
+#include "chunk/internal/type_state_registry.h"  // TypeStateRegistry::queued_candidates
+#include "chunk/log.h"                           // CHUNK_LOG
+#include "chunk/phases.h"                        // compress_all, check_region_end_hook
+#include "fast_allocators/internal/os_process.h" // os::thread_id, os::process_id
 
 namespace shrink_array
 {
@@ -83,7 +82,7 @@ namespace
 /// @brief Is the calling thread the program's main one?
 [[nodiscard]] bool on_main_thread() noexcept
 {
-    thread_local const bool is_main = ::syscall(SYS_gettid) == static_cast<long>(::getpid());
+    thread_local const bool is_main = ::fast_alloc::os::thread_id() == ::fast_alloc::os::process_id();
     return is_main;
 }
 

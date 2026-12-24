@@ -27,6 +27,7 @@
 #include <atomic>      // std::atomic, std::memory_order
 #include <chrono>      // std::chrono::steady_clock (the team drain's probe)
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::int64_t
 #include <type_traits> // std::remove_reference_t
 #include <utility>     // std::pair
 #include <vector>      // std::vector
@@ -161,7 +162,7 @@ template <template <typename> class ChunkT, typename T>
 }
 
 template <template <typename> class ChunkT, typename T>
-void ReusePools<ChunkT, T>::note_misplaced(long blocks) noexcept
+void ReusePools<ChunkT, T>::note_misplaced(std::int64_t blocks) noexcept
 {
     if (blocks > 0 && misplaced_.fetch_add(blocks, std::memory_order_relaxed) + blocks > get_max_parked_buffers(0U))
     {

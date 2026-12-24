@@ -613,8 +613,8 @@ void zero_any::ArrayImpl<Derived>::compress_unqueued(pmp::Team& team)
     {
         shrink_array::set_thread_chunk_size(chunk_sz); // the releases route on it (see clear_core())
     }
-    const int rank     = get_thr_rank_fast();
-    long      n_folded = 0;
+    const int    rank     = get_thr_rank_fast();
+    std::int64_t n_folded = 0;
     team.for_static<int>(
         0, chunk_count_,
         [&](int j)
@@ -740,7 +740,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
         // reuse list of this array's geometry. Inside a region, or for a few chunks,
         // the calling thread.
         const unsigned int my_sz = this->size_policy_.size();
-        const bool         alone = !parallel_storage_init::use_own_team(static_cast<long>(last) - first);
+        const bool         alone = !parallel_storage_init::use_own_team(static_cast<std::int64_t>(last) - first);
         parallel_storage_init::for_each_chunk_in(
             first, last, [my_sz, alone]() { return internal::BufferParker<ChunkType, T>(alone, my_sz); },
             [this, first, last](int j, auto& parker)

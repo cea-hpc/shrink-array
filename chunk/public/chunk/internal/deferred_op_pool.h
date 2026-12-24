@@ -393,7 +393,7 @@ class FastAllocatorConcrete : public FastAllocatorBase
 
     // Do NOT discriminate on the address range: map_anonymous() uses
     // mmap(nullptr, ...), so a valid slab may sit high in the 0xffff... band.
-    // msync() asks the kernel instead: ENOMEM if unmapped, never faults.
+    // os::is_mapped() asks the kernel instead: it never faults.
     /// @brief Check-only: fail the invariant if @p ptr, returned by @p path,
     ///        is null, misaligned or not a mapped page.
     static void probe_returned_block(const void* ptr, const char* path) noexcept;

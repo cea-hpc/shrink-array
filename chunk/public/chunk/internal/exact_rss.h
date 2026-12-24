@@ -33,26 +33,27 @@
 #include <atomic>       // std::atomic, std::memory_order
 #include <charconv>     // std::from_chars (the "Rss:" value)
 #include <chrono>       // std::chrono::milliseconds
+#include <cstdint>      // std::int64_t
 #include <cstdio>       // std::FILE, std::fopen, std::fclose
 #include <limits>       // std::numeric_limits (the statm bound)
 #include <string_view>  // std::string_view (the "Rss:" line)
 #include <system_error> // std::errc
 #include <stop_token>   // std::stop_token (the sampler's stop)
 #include <thread>       // std::jthread, std::this_thread::sleep_for
-#include <unistd.h>     // sysconf(_SC_PAGESIZE)
 
+#include "fast_allocators/internal/os_memory.h" // os::page_size
 
 namespace shrink_array
 {
 
 /// @brief Exact resident size in KiB (smaps_rollup "Rss:"); statm as a
 ///        fallback when smaps_rollup is missing; -1 if neither is readable.
-inline long exact_rss_kib() noexcept
+inline std::int64_t exact_rss_kib() noexcept
 {
     if (std::FILE* file = std::fopen("/proc/self/smaps_rollup", "r"))
     {
         std::array<char, 256> line{};
-        long                  kib = -1;
+        std::int64_t          kib = -1;
         while (std::fgets(line.data(), static_cast<int>(line.size()), file) != nullptr)
         {
             // "Rss:   <n> kB": the key, blanks, then the number.
@@ -65,7 +66,7 @@ inline long exact_rss_kib() noexcept
             sv.remove_prefix(key.size());
             const std::size_t first = sv.find_first_not_of(" \t");
             sv.remove_prefix(first == std::string_view::npos ? sv.size() : first);
-            long value = 0;
+            std::int64_t value = 0;
             if (const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), value); ec == std::errc{})
             {
                 kib = value;
@@ -84,11 +85,10 @@ inline long exact_rss_kib() noexcept
         long      res    = 0;
         const int fields = std::fscanf(file, "%ld %ld", &size, &res);
         (void)std::fclose(file);
-        const long ps        = ::sysconf(_SC_PAGESIZE);
-        const long kib_by_pg = ps / 1024;
+        const std::int64_t kib_by_pg = static_cast<std::int64_t>(::fast_alloc::os::page_size() / 1024);
         // A count read from the file: bounded before the product, so that a
         // nonsensical one gives -1, not an overflow.
-        if (fields == 2 && kib_by_pg > 0 && res >= 0 && res <= std::numeric_limits<long>::max() / kib_by_pg)
+        if (fields == 2 && kib_by_pg > 0 && res >= 0 && res <= std::numeric_limits<std::int64_t>::max() / kib_by_pg)
         {
             return res * kib_by_pg;
         }
@@ -127,12 +127,12 @@ class RssPeakSampler
     operator=(RssPeakSampler&&) = delete ("owns a sampling thread that captured this: neither copied nor moved");
 
     /// @brief Fold in a sample taken elsewhere.
-    void note(long kib) noexcept
+    void note(std::int64_t kib) noexcept
     {
         peak_.fetch_max(kib, std::memory_order_relaxed);
     }
     /// @brief Largest sample so far, in KiB (0 before the first one).
-    [[nodiscard]] long peak_kib() const noexcept
+    [[nodiscard]] std::int64_t peak_kib() const noexcept
     {
         return peak_.load(std::memory_order_relaxed);
     }
@@ -147,9 +147,9 @@ class RssPeakSampler
         }
     }
 
-    int               period_ms_;
-    std::atomic<long> peak_{0};
-    std::jthread      thread_; ///< Last: destroyed (stopped, joined) first, before what run() reads.
+    int                       period_ms_;
+    std::atomic<std::int64_t> peak_{0};
+    std::jthread              thread_; ///< Last: destroyed (stopped, joined) first, before what run() reads.
 };
 
 } // namespace shrink_array

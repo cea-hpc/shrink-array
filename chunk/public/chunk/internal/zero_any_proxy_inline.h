@@ -778,7 +778,7 @@ T zero_any::ProxyImpl<T, Derived, ChunkT>::assign_impl(this Derived& self, InT<U
  */
 template <typename T, typename Derived, typename ChunkT>
 template <typename ModifyFn>
-void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(this Derived& self, ModifyFn modify_fn)
+void zero_any::ProxyImpl<T, Derived, ChunkT>::execute_simple_operation(this Derived& self, const ModifyFn& modify_fn)
 {
     // Under fast block compression the body marks from its own (old, new) pair.
     if constexpr (chunk_config::use_fast_block_compression)

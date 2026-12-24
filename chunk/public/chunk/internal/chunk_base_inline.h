@@ -41,6 +41,7 @@
 #include "fast_allocators/internal/svalloc.h" // svfree
 #include "chunk/internal/write_compress_sync_policy.h" // WriteCompressSyncPolicy
 #include "chunk/internal/same_value.h"                 // same_value
+#include "fast_allocators/internal/os_memory.h"        // os::map_pages, os::protect_pages (map_first_value_buffer)
 
 namespace shrink_array
 {
@@ -695,7 +696,7 @@ template <typename T, typename Derived>
         { return scan == (bit ? bits::Uniform::all_true : bits::Uniform::all_false); };
         if constexpr (chunk_config::stats)
         {
-            add_chunk_scan_read<Derived>(static_cast<long>(count));
+            add_chunk_scan_read<Derived>(static_cast<std::int64_t>(count));
         }
         ConstantScan packed{all_of_v(first_v), all_of_v(second_v)};
         if (packed.first)
@@ -744,7 +745,7 @@ template <typename T, typename Derived>
     }
     if constexpr (chunk_config::stats)
     {
-        add_chunk_scan_read<Derived>(static_cast<long>(i)); // block granularity
+        add_chunk_scan_read<Derived>(static_cast<std::int64_t>(i)); // block granularity
     }
     if (scan.first)
     {
@@ -761,7 +762,7 @@ ChunkBase<T, Derived>::is_constant_to(this const Derived& self, InT<T> value, un
     {
         if constexpr (chunk_config::stats)
         {
-            add_chunk_scan_read<Derived>(static_cast<long>(count));
+            add_chunk_scan_read<Derived>(static_cast<std::int64_t>(count));
         }
         return bits::scan_words(internal::as_words(self.values_load()), count) ==
                (static_cast<bool>(value) ? bits::Uniform::all_true : bits::Uniform::all_false);
@@ -769,7 +770,7 @@ ChunkBase<T, Derived>::is_constant_to(this const Derived& self, InT<T> value, un
     const ConstantWalk walk = walk_constant(self.values_load(), value, 0, count);
     if constexpr (chunk_config::stats)
     {
-        add_chunk_scan_read<Derived>(static_cast<long>(walk.end)); // block granularity
+        add_chunk_scan_read<Derived>(static_cast<std::int64_t>(walk.end)); // block granularity
     }
     return walk.holds;
 }
@@ -863,7 +864,7 @@ T ChunkBase<T, Derived>::operator[](this const Derived& self, int offset) noexce
     // compiler must keep.
     const T value = self.element_at(offset);
     // A chunk does not know its index in the array: the position in the chunk.
-    chunk_config::CheckNaN<chunk_config::do_check>::maybe(value, static_cast<long>(offset), false);
+    chunk_config::CheckNaN<chunk_config::do_check>::maybe(value, static_cast<std::int64_t>(offset), false);
     return value;
 }
 
@@ -1206,12 +1207,10 @@ template <typename T, typename Derived>
 T* ChunkBase<T, Derived>::map_first_value_buffer()
 {
     const size_t bytes     = const_buffer_size * sizeof(T);
-    const size_t pagesize  = sysconf(_SC_PAGESIZE);
-    const size_t allocsize = ((bytes + pagesize - 1) / pagesize) * pagesize;
+    const size_t allocsize = ::fast_alloc::os::round_up_to_pages(bytes);
 
-    void* const ptr = mmap(nullptr, allocsize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-
-    if (ptr == MAP_FAILED)
+    void* const ptr = ::fast_alloc::os::map_pages(allocsize);
+    if (ptr == nullptr)
     {
         CHUNK_INVARIANT_FAILED("mmap of the read-only first-value buffer ({} bytes) failed: {}", allocsize,
                                std::strerror(errno));
@@ -1226,7 +1225,7 @@ T* ChunkBase<T, Derived>::map_first_value_buffer()
     // Read-only from here: the buffer is shared by every chunk compressed to the first
     // value, a stray store through it would change them all. A failure would leave it
     // writable without a word: fatal, as the mmap above.
-    if (mprotect(ptr, allocsize, PROT_READ) != 0)
+    if (!::fast_alloc::os::protect_pages(ptr, allocsize, ::fast_alloc::os::Access::read))
     {
         CHUNK_INVARIANT_FAILED("mprotect(PROT_READ) of the first-value buffer ({} bytes) failed: {}", allocsize,
                                std::strerror(errno));

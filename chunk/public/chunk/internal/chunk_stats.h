@@ -33,6 +33,7 @@
 #include <algorithm>   // std::min (reduce_chunk_stats)
 #include <array>       // std::array
 #include <chrono>      // g_chunk_stats_t0, the rates Runtime::chunk_stats() prints
+#include <cstdint>     // std::int64_t
 #include <map>         // std::map
 #include <mutex>       // std::mutex, std::scoped_lock
 #include <concepts>    // ChunkStatsZeroComparable
@@ -61,69 +62,69 @@ inline constexpr std::array<std::string_view, chunk_stats_n_variant> chunk_varia
 ///        (C::storage_units: whole words for a packed Bit chunk). Every release must count
 ///        the same bytes, or the live figure (alloc + reused - freed) drifts.
 template <typename C, typename T>
-[[nodiscard]] constexpr long chunk_buffer_bytes(std::size_t n_elems) noexcept
+[[nodiscard]] constexpr std::int64_t chunk_buffer_bytes(std::size_t n_elems) noexcept
 {
-    return static_cast<long>(sizeof(T) * C::storage_units(n_elems));
+    return static_cast<std::int64_t>(sizeof(T) * C::storage_units(n_elems));
 }
 
 /**
- * @brief The event counters. Members of type long only: operator+= adds them all
+ * @brief The event counters. Members of type std::int64_t only: operator+= adds them all
  *        without naming them, so a new counter is written here and in its increment.
  */
 struct ChunkCounters
 {
-    long alloc           = 0;
-    long write           = 0;
-    long read            = 0; ///< reads served from a materialised buffer
-    long read_const      = 0; ///< reads served straight from the constant (compressed chunk)
-    long read_sync       = 0; ///< accesses that had to enter the slow sync path
-    long read_sync_cross = 0; ///< of those, the ones needing the cross-rank walk
-    long dirty_gate      = 0; ///< accesses on a chunk whose dirty bit is set: the precise gate is tested
-    long dirty_open      = 0; ///< of those, the gate open: the (sticky) bit outlived the chunk's deferred ops
-    long create          = 0;
-    long list            = 0;
-    long bytes_alloc     = 0; ///< bytes from FRESH allocations (alloc events)
-    long bytes_reused    = 0; ///< bytes handed out from the reuse list (list events)
-    long bytes_freed     = 0; ///< bytes returned by a real compression (compress events)
-    long teardown_clear  = 0; ///< chunks released by the teardown sweep (NOT a compression)
+    std::int64_t alloc           = 0;
+    std::int64_t write           = 0;
+    std::int64_t read            = 0; ///< reads served from a materialised buffer
+    std::int64_t read_const      = 0; ///< reads served straight from the constant (compressed chunk)
+    std::int64_t read_sync       = 0; ///< accesses that had to enter the slow sync path
+    std::int64_t read_sync_cross = 0; ///< of those, the ones needing the cross-rank walk
+    std::int64_t dirty_gate      = 0; ///< accesses on a chunk whose dirty bit is set: the precise gate is tested
+    std::int64_t dirty_open      = 0; ///< of those, the gate open: the (sticky) bit outlived the chunk's deferred ops
+    std::int64_t create          = 0;
+    std::int64_t list            = 0;
+    std::int64_t bytes_alloc     = 0; ///< bytes from FRESH allocations (alloc events)
+    std::int64_t bytes_reused    = 0; ///< bytes handed out from the reuse list (list events)
+    std::int64_t bytes_freed     = 0; ///< bytes returned by a real compression (compress events)
+    std::int64_t teardown_clear  = 0; ///< chunks released by the teardown sweep (NOT a compression)
     /// buffers released without a compression (a re-chunk's old storage, teardown
     /// sweeps, a buffer that lost the install CAS); their bytes are in bytes_freed too,
     /// so the live figures (alloc + reused - freed, create - compress - released) stay
     /// right across re-chunks
-    long released = 0;
+    std::int64_t released = 0;
     /// chunks found at the constant when the array is destroyed (born-compressed +
     /// real compressions; see print_compression_stats)
-    long still_compressed_at_exit = 0;
-    long compress                 = 0; ///< successful compressions (a block was released)
-    long release_park             = 0; ///< compress breakdown: buffers parked by compress_and_release
-    long release_pool             = 0; ///< compress breakdown: buffers returned via free_block_to_pool
-    long release_free             = 0; ///< compress breakdown: buffers freed via free_values
-    long compress_attempt         = 0; ///< chunks scanned as compression candidates
-    long mark_ok                  = 0; ///< writes that newly marked a chunk as candidate (CAS 0->1)
-    long mark_refused             = 0; ///< writes refused because the chunk was ALREADY flagged
-    long scan_read                = 0; ///< element reads done BY those scans (not application reads)
-    long rechunk                  = 0; ///< rechunk_to() operations (geometry changes)
-    long rechunk_rebuilt          = 0; ///< new chunks actually rebuilt by those rechunks
-    long rechunk_skipped          = 0; ///< new chunks left compressed (nothing to rebuild)
+    std::int64_t still_compressed_at_exit = 0;
+    std::int64_t compress                 = 0; ///< successful compressions (a block was released)
+    std::int64_t release_park             = 0; ///< compress breakdown: buffers parked by compress_and_release
+    std::int64_t release_pool             = 0; ///< compress breakdown: buffers returned via free_block_to_pool
+    std::int64_t release_free             = 0; ///< compress breakdown: buffers freed via free_values
+    std::int64_t compress_attempt         = 0; ///< chunks scanned as compression candidates
+    std::int64_t mark_ok                  = 0; ///< writes that newly marked a chunk as candidate (CAS 0->1)
+    std::int64_t mark_refused             = 0; ///< writes refused because the chunk was ALREADY flagged
+    std::int64_t scan_read                = 0; ///< element reads done BY those scans (not application reads)
+    std::int64_t rechunk                  = 0; ///< rechunk_to() operations (geometry changes)
+    std::int64_t rechunk_rebuilt          = 0; ///< new chunks actually rebuilt by those rechunks
+    std::int64_t rechunk_skipped          = 0; ///< new chunks left compressed (nothing to rebuild)
     /// Write/compress handshake, the rare side. A gate_start past its first flush check and
     /// a gate_flush each run one heavy_barrier() (a membarrier() in an asymmetric phase); a
     /// gate_driver runs none.
-    long gate_start             = 0; ///< CompressionManager::start() entered
-    long gate_start_flush_yield = 0; ///< ... of which yielded to a flush (either check)
-    long gate_start_yield_late =
+    std::int64_t gate_start             = 0; ///< CompressionManager::start() entered
+    std::int64_t gate_start_flush_yield = 0; ///< ... of which yielded to a flush (either check)
+    std::int64_t gate_start_yield_late =
         0; ///< ... of those, at the re-check AFTER the writer wait (hard held, writers deferred for nothing)
-    long gate_start_deferred = 0; ///< ... of which gave up after the writer-wait budget
+    std::int64_t gate_start_deferred = 0; ///< ... of which gave up after the writer-wait budget
     /// start()'s writer window, timed: the writer-flag scans (any_thread_writing*,
     /// O(ranks)) within the whole wait, i.e. what a cheaper scan could save.
-    long gate_scan        = 0; ///< writer-flag scans start() made
-    long gate_scan_ns     = 0; ///< ... nanoseconds inside them
-    long gate_window_ns   = 0; ///< nanoseconds start() spent in its writer window (scans, pauses, yields)
-    long gate_flush       = 0; ///< announce_flush() calls (flush_deferred, flush_chunk_all_ranks)
-    long gate_deferred    = 0; ///< writes deferred (enqueue_deferred_write): a compressor was in flight
-    long gate_wait        = 0; ///< wait_out_compressor() calls (a writer found the gate shut)
-    long gate_mark_hit    = 0; ///< ... of which because ITS chunk was marked by a compressor's pass
-    long gate_wait_yields = 0; ///< ... yields spent there (one per 1000 pauses)
-    long gate_driver      = 0; ///< run_slow_path() drivers (a writer sent to the slow path)
+    std::int64_t gate_scan        = 0; ///< writer-flag scans start() made
+    std::int64_t gate_scan_ns     = 0; ///< ... nanoseconds inside them
+    std::int64_t gate_window_ns   = 0; ///< nanoseconds start() spent in its writer window (scans, pauses, yields)
+    std::int64_t gate_flush       = 0; ///< announce_flush() calls (flush_deferred, flush_chunk_all_ranks)
+    std::int64_t gate_deferred    = 0; ///< writes deferred (enqueue_deferred_write): a compressor was in flight
+    std::int64_t gate_wait        = 0; ///< wait_out_compressor() calls (a writer found the gate shut)
+    std::int64_t gate_mark_hit    = 0; ///< ... of which because ITS chunk was marked by a compressor's pass
+    std::int64_t gate_wait_yields = 0; ///< ... yields spent there (one per 1000 pauses)
+    std::int64_t gate_driver      = 0; ///< run_slow_path() drivers (a writer sent to the slow path)
 
     /// Every counter equal: `stats == ChunkStatsThr{}` is "no activity at all".
     bool operator==(const ChunkCounters&) const = default;
@@ -179,8 +180,8 @@ template <typename C>
  * @tparam C       Chunk type (selects the variant slot).
  * @tparam Counter The counter, e.g. &ChunkCounters::read.
  */
-template <typename C, long ChunkCounters::* Counter>
-[[gnu::always_inline]] inline void bump_chunk_stat([[maybe_unused]] long n = 1) noexcept
+template <typename C, std::int64_t ChunkCounters::* Counter>
+[[gnu::always_inline]] inline void bump_chunk_stat([[maybe_unused]] std::int64_t n = 1) noexcept
 {
     if constexpr (chunk_config::stats)
     {
@@ -243,21 +244,21 @@ void inc_chunk_list() noexcept
 /// @brief Add @p bytes bytes from a fresh allocation (alloc event).
 /// @param bytes Bytes allocated.
 template <typename C>
-void add_chunk_bytes_alloc(long bytes) noexcept
+void add_chunk_bytes_alloc(std::int64_t bytes) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::bytes_alloc>(bytes);
 }
 /// @brief Add @p bytes bytes handed out from the reuse list (list event).
 /// @param bytes Bytes reused.
 template <typename C>
-void add_chunk_bytes_reused(long bytes) noexcept
+void add_chunk_bytes_reused(std::int64_t bytes) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::bytes_reused>(bytes);
 }
 /// @brief Add @p bytes bytes returned by a real compression (compress event).
 /// @param bytes Bytes freed.
 template <typename C>
-void add_chunk_bytes_freed(long bytes) noexcept
+void add_chunk_bytes_freed(std::int64_t bytes) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::bytes_freed>(bytes);
 }
@@ -271,7 +272,7 @@ void inc_chunk_teardown_clear() noexcept
 /// @param n     Buffers released.
 /// @param bytes Their total size in bytes.
 template <typename C>
-void add_chunk_released(long n, long bytes) noexcept
+void add_chunk_released(std::int64_t n, std::int64_t bytes) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::released>(n);
     bump_chunk_stat<C, &ChunkCounters::bytes_freed>(bytes);
@@ -279,7 +280,7 @@ void add_chunk_released(long n, long bytes) noexcept
 /// @brief Add `n_items` chunks found at the constant when the array is destroyed.
 /// @param n_items Number of still-compressed chunks found.
 template <typename C>
-void add_chunk_still_compressed_at_exit(long n_items) noexcept
+void add_chunk_still_compressed_at_exit(std::int64_t n_items) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::still_compressed_at_exit>(n_items);
 }
@@ -351,14 +352,14 @@ void inc_chunk_gate_start_deferred() noexcept
 }
 /// @brief Count one writer-flag scan of start(), of @p ns nanoseconds.
 template <typename C>
-void add_chunk_gate_scan(long ns) noexcept
+void add_chunk_gate_scan(std::int64_t ns) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::gate_scan>();
     bump_chunk_stat<C, &ChunkCounters::gate_scan_ns>(ns);
 }
 /// @brief Add @p ns nanoseconds of start()'s writer window.
 template <typename C>
-void add_chunk_gate_window(long ns) noexcept
+void add_chunk_gate_window(std::int64_t ns) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::gate_window_ns>(ns);
 }
@@ -396,7 +397,7 @@ void inc_chunk_scan_read() noexcept
 }
 /// @brief Count @p count element reads done by one scan (ChunkBase::scan_constants and friends).
 template <typename C>
-void add_chunk_scan_read(long count) noexcept
+void add_chunk_scan_read(std::int64_t count) noexcept
 {
     bump_chunk_stat<C, &ChunkCounters::scan_read>(count);
 }
@@ -499,7 +500,7 @@ inline void init_all_stats() noexcept
  */
 inline std::array<std::mutex, chunk_stats_n_variant> g_chunk_size_dist_mutex;
 /// @brief See g_chunk_size_dist_mutex.
-inline std::array<std::map<unsigned int, long>, chunk_stats_n_variant> g_chunk_size_dist;
+inline std::array<std::map<unsigned int, std::int64_t>, chunk_stats_n_variant> g_chunk_size_dist;
 
 /**
  * @brief Record one array's current chunk size in the end-of-life size

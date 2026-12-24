@@ -58,7 +58,7 @@
 // ============================================================================
 
 #include <algorithm>   // std::ranges::min_element (best), std::min (the motif rows), std::clamp
-#include <cmath>       // std::lround (the extrapolated materialised count)
+#include <cmath>       // std::llround (the extrapolated materialised count)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // int64_t, uint32_t
 #include <format>      // std::format (write_table's lines)
@@ -136,7 +136,7 @@ template <typename Arr>
                                ? static_cast<double>(scan.found(ci)) * static_cast<double>(scan.materialised()) /
                                      static_cast<double>(scan.scanned())
                                : 0.;
-        mat              = nch - scan.inside(ci) - std::lround(amb);
+        mat              = nch - scan.inside(ci) - std::llround(amb);
         mat              = std::clamp(mat, int64_t{0}, nch);
     }
     ChunkSizeEstimate est;

@@ -138,9 +138,9 @@ inline std::array<ReaderSlot, slot_count> g_slots;     ///< The reader slots, th
 inline std::atomic<int>                   g_nslots{0}; ///< Slots ever claimed: the grace period walks these.
 /// @brief Readers past slot_count share one counter (seq_cst RMW): slow but correct.
 ///        With more reader threads at once than slot_count, raise CHUNK_READ_RECLAIM_SLOTS.
-inline std::atomic<long>        g_overflow_readers{0};
-inline thread_local ReaderSlot* t_slot     = nullptr; ///< This thread's slot, once claimed.
-inline thread_local bool        t_overflow = false;   ///< This thread found no slot left.
+inline std::atomic<std::int64_t> g_overflow_readers{0};
+inline thread_local ReaderSlot*  t_slot     = nullptr; ///< This thread's slot, once claimed.
+inline thread_local bool         t_overflow = false;   ///< This thread found no slot left.
 
 /**
  * @brief Gives the thread's slot back when the thread ends.
@@ -244,10 +244,10 @@ using ScanSection = AnnouncedSection;
 ///        and before its releases: what an optimistic read re-checks.
 alignas(64) inline std::atomic<std::uint64_t> g_reclaim_epoch{0};
 /// @brief Optimistic reads that read again, all threads (counted on the cold path).
-alignas(64) inline std::atomic<long> g_optimistic_retries{0};
+alignas(64) inline std::atomic<std::int64_t> g_optimistic_retries{0};
 
 /// @brief The optimistic reads that read again so far, all threads (0 when reads announce).
-[[nodiscard]] inline long optimistic_retries() noexcept
+[[nodiscard]] inline std::int64_t optimistic_retries() noexcept
 {
     return g_optimistic_retries.load(std::memory_order_relaxed);
 }

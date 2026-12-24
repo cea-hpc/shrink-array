@@ -48,6 +48,7 @@
 #include <atomic>          // std::atomic_flag (one thread reports)
 #include <csignal>         // std::raise, SIGTRAP (break_on_failure)
 #include <cstddef>         // std::size_t
+#include <cstdint>         // std::int64_t
 #include <cstdio>          // std::fprintf, std::fputs, std::fwrite, std::fflush
 #include <cstdlib>         // std::abort, std::free
 #include <cstring>         // std::memcpy
@@ -88,7 +89,7 @@ inline std::atomic_flag fatal_reporting{};
  * The line is looked for after a newline: it is never the first one (Name
  * is), and a process may be called "TracerPid:".
  */
-[[nodiscard]] constexpr long tracer_pid(std::string_view status) noexcept
+[[nodiscard]] constexpr std::int64_t tracer_pid(std::string_view status) noexcept
 {
     constexpr std::string_view key = "\nTracerPid:";
     std::size_t                pos = status.find(key);
@@ -101,7 +102,7 @@ inline std::atomic_flag fatal_reporting{};
     {
         ++pos;
     }
-    long pid = 0;
+    std::int64_t pid = 0;
     for (; pos < status.size() && status[pos] >= '0' && status[pos] <= '9'; ++pos)
     {
         pid = pid * 10 + (status[pos] - '0');
@@ -167,8 +168,8 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
 [[nodiscard]] inline bool debugger_attached() noexcept
 {
 #if defined(__linux__)
-    char       status[4096]; // ~1.5 KiB; TracerPid is on its eighth line
-    const long tracer =
+    char               status[4096]; // ~1.5 KiB; TracerPid is on its eighth line
+    const std::int64_t tracer =
         tracer_pid(std::string_view{status, read_small_file("/proc/self/status", status, sizeof(status))});
     if (tracer <= 0)
     {

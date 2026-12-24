@@ -18,6 +18,7 @@
 
 #include <algorithm> // std::max
 #include <cstddef>   // std::size_t
+#include <cstdint>   // std::int64_t
 #include <map>       // std::map
 #include <string>    // std::string
 #include <format>    // std::format (format_memory)
@@ -36,13 +37,13 @@ class GlobalStatsChunkList
     /// @brief Figures recorded for one element type.
     struct TypeStats
     {
-        long   allocated_chunks;  ///< Total number of data chunks managed
-        int    threshold_per_thr; ///< Compression list threshold per thread (entries)
-        size_t element_size;      ///< Size in bytes of a single entry in the op-list (tuple)
+        std::int64_t allocated_chunks;  ///< Total number of data chunks managed
+        int          threshold_per_thr; ///< Compression list threshold per thread (entries)
+        size_t       element_size;      ///< Size in bytes of a single entry in the op-list (tuple)
     };
 
     /// @brief Record one element type's figures under @p name.
-    void record(const std::string& name, long total, int max_chunks, size_t elem_size)
+    void record(const std::string& name, std::int64_t total, int max_chunks, size_t elem_size)
     {
         all_stats_[name] = {.allocated_chunks = total, .threshold_per_thr = max_chunks, .element_size = elem_size};
     }
@@ -89,8 +90,8 @@ class GlobalStatsChunkList
 
         for (const auto& [name, stats] : all_stats_)
         {
-            const long        total_list_capacity = static_cast<long>(n_threads) * stats.threshold_per_thr;
-            const long double type_list_bytes     = static_cast<long double>(total_list_capacity) * stats.element_size;
+            const std::int64_t total_list_capacity = static_cast<std::int64_t>(n_threads) * stats.threshold_per_thr;
+            const long double  type_list_bytes     = static_cast<long double>(total_list_capacity) * stats.element_size;
             total_metadata_mem += type_list_bytes;
 
             std::println("{:<{}}{}{:>{}}{}{}{:>{}}{}{}{:>{}}{}", name, col_type, tc.green, stats.allocated_chunks,

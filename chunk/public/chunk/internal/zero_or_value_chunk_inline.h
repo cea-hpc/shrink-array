@@ -26,8 +26,6 @@
 #include <memory>      // std::uninitialized_fill_n (same)
 #include <mutex>       // std::mutex (same)
 
-#include <sys/mman.h> // mmap, mprotect (same)
-#include <unistd.h>   // sysconf(_SC_PAGESIZE) (same)
 
 #include "chunk/config.h"                       // build_config::chunk_dynamic, chunk_config::OMPTcc
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team
@@ -39,6 +37,7 @@
 #include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
 #include "chunk/internal/same_value.h"          // same_value
+#include "fast_allocators/internal/os_memory.h" // os::reserve_pages, os::protect_pages (map_second_value_block)
 
 /**
  * @file zero_or_value_chunk_inline.h
@@ -1053,8 +1052,7 @@ template <typename T>
     static std::mutex      map_mutex;
     const std::scoped_lock lk(map_mutex);
 
-    static const auto  page              = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
-    static const auto  stride            = (const_buffer_size * sizeof(T) + page - 1) / page * page;
+    static const auto  stride            = ::fast_alloc::os::round_up_to_pages(const_buffer_size * sizeof(T));
     constexpr auto     reservation_bytes = std::size_t{2} << 20U;
     static const auto  per_reservation   = stride < reservation_bytes ? reservation_bytes / stride : std::size_t{1};
     static std::byte*  reservation       = nullptr;
@@ -1064,9 +1062,8 @@ template <typename T>
     {
         // PROT_NONE: only the blocks carved below are backed. The previous reservation
         // is never unmapped (chunks hold its addresses).
-        void* const raw =
-            mmap(nullptr, per_reservation * stride, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (raw == MAP_FAILED) [[unlikely]]
+        void* const raw = ::fast_alloc::os::reserve_pages(per_reservation * stride, ::fast_alloc::os::Access::none);
+        if (raw == nullptr) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED("[second_value] cannot reserve {} bytes for the second-value blocks: {}",
                                    per_reservation * stride, std::strerror(errno));
@@ -1075,7 +1072,7 @@ template <typename T>
         carved      = 0;
     }
     std::byte* const block = reservation + (carved * stride);
-    if (mprotect(block, stride, PROT_READ | PROT_WRITE) != 0) [[unlikely]]
+    if (!::fast_alloc::os::protect_pages(block, stride, ::fast_alloc::os::Access::read_write)) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot open a second-value block for its fill: {}",
                                std::strerror(errno));
@@ -1083,7 +1080,7 @@ template <typename T>
     // Constructed in raw mapped memory (T is trivially copyable).
     auto* const values = reinterpret_cast<T*>(block);
     std::uninitialized_fill_n(values, const_buffer_size, value);
-    if (mprotect(block, stride, PROT_READ) != 0) [[unlikely]]
+    if (!::fast_alloc::os::protect_pages(block, stride, ::fast_alloc::os::Access::read)) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot make a second-value block read-only: {}", std::strerror(errno));
     }

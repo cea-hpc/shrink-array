@@ -46,6 +46,7 @@
 #include <atomic>  // the release counters, the census totals
 #include <chrono>  // steady_clock (the slice boundaries' timers)
 #include <cstddef> // std::size_t
+#include <cstdint> // std::int64_t
 #include <utility> // std::declval (SecondInfo)
 #include <vector>  // the release counters, the recycling scratch
 
@@ -193,9 +194,9 @@ class RechunkSupport<Derived, true>::Refill
     /// shared atomics, per chunk, would bounce a cache line.
     struct Tally
     {
-        long folded    = 0; ///< spans the rebuild tried to fold back
-        long refused   = 0; ///< ... of which compress() declined
-        long installed = 0; ///< ... of which zero_any installed directly (no buffer)
+        std::int64_t folded    = 0; ///< spans the rebuild tried to fold back
+        std::int64_t refused   = 0; ///< ... of which compress() declined
+        std::int64_t installed = 0; ///< ... of which zero_any installed directly (no buffer)
     };
 
     /// One new chunk's elements, and the old chunks they come from.
@@ -304,10 +305,10 @@ class RechunkSupport<Derived, true>::Refill
     /// The buffer each thread reads a new chunk's elements into, by team rank.
     std::vector<std::vector<T>> read_buffers_;
 
-    std::atomic<long> n_folded_{0};    ///< census: spans the rebuild tried to fold back
-    std::atomic<long> n_installed_{0}; ///< census: ... of which zero_any installed directly
-    std::atomic<long> n_refused_{0};   ///< census: ... of which compress() declined: the span
-                                       ///< merged constants that DIFFER
+    std::atomic<std::int64_t> n_folded_{0};    ///< census: spans the rebuild tried to fold back
+    std::atomic<std::int64_t> n_installed_{0}; ///< census: ... of which zero_any installed directly
+    std::atomic<std::int64_t> n_refused_{0};   ///< census: ... of which compress() declined: the span
+                                               ///< merged constants that DIFFER
 
     const int n_slices_; ///< slice_count()
 
@@ -322,7 +323,7 @@ class RechunkSupport<Derived, true>::Refill
     SliceClock::time_point          slice_t0_{};     ///< written by the master, read after barriers
     SliceClock::time_point          slice_t1_{};     ///< written in a single, read after its barrier
     internal::SliceProbe            probe_;          ///< rechunk=debug: the slice regions' split
-    long                            rss_start_ = -1; ///< rechunk=trace: the RSS before the first slice
+    std::int64_t                    rss_start_ = -1; ///< rechunk=trace: the RSS before the first slice
 };
 
 } // namespace shrink_array

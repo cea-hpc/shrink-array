@@ -20,6 +20,7 @@
 #include <cstdint>     // std::uint64_t
 #include <type_traits> // std::make_unsigned_t
 
+#include "chunk/internal/def_force_inline.h"  // CHUNK_FORCE_INLINE (ChunkElems::at)
 #include "chunk/internal/chunk_size_policy.h" // the class these bodies belong to
 
 namespace shrink_array
@@ -113,7 +114,7 @@ inline void DynamicChunkSize::set_divider(unsigned int size) noexcept
 // shrink_array::ChunkElems
 // ---------------------------------------------------------------------------
 
-[[nodiscard]] inline ChunkElems ChunkElems::at(int chunk_index) const noexcept
+[[nodiscard]] CHUNK_FORCE_INLINE ChunkElems ChunkElems::at(int chunk_index) const noexcept
 {
     if (size_cell_ == nullptr)
     {

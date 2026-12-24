@@ -30,6 +30,7 @@
 #include <algorithm> // std::max
 #include <chrono>    // steady_clock, the gate rates (CHUNK_STATS report only)
 #include <cstddef>   // std::size_t (CHUNK_STATS report only: the retention)
+#include <cstdint>   // std::int64_t
 #include <format>    // std::format (the CHUNK_STATS_JSON line)
 #include <mutex>     // std::scoped_lock (CHUNK_STATS report only: the size distribution)
 #include <print>     // std::println (the CHUNK_STATS report)
@@ -275,13 +276,14 @@ void Runtime::chunk_stats()
             continue;
         }
         // Share of `whole`, in percent: the caller checks whole != 0.
-        auto pct = [](long part, long whole) { return 100.0 * static_cast<double>(part) / static_cast<double>(whole); };
+        auto pct = [](std::int64_t part, std::int64_t whole)
+        { return 100.0 * static_cast<double>(part) / static_cast<double>(whole); };
 
         std::println("\n----- CHUNK_STATS [{}] -----", chunk_variant_name[v]);
         std::println("  alloc          = {}", stats.alloc);
         if (stats.bytes_alloc != 0)
         {
-            std::println("    bytes        = {} MB", stats.bytes_alloc / (1024L * 1024));
+            std::println("    bytes        = {} MB", stats.bytes_alloc / (std::int64_t{1024} * 1024));
         }
         if (stats.list != 0)
         {
@@ -289,20 +291,20 @@ void Runtime::chunk_stats()
         }
         if (stats.bytes_reused != 0)
         {
-            std::println("    bytes        = {} MB", stats.bytes_reused / (1024L * 1024));
+            std::println("    bytes        = {} MB", stats.bytes_reused / (std::int64_t{1024} * 1024));
         }
-        const long   reads_all = stats.read + stats.read_const;
-        const long   total_rw  = stats.write + reads_all;
-        const double pct_w     = total_rw != 0 ? pct(stats.write, total_rw) : 0.0;
-        const double pct_r     = total_rw != 0 ? pct(reads_all, total_rw) : 0.0;
+        const std::int64_t reads_all = stats.read + stats.read_const;
+        const std::int64_t total_rw  = stats.write + reads_all;
+        const double       pct_w     = total_rw != 0 ? pct(stats.write, total_rw) : 0.0;
+        const double       pct_r     = total_rw != 0 ? pct(reads_all, total_rw) : 0.0;
         std::println("  write          = {}  ({:.1f}% of r/w)", stats.write, pct_w);
         // Writes into an existing buffer vs writes that materialised first.
         // Only writes materialise, so write_materialize is exactly `create`.
         if (stats.write != 0)
         {
-            const long   write_materialize = stats.create;
-            const long   write_hit         = stats.write - write_materialize;
-            const double pct_hit           = pct(write_hit, stats.write);
+            const std::int64_t write_materialize = stats.create;
+            const std::int64_t write_hit         = stats.write - write_materialize;
+            const double       pct_hit           = pct(write_hit, stats.write);
             std::println("    hit          = {}  ({:.1f}% straight into an existing buffer)", write_hit, pct_hit);
             std::println("    materialize  = {}  ({:.1f}% had to materialise first)", write_materialize,
                          100.0 - pct_hit);
@@ -356,7 +358,7 @@ void Runtime::chunk_stats()
         // sweep, and compression silently stops for those chunks.
         if (stats.mark_ok != 0 || stats.mark_refused != 0)
         {
-            const long marks = stats.mark_ok + stats.mark_refused;
+            const std::int64_t marks = stats.mark_ok + stats.mark_refused;
             std::println("  mark           = {}", marks);
             std::println("    queued       = {}  ({:.1f}%)", stats.mark_ok, pct(stats.mark_ok, marks));
             std::println("    refused      = {}  ({:.1f}% already flagged)", stats.mark_refused,
@@ -369,7 +371,7 @@ void Runtime::chunk_stats()
         std::println("  compress (during exec) = {}", stats.compress);
         if (stats.bytes_freed != 0)
         {
-            std::println("    bytes        = {} MB", stats.bytes_freed / (1024L * 1024));
+            std::println("    bytes        = {} MB", stats.bytes_freed / (std::int64_t{1024} * 1024));
         }
         if (stats.still_compressed_at_exit != 0)
         {
@@ -392,14 +394,14 @@ void Runtime::chunk_stats()
         {
             const double secs =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - g_chunk_stats_t0).count();
-            const auto rate = [secs](long count) { return secs > 0 ? static_cast<double>(count) / secs : 0.0; };
+            const auto rate = [secs](std::int64_t count) { return secs > 0 ? static_cast<double>(count) / secs : 0.0; };
             std::println("  gate start     = {}  ({:.0f}/s; yield {} of which late {}, deferred {})", stats.gate_start,
                          rate(stats.gate_start), stats.gate_start_flush_yield, stats.gate_start_yield_late,
                          stats.gate_start_deferred);
             if (stats.gate_scan != 0)
             {
                 const double thread_ns = secs * 1e9 * CHUNK_PMP_RANK_BOUND;
-                const auto   share     = [thread_ns](long ns)
+                const auto   share     = [thread_ns](std::int64_t ns)
                 { return thread_ns > 0 ? 100.0 * static_cast<double>(ns) / thread_ns : 0.0; };
                 std::println(
                     "  gate scan      = {} scans, {:.1f} ms in them ({:.1f} ns/scan, {:.3f} % of thread-time); "
@@ -424,7 +426,7 @@ void Runtime::chunk_stats()
         {
             if (stats.rechunk != 0)
             {
-                const long touched = stats.rechunk_rebuilt + stats.rechunk_skipped;
+                const std::int64_t touched = stats.rechunk_rebuilt + stats.rechunk_skipped;
                 std::println("  rechunk        = {}", stats.rechunk);
                 if (touched != 0)
                 {
