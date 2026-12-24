@@ -218,10 +218,10 @@ class RechunkDecider
         bool coarsen_banned = false;
         // The churn trace (rechunk=debug): the previous tick's counters (the baseline
         // is reset when the key changes, i.e. after a re-chunk of this array).
-        unsigned churn_key     = 0;
-        long     churn_creates = -1;
-        long     churn_phases  = 0;
-        long     churn_mat     = 0;
+        unsigned     churn_key     = 0;
+        std::int64_t churn_creates = -1;
+        std::int64_t churn_phases  = 0;
+        std::int64_t churn_mat     = 0;
     };
 
     /// @brief consider()'s entry: the state under @p key belongs to array

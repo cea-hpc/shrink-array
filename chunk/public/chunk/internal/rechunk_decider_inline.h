@@ -23,6 +23,7 @@
 #include <array>     // std::array (the advisor table's title)
 #include <chrono>    // std::chrono::steady_clock (each re-chunk's wall time)
 #include <cstddef>   // std::size_t
+#include <cstdint>   // std::int64_t, std::uint64_t
 #include <cstdio>    // std::fprintf (print_rechunk_log)
 #include <format>    // std::format_to_n (the advisor table's title)
 #include <new>       // std::bad_alloc (a re-chunk given up)
@@ -275,7 +276,7 @@ inline void RechunkDecider::trace_memory(int tick, int iter)
     }
     last_mem_tick = tick;
     // Exact (smaps_rollup): statm can lag by gigabytes.
-    const long rss_mb = internal::rss_mib_now();
+    const std::int64_t rss_mb = internal::rss_mib_now();
     if constexpr (build_config::use_std_alloc)
     {
         CHUNK_LOG(info, memory, "tick {} iter {}: rss {} MB (std-alloc: no values arena)", tick, iter, rss_mb);
@@ -285,13 +286,13 @@ inline void RechunkDecider::trace_memory(int tick, int iter)
         // values_arena_bytes.h: no fast_alloc name here, so this
         // branch compiles in a std-alloc build too.
         const internal::ArenaBytes va     = internal::values_arena_bytes().value_or(internal::ArenaBytes{});
-        const auto                 res_mb = static_cast<long>(static_cast<double>(va.resident) / 1048576.);
+        const auto                 res_mb = static_cast<std::int64_t>(static_cast<double>(va.resident) / 1048576.);
         CHUNK_LOG(info, memory,
                   "tick {} iter {}: rss {} MB = values arena {} MB + other {} MB   (arena mapped {} MB, "
                   "slabs handed out {} MB)",
                   tick, iter, rss_mb, res_mb, rss_mb - res_mb,
-                  static_cast<long>(static_cast<double>(va.mapped) / 1048576.),
-                  static_cast<long>(static_cast<double>(va.live) / 1048576.));
+                  static_cast<std::int64_t>(static_cast<double>(va.mapped) / 1048576.),
+                  static_cast<std::int64_t>(static_cast<double>(va.live) / 1048576.));
     }
 }
 
@@ -304,18 +305,18 @@ void RechunkDecider::trace_churn(Arr& arr, const ChunkSizeReport& rep, const cha
     {
         return;
     }
-    Hist&          hist     = hist_[&arr];
-    const unsigned key      = arr.alloc_key();
-    const long     creates  = churn::Materialisations<T>::total(key);
-    const long     phases   = churn::phase_ends();
-    const auto     mat_now  = static_cast<long>(rep.table[static_cast<std::size_t>(rep.cur)].mat);
-    const unsigned cur_size = rep.current_size;
+    Hist&              hist     = hist_[&arr];
+    const unsigned     key      = arr.alloc_key();
+    const std::int64_t creates  = churn::Materialisations<T>::total(key);
+    const std::int64_t phases   = churn::phase_ends();
+    const auto         mat_now  = static_cast<std::int64_t>(rep.table[static_cast<std::size_t>(rep.cur)].mat);
+    const unsigned     cur_size = rep.current_size;
     if (key != 0 && hist.churn_creates >= 0 && key == hist.churn_key)
     {
-        const long   d_creates = creates - hist.churn_creates;
-        const long   d_phases  = (phases - hist.churn_phases) > 0 ? (phases - hist.churn_phases) : 1;
-        const long   growth    = mat_now - hist.churn_mat;
-        const double transient =
+        const std::int64_t d_creates = creates - hist.churn_creates;
+        const std::int64_t d_phases  = (phases - hist.churn_phases) > 0 ? (phases - hist.churn_phases) : 1;
+        const std::int64_t growth    = mat_now - hist.churn_mat;
+        const double       transient =
             static_cast<double>(d_creates - (growth > 0 ? growth : 0)) / static_cast<double>(d_phases);
         const double mb_s   = transient * cur_size * sizeof(T) / 1e6;
         const double mb_64s = transient * 64. * sizeof(T) / 1e6; // same chunk count at 64

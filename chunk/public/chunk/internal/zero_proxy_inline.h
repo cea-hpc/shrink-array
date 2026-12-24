@@ -442,7 +442,7 @@ T zero::Proxy<T>::assign_impl(InT<U> value) noexcept
 
 template <typename T>
 template <typename Lambda>
-void zero::Proxy<T>::execute_simple_operation(Lambda operation)
+void zero::Proxy<T>::execute_simple_operation(const Lambda& operation)
 {
     // Snapshot BEFORE any arming: an ALREADY-ARMED chunk going 0 -> non-zero must
     // decrement n_val_eq_zero_, else the counter drifts up and manage_full_zero()

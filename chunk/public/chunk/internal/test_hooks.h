@@ -52,9 +52,10 @@
  *          non-zero one compiles its hook in.
  */
 
-#include <atomic> // std::atomic, std::memory_order_relaxed
-#include <chrono> // std::chrono::steady_clock, std::chrono::microseconds
-#include <new>    // std::bad_alloc
+#include <atomic>  // std::atomic, std::memory_order_relaxed
+#include <chrono>  // std::chrono::steady_clock, std::chrono::microseconds
+#include <cstdint> // std::uint64_t
+#include <new>     // std::bad_alloc
 
 #include "chunk/config.h"             // build_config::force_defer_every, build_config::threaded
 #include "chunk/internal/cpu_pause.h" // CHUNK_CPU_PAUSE
@@ -95,7 +96,7 @@ inline unsigned force_defer_every = build_config::force_defer_every;
 
 /// @brief Writes the hook has sent down the deferred path so far: lets a
 ///        harness check that the hook really fired.
-inline std::atomic<unsigned long> forced_deferrals{0};
+inline std::atomic<std::uint64_t> forced_deferrals{0};
 
 // ── Read side: pure reads ────────────────────────────────────────────────────
 
@@ -188,7 +189,7 @@ inline constexpr bool start_giveup_compiled = build_config::threaded && compiled
 inline unsigned start_giveup_every = 0;
 
 /// @brief start() calls the hook has made give up so far.
-inline std::atomic<unsigned long> forced_start_giveups{0};
+inline std::atomic<std::uint64_t> forced_start_giveups{0};
 
 /// @brief Must this start() give up, its writer window open or not?
 ///        Always false when the hook is not compiled in or start_giveup_every is 0.

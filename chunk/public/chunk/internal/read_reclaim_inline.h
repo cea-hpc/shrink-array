@@ -90,6 +90,30 @@ inline read_reclaim::AnnouncedSection::~AnnouncedSection()
     }
 }
 
+namespace read_reclaim
+{
+/// @brief 0, but computed from @p raw as far as the compiler knows: a load whose address adds it
+///        stays after the load of @p raw.
+/// @details AArch64 needs the CPU to see the dependency too (raw ^ raw). x86 (TSO) keeps loads
+///          in order by itself, and a real dependency there only makes the second load wait for
+///          the data of the first: the compiler's order is enough (formal/optimistic_read.c,
+///          MUT_RECHECK_UNORDERED and MUT_ENTRY_NO_DEP: correct under TSO, refused under ARMv8).
+/// @param raw The value loaded first.
+/// @return 0.
+[[nodiscard]] CHUNK_FORCE_INLINE std::uintptr_t ordered_zero(std::uintptr_t raw) noexcept
+{
+#if defined(__x86_64__)
+    std::uintptr_t zero = 0;
+    __asm__("" : "+r"(zero) : "r"(raw));
+    return zero;
+#else
+    std::uintptr_t opaque = raw;
+    __asm__("" : "+r"(opaque));
+    return opaque ^ raw;
+#endif
+}
+} // namespace read_reclaim
+
 // ---------------------------------------------------------------------------
 // shrink_array::read_reclaim::ReadSection
 // ---------------------------------------------------------------------------
@@ -120,10 +144,8 @@ inline read_reclaim::ReadSection::ReadSection(DepEntry) noexcept
 {
     if constexpr (optimistic && chunk_config::optimistic_dep_entry)
     {
-        // seq_ ^ seq_, the xor hidden from the compiler: 0, but a dependency for the CPU.
-        std::uintptr_t opaque = seq_;
-        __asm__("" : "+r"(opaque));
-        return opaque ^ static_cast<std::uintptr_t>(seq_);
+        // 0, but the `values` load that adds it stays after the epoch's.
+        return read_reclaim::ordered_zero(static_cast<std::uintptr_t>(seq_));
     }
     return 0;
 }
@@ -152,12 +174,10 @@ template <typename V>
         {
             raw |= part[w];
         }
-        // zero = raw ^ raw, hidden from the compiler: 0 at run time, an address
-        // dependency on the element for the CPU (eor on AArch64), so the epoch's
-        // load is ordered after the element's.
-        std::uintptr_t opaque = raw;
-        __asm__("" : "+r"(opaque));
-        const std::uintptr_t zero  = opaque ^ raw;
+        // 0 at run time, an address dependency on the element for the CPU on AArch64
+        // (eor), for the compiler alone on x86: the epoch's load is ordered after the
+        // element's.
+        const std::uintptr_t zero  = read_reclaim::ordered_zero(raw);
         const auto*          epoch = reinterpret_cast<const std::atomic<std::uint64_t>*>(
             reinterpret_cast<std::uintptr_t>(&g_reclaim_epoch) + zero);
         if (epoch->load(std::memory_order_relaxed) != seq_) [[unlikely]]
@@ -183,9 +203,7 @@ template <typename V>
     else if constexpr (optimistic)
     {
         // As retry_after(), the dependency on the OR of every value loaded (fold()).
-        std::uintptr_t opaque = acc_;
-        __asm__("" : "+r"(opaque));
-        const std::uintptr_t zero  = opaque ^ acc_;
+        const std::uintptr_t zero  = read_reclaim::ordered_zero(acc_);
         const auto*          epoch = reinterpret_cast<const std::atomic<std::uint64_t>*>(
             reinterpret_cast<std::uintptr_t>(&g_reclaim_epoch) + zero);
         acc_ = 0;

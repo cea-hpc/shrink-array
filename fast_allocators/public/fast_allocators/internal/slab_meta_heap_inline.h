@@ -21,15 +21,16 @@
  * @brief The bodies of slab_meta_heap.h.
  */
 
-#include <pthread.h>  // pthread_key_create, pthread_setspecific, pthread_mutex_t
-#include <sys/mman.h> // mmap
-#include <array>      // std::array (the free lists)
-#include <atomic>     // std::atomic (n_chunks_mapped, the depot)
-#include <cerrno>     // errno (a failed mmap)
-#include <cstddef>    // std::size_t, std::byte
-#include <cstring>    // std::memset, std::strerror
-#include <new>        // std::nothrow, std::align_val_t, placement new
+#include <pthread.h> // pthread_mutex_t
+#include <array>     // std::array (the free lists)
+#include <atomic>    // std::atomic (n_chunks_mapped, the depot)
+#include <cerrno>    // errno (a failed mmap)
+#include <cstddef>   // std::size_t, std::byte
+#include <cstring>   // std::memset, std::strerror
+#include <new>       // std::nothrow, std::align_val_t, placement new
 
+#include "fast_allocators/internal/os_memory.h"      // os::reserve_pages
+#include "fast_allocators/internal/os_process.h"     // os::ThreadExitHook
 #include "fast_allocators/internal/fatal.h"          // FAST_ALLOC_FATAL
 #include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, unit, max_bytes
 
@@ -153,30 +154,18 @@ inline constinit std::atomic<std::size_t> n_chunks_mapped{0};
 inline thread_local constinit ThreadCache* tls_cache = nullptr;
 
 /// @brief A thread exits: its cache, with its lists and the rest of its chunk,
-///        waits for the next thread. The destructor of exit_key().
+///        waits for the next thread. The function of exit_hook().
 extern "C" inline void fast_alloc_slab_meta_thread_exit(void* cache) noexcept
 {
     tls_cache = nullptr; // a later destructor of this thread starts again
     orphan_caches.push(static_cast<ThreadCache*>(cache));
 }
 
-/// @brief The key whose destructor runs at a thread's exit.
-struct ExitKey
-{
-    pthread_key_t key{};         ///< The key, when #valid.
-    bool          valid = false; ///< pthread_key_create() succeeded.
-};
-
-/// @brief The process's exit key, created at the first cache. Without one
+/// @brief The hook at a thread's exit, created at the first cache. Without one
 ///        (no key left) a thread's cache is left behind when it exits.
-[[nodiscard]] inline const ExitKey& exit_key() noexcept
+[[nodiscard]] inline const os::ThreadExitHook& exit_hook() noexcept
 {
-    static const ExitKey made = []() noexcept
-    {
-        ExitKey out;
-        out.valid = ::pthread_key_create(&out.key, &fast_alloc_slab_meta_thread_exit) == 0;
-        return out;
-    }();
+    static const os::ThreadExitHook made{&fast_alloc_slab_meta_thread_exit};
     return made;
 }
 
@@ -190,9 +179,8 @@ struct ExitKey
 ///        with errno set, when it cannot be mapped.
 [[nodiscard]] inline std::byte* map_chunk() noexcept
 {
-    void* const base =
-        ::mmap(nullptr, chunk_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (base == MAP_FAILED)
+    void* const base = os::reserve_pages(chunk_bytes, os::Access::read_write);
+    if (base == nullptr)
     {
         return nullptr;
     }
@@ -201,7 +189,7 @@ struct ExitKey
 }
 
 /// @brief allocate() has no memory for a new chunk: report it and abort.
-/// @param err errno as mmap() left it.
+/// @param err errno as map_chunk() left it.
 [[noreturn]] inline void chunk_refused(int err) noexcept
 {
     FAST_ALLOC_FATAL("slab metadata: mmap of {} bytes failed ({}); {} chunk(s) mapped before", chunk_bytes,
@@ -228,12 +216,9 @@ struct ExitKey
             cache->end = chunk + chunk_bytes;
         }
         tls_cache = cache;
-        if (const ExitKey& exit = exit_key(); exit.valid)
-        {
-            // A failure (no memory for the key's slot) only leaves this
-            // cache behind when the thread exits.
-            (void)::pthread_setspecific(exit.key, cache);
-        }
+        // Not armed (no memory for the key's slot), this cache is only left
+        // behind when the thread exits.
+        exit_hook().arm(cache);
     }
     return tls_cache;
 }

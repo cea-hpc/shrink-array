@@ -17,7 +17,6 @@
 #pragma once
 #include <ranges>     // std::views::reverse (the recycled list, from the back)
 #include <algorithm>  // std::max, std::min, std::ranges::sort, std::stable_partition
-#include <array>      // std::array (resident_bytes)
 #include <atomic>     // std::memory_order_relaxed
 #include <bit>        // std::has_single_bit, std::countr_zero (live_'s size tags)
 #include <chrono>     // std::chrono::duration_cast, std::chrono::nanoseconds, std::chrono::steady_clock
@@ -31,7 +30,8 @@
 #include <utility>    // std::cmp_less
 #include <vector>     // std::vector
 
-#include "fast_allocators/slab_arena.h" // the class these bodies belong to
+#include "fast_allocators/internal/os_memory.h" // os::map_pages, os::discard_pages, os::resident_bytes
+#include "fast_allocators/slab_arena.h"         // the class these bodies belong to
 
 namespace fast_alloc
 {
@@ -143,7 +143,7 @@ std::size_t EmptySlabSweep<Slab>::flush() noexcept
         }
         catch (...)
         {
-            ::madvise(detail::addr_ptr(begin), end - begin, MADV_DONTNEED); // no room: now
+            (void)os::discard_pages(detail::addr_ptr(begin), end - begin); // no room: now
             ++inline_calls;
         }
         bytes += end - begin;
@@ -444,12 +444,8 @@ SlabArena::recycle_batch_locked(void* const* blocks, std::size_t count, std::siz
 
 inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
 {
-    const std::scoped_lock lk(mtx_);
-    const std::size_t      page = detail::reclaim_page_size();
-    if (page == 0)
-    {
-        return 0;
-    }
+    const std::scoped_lock   lk(mtx_);
+    const std::size_t        page = os::page_size();
     std::vector<detail::Run> spans;
     std::size_t              slabs = 0;
     // keep_bytes: an even share per rank, of the slabs not advised yet.
@@ -504,7 +500,7 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
                 }
                 catch (...)
                 {
-                    ::madvise(entry.block, adv, MADV_DONTNEED); // no room for the batch: now
+                    (void)os::discard_pages(entry.block, adv); // no room for the batch: now
                     reclaim_syscalls().fetch_add(1, std::memory_order_relaxed);
                     reclaim_bytes().fetch_add(adv, std::memory_order_relaxed);
                 }
@@ -534,31 +530,10 @@ inline std::size_t SlabArena::advise_recycled(std::size_t keep_bytes) noexcept
 [[nodiscard]] inline std::size_t SlabArena::resident_bytes() const noexcept
 {
     const std::scoped_lock lk(mtx_);
-    const long             page = ::sysconf(_SC_PAGESIZE);
-    if (page <= 0)
-    {
-        return 0;
-    }
-    const auto  psz = static_cast<std::size_t>(page);
-    std::size_t res = 0;
-    // A window of pages at a time, on the stack: this function is noexcept, no allocation.
-    std::array<unsigned char, 4096> states{};
-    const std::size_t               window = states.size() * psz;
+    std::size_t            res = 0;
     for (const auto& region : regions_)
     {
-        for (auto begin = region.begin; begin < region.end; begin += window)
-        {
-            const std::size_t len = std::min<std::size_t>(region.end - begin, window);
-            if (::mincore(detail::addr_ptr(begin), len, states.data()) != 0)
-            {
-                continue;
-            }
-            const std::size_t pages = (len + psz - 1) / psz;
-            for (std::size_t i = 0; i < pages; ++i)
-            {
-                res += (states[i] & 1u) != 0u ? psz : 0;
-            }
-        }
+        res += os::resident_bytes(detail::addr_ptr(region.begin), region.end - region.begin);
     }
     return res;
 }
@@ -649,8 +624,8 @@ inline void SlabArena::grow(std::size_t min_bytes)
         want = align_up(min_bytes, static_cast<std::size_t>(1) << 21U); // round to 2 MiB
     }
 
-    void* const base = ::mmap(nullptr, want, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (base == MAP_FAILED)
+    void* const base = os::map_pages(want);
+    if (base == nullptr)
     {
         const int err = errno;
         FAST_ALLOC_FATAL("arena {}: mmap of {} bytes failed ({})", name_, want, std::strerror(err));

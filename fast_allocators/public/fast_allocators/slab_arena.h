@@ -39,8 +39,6 @@
 
 #pragma once
 
-#include <sys/mman.h>    // mmap, madvise
-#include <unistd.h>      // sysconf(_SC_PAGESIZE)
 #include <algorithm>     // std::max, the high-water mark
 #include <bit>           // std::bit_cast (addr_ptr), std::countr_zero (size_tag), std::has_single_bit
 #include <cstddef>       // std::size_t, std::byte (region_base_)
@@ -52,6 +50,7 @@
 #include <array>         // std::array (reclaim_gap_count, Refused)
 #include <unordered_map> // std::unordered_map
 
+#include "fast_allocators/internal/os_memory.h"        // os::discard_pages, os::page_size
 #include "fast_allocators/internal/raw_memory.h"       // address_bits
 #include "fast_allocators/internal/flat_address_set.h" // detail::FlatAddressSet (the live slabs)
 #include "fast_allocators/internal/pmp_loops.h"        // pmp::parallel_for (the sweeps)
@@ -238,17 +237,6 @@ inline int reclaim_sweep_threads() noexcept
     return threads;
 }
 
-/// @brief The system page size, read once.
-inline std::size_t reclaim_page_size() noexcept
-{
-    static const std::size_t page = []
-    {
-        const long ps = ::sysconf(_SC_PAGESIZE);
-        return ps > 0 ? static_cast<std::size_t>(ps) : std::size_t{0};
-    }();
-    return page;
-}
-
 /// @brief Address @p addr as a syscall argument (madvise, mincore); nothing
 ///        dereferences the result. Blocks handed to callers are stepped from the
 ///        region's base instead (SlabArena::allocate), which keeps provenance.
@@ -293,18 +281,19 @@ inline std::size_t coalesce_runs(std::vector<Run>& spans) noexcept
 ///          team costs more than it saves. Callers hold their own lock; the team does not need it.
 inline void advise_runs(const std::vector<Run>& runs) noexcept
 {
-    const auto n_runs = static_cast<long>(runs.size());
+    const auto n_runs = static_cast<std::int64_t>(runs.size());
     if (const int nthr = reclaim_sweep_threads();
-        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= 4L * nthr)
+        pmp::threaded && nthr > 1 && !pmp::in_parallel() && n_runs >= std::int64_t{4} * nthr)
     {
         const Run* data = runs.data();
-        pmp::parallel_for(0L, n_runs, pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
-                          [data](long i) { ::madvise(addr_ptr(data[i].begin), data[i].len, MADV_DONTNEED); });
+        pmp::parallel_for(std::int64_t{0}, n_runs,
+                          pmp::Options{.num_threads = nthr, .sched = pmp::Schedule::dynamic(16)},
+                          [data](std::int64_t i) { (void)os::discard_pages(addr_ptr(data[i].begin), data[i].len); });
         return;
     }
     for (const Run& run : runs)
     {
-        ::madvise(addr_ptr(run.begin), run.len, MADV_DONTNEED);
+        (void)os::discard_pages(addr_ptr(run.begin), run.len);
     }
 }
 
@@ -329,11 +318,7 @@ std::size_t reclaimable_bytes(const Slab* slab) noexcept
     {
         return 0;
     }
-    const std::size_t up = reclaim_page_size();
-    if (up == 0)
-    {
-        return 0;
-    }
+    const std::size_t up = os::page_size();
     if ((fast_alloc::address_bits(base) % up) != 0)
     {
         reclaim_skip_unaligned().fetch_add(1, std::memory_order_relaxed);
@@ -372,7 +357,7 @@ bool advise_one_slab(Slab* slab) noexcept
     }
     // Flag first: the trailing back-pointer is no longer trusted until alloc() restores it.
     slab->backptr_dropped = true;
-    ::madvise(slab->data, adv, MADV_DONTNEED);
+    (void)os::discard_pages(slab->data, adv);
     reclaim_calls().fetch_add(1, std::memory_order_relaxed);
     reclaim_syscalls().fetch_add(1, std::memory_order_relaxed);
     reclaim_bytes().fetch_add(adv, std::memory_order_relaxed);

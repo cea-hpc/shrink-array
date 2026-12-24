@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include <unistd.h> // isatty / STDOUT_FILENO
+#include "fast_allocators/internal/os_process.h" // os::stdout_is_terminal
 
 namespace shrink_array
 {
@@ -51,7 +51,7 @@ struct TermColor
 /// `inline`, not `static`: one object for the program, not one per translation unit.
 inline const TermColor tc = []() noexcept
 {
-    const bool interactive = isatty(STDOUT_FILENO) != 0;
+    const bool interactive = ::fast_alloc::os::stdout_is_terminal();
     return TermColor{
         .interactive   = interactive,
         .reset         = interactive ? "\033[0m" : "",

@@ -685,7 +685,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
     inc_chunk_gate_deferred<ChunkT>();
 
     // This write may stay in a per-thread queue until the phase end (phase_guard.h).
-    phase_guard::check_write(&chunk_, static_cast<long>(ctx->elem_offset));
+    phase_guard::check_write(&chunk_, static_cast<std::int64_t>(ctx->elem_offset));
 
     const int thr_rank = get_thr_rank_fast();
 
@@ -1488,12 +1488,13 @@ void ProxyBaseFastCompPolicy<Derived, T, ChunkT, Enabled>::check_nan_written_asy
         {
             chunk_config::CheckNaN<chunk_config::do_check>::maybe(
                 static_cast<T>(value),
-                (static_cast<long>(ctx->chunk_index) * static_cast<long>(ctx->chunk_size_frozen)) + ctx->elem_offset);
+                (static_cast<std::int64_t>(ctx->chunk_index) * static_cast<std::int64_t>(ctx->chunk_size_frozen)) +
+                    ctx->elem_offset);
         }
         else
         {
             chunk_config::CheckNaN<chunk_config::do_check>::maybe(static_cast<T>(value),
-                                                                  static_cast<long>(ctx->elem_offset), false);
+                                                                  static_cast<std::int64_t>(ctx->elem_offset), false);
         }
     }
 }
@@ -1511,12 +1512,12 @@ void ProxyBase<Derived, T, ChunkT>::check_nan_written([[maybe_unused]] InT<T> va
         {
             chunk_config::CheckNaN<chunk_config::do_check>::maybe(
                 static_cast<T>(value),
-                (static_cast<long>(chunk_index_) * static_cast<long>(chunk_size())) + elem_offset_);
+                (static_cast<std::int64_t>(chunk_index_) * static_cast<std::int64_t>(chunk_size())) + elem_offset_);
         }
         else
         {
             chunk_config::CheckNaN<chunk_config::do_check>::maybe(static_cast<T>(value),
-                                                                  static_cast<long>(elem_offset_), false);
+                                                                  static_cast<std::int64_t>(elem_offset_), false);
         }
     }
 }

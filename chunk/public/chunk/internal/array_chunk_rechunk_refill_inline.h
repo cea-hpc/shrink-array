@@ -23,6 +23,7 @@
 #include <atomic>      // fetch_add on the release counters and census totals
 #include <chrono>      // the slice boundaries' timers
 #include <cstddef>     // std::size_t, std::ptrdiff_t
+#include <cstdint>     // std::int64_t
 #include <cstring>     // std::memcpy / std::memcmp (the bulk read)
 #include <new>         // std::bad_alloc (the read buffers)
 #include <string_view> // the rebuild schedule's text, in the trace
@@ -224,7 +225,7 @@ void RechunkSupport<Derived, true>::Refill::run_slices()
     }
     if (slice_trace_)
     {
-        const long rss_mib = internal::rss_mib_now();
+        const std::int64_t rss_mib = internal::rss_mib_now();
         CHUNK_LOG(trace, rechunk, "slice {}/{} end         rss={} MB  ({:+} since start)", n_slices_, n_slices_,
                   rss_mib, rss_mib - rss_start_);
     }
@@ -238,8 +239,8 @@ void RechunkSupport<Derived, true>::Refill::run_slices()
 template <typename Derived>
 void RechunkSupport<Derived, true>::Refill::run_slice(int slice)
 {
-    const auto c0 = static_cast<int>((static_cast<long>(n_new_) * slice) / n_slices_);
-    const auto c1 = static_cast<int>((static_cast<long>(n_new_) * (slice + 1)) / n_slices_);
+    const auto c0 = static_cast<int>((static_cast<std::int64_t>(n_new_) * slice) / n_slices_);
+    const auto c1 = static_cast<int>((static_cast<std::int64_t>(n_new_) * (slice + 1)) / n_slices_);
     if (trace_on_)
     {
         probe_.begin();
@@ -303,7 +304,7 @@ void RechunkSupport<Derived, true>::Refill::run_slice(int slice)
     }
     if (slice_trace_ && slice + 1 < n_slices_)
     {
-        const long rss_mib = internal::rss_mib_now();
+        const std::int64_t rss_mib = internal::rss_mib_now();
         CHUNK_LOG(trace, rechunk, "slice {}/{} after-drain rss={} MB  ({:+} since start)", slice + 1, n_slices_,
                   rss_mib, rss_mib - rss_start_);
     }
@@ -843,7 +844,7 @@ void RechunkSupport<Derived, true>::Refill::log_census() const
     //    in the decider's data term.
     //  - many folded, few materialised -> the residue is in the pools
     //    (CHUNK_LOG=arena=info).
-    long n_mat = 0;
+    std::int64_t n_mat = 0;
     for (int c = 0; c < n_new_; ++c)
     {
         const auto& ch         = tmp_.chunk_list_[static_cast<std::size_t>(c)];
@@ -865,7 +866,8 @@ void RechunkSupport<Derived, true>::Refill::log_census() const
               "{} -> {}: {} new chunks, {} folded back at rebuild ({} installed directly), {} still materialised ({} "
               "MB of buffers), {} refused merged-constant spans",
               old_size_, new_size_, n_new_, n_folded_.load(), n_installed_.load(), n_mat,
-              (n_mat * static_cast<long>(new_size_) * static_cast<long>(sizeof(T))) >> 20, n_refused_.load());
+              (n_mat * static_cast<std::int64_t>(new_size_) * static_cast<std::int64_t>(sizeof(T))) >> 20,
+              n_refused_.load());
 }
 
 } // namespace shrink_array

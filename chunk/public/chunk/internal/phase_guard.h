@@ -74,6 +74,7 @@
 
 #include <atomic>  // std::atomic, std::memory_order_relaxed
 #include <cstddef> // std::size_t (teams::rank_holders)
+#include <cstdint> // std::int64_t
 
 #include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_*, chunk_pmp_team_rank
 #include "chunk/config.h"                   // build_config::any_check, build_config::needs_explicit_phases
@@ -151,7 +152,7 @@ inline void check_begin() noexcept
 ///        on a thread that did not call begin_parallel_phase() in this phase.
 /// @param chunk the chunk written, @param elem_offset the element (for the message).
 template <typename ChunkT>
-void check_write(const ChunkT* chunk, long elem_offset) noexcept
+void check_write(const ChunkT* chunk, std::int64_t elem_offset) noexcept
 {
     if constexpr (tracked)
     {

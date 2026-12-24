@@ -753,7 +753,7 @@ class Proxy : public ProxyFastCompPolicy<Proxy<T>, T, Chunk<T>, chunk_config::us
      * @param operation The write to perform.
      */
     template <typename Lambda>
-    void execute_simple_operation(Lambda operation);
+    void execute_simple_operation(const Lambda& operation);
 
     /**
      * @brief Run an arbitrary in-place operation on this element,
