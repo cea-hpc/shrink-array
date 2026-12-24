@@ -21,6 +21,7 @@
 #include <optional>    // std::nullopt (the clears)
 #include <type_traits> // std::remove_cvref_t (the re-queued candidates)
 #include <atomic>      // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_release
+#include <ranges>      // std::views::reverse (the clears, last chunk first)
 #include <cerrno>      // errno (map_second_value_block)
 #include <cstring>     // std::strerror (same)
 #include <memory>      // std::uninitialized_fill_n (same)
@@ -319,7 +320,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::compress_rank_queu
     // chunk to its own size, restore afterwards.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
 
-    for (auto& tup : vec_tuple)
+    // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+    for (auto& tup : std::views::reverse(vec_tuple))
     {
         auto* const chunk_t = std::get<0>(tup);
         if (chunk_t)
@@ -554,7 +556,8 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
     fill_func(compressible_to_first, compressible_to_second);
 
     // Per-chunk geometry pin, see the comment above this function.
-    for (const auto& tup : compressible_to_first)
+    // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+    for (const auto& tup : std::views::reverse(compressible_to_first))
     {
         if constexpr (build_config::chunk_dynamic)
         {
@@ -564,7 +567,7 @@ void zero_or_value::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compres
         std::get<0>(tup)->steal_unmark();
     }
 
-    for (const auto& tup : compressible_to_second)
+    for (const auto& tup : std::views::reverse(compressible_to_second))
     {
         if constexpr (build_config::chunk_dynamic)
         {

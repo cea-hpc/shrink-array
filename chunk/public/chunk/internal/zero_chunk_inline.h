@@ -18,6 +18,7 @@
 
 #include <algorithm>       // std::fill_n (init_block)
 #include <atomic>          // std::atomic_thread_fence
+#include <ranges>          // std::views::reverse (the clears, last chunk first)
 #include <cstddef>         // std::size_t
 #include <source_location> // std::source_location
 #include <tuple>           // the candidate-list entries
@@ -124,7 +125,8 @@ void zero::Chunk<T>::compress_sweep_rank(int thr)
     // the loop, restored after it, as in zero_or_value and zero_any. compress() itself scans
     // and parks at the size it is given.
     [[maybe_unused]] const unsigned int saved_sz = thread_chunk_size();
-    for (auto& tup : chunk_t)
+    // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+    for (auto& tup : std::views::reverse(chunk_t))
     {
         auto* const chunk_p = std::get<0>(tup);
         if constexpr (build_config::chunk_dynamic)
@@ -298,7 +300,8 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     // frees into the reuse list of the AMBIENT size, so pin each chunk to its own n_elems
     // right before its clear (as zero_or_value / zero_any) -- never once to the triggering array's.
     [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
-    for (const auto& tup : compressible_chunks)
+    // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+    for (const auto& tup : std::views::reverse(compressible_chunks))
     {
         auto* const chunk_ptr = std::get<0>(tup);
 

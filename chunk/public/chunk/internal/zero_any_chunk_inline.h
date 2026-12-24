@@ -23,6 +23,7 @@
 #include <thread>          // std::this_thread::yield (wait_before_materialise)
 #include <type_traits>     // std::remove_cvref_t (the re-queued candidates)
 #include <atomic>          // std::memory_order_* on the values pointer
+#include <ranges>          // std::views::reverse (the clears, last chunk first)
 #include <source_location> // std::source_location::current() in the invariants
 
 #include "chunk/internal/in_t.h"            // InT<T>: the element snapshots
@@ -214,7 +215,8 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
     // flag back before its mark can go down (queue_flag.h, F6).
     classify_rank_candidates(thr, compressible_to_first, compressible_to_second, trigger_proxy != nullptr);
 
-    for (auto& tup : compressible_to_first)
+    // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+    for (auto& tup : std::views::reverse(compressible_to_first))
     {
         const int chunk_index = std::get<1>(tup);
         const int array_id    = std::get<2>(tup);
@@ -235,7 +237,7 @@ void zero_any::ChunkImpl<T, Derived>::make_block_compression(int thr, ProxyType*
         chunk_ptr->steal_unmark();
     }
 
-    for (const auto& tup : compressible_to_second)
+    for (const auto& tup : std::views::reverse(compressible_to_second))
     {
         auto [chunk_ptr, second_v, chunk_index, array_id, csize] = tup;
 
@@ -526,7 +528,8 @@ void zero_any::ChunkImpl<T, Derived>::compress_rank_queue([[maybe_unused]] int t
         // arrays: pin each chunk to its own csize and restore afterwards.
         [[maybe_unused]] const unsigned int saved_sz = shrink_array::thread_chunk_size();
 
-        for (const auto& tup : vec_tup)
+        // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+        for (const auto& tup : std::views::reverse(vec_tup))
         {
             auto* const      chunk_t     = std::get<0>(tup);
             const int        chunk_index = std::get<1>(tup);
