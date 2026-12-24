@@ -80,6 +80,11 @@ the tag's checksum to the recipe.
 - The library's system calls are in three internal headers, `os_memory.h`, `os_process.h` and
   `os_diagnostics.h`, but for the interposition of libgomp's entry points (`gomp_region_end.cpp`).
   `tc_allocator.h` no longer declares `fast_alloc::page_size()`: it is `fast_alloc::os::page_size()`.
+- An element write asks OpenMP for the thread number only, no longer for the nesting level too (GCC,
+  builds without OMPT): 3 to 7 % less time per write at 1 thread.
+- A destroyed array gives its buffers back last chunk first, so that the next array takes them in
+  increasing addresses. They came back reversed, and a sequential read of the new array took up to
+  2.7 times longer (Ryzen 9900X, 1 thread: 1.8 against 0.64 ns an element).
 
 ### Fixed
 
