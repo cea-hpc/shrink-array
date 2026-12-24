@@ -28,5 +28,10 @@ updates:
     schedule:
       interval: "monthly"
     target-branch: "develop"
+    # One pull request for the PySide6 packages: each requires the others at its
+    # own version, one of them raised alone cannot be installed.
+    groups:
+      pyside6:
+        patterns: ["pyside6*", "shiboken6"]
     commit-message:
       prefix: "ci"
