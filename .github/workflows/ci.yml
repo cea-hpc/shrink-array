@@ -64,7 +64,7 @@ jobs:
         run: |
           status=0
           # check_cpp23_idioms exists on cpp23 and cpp26 only (develop stays C++20).
-          for s in check_docs check_tracked check_raw_reads check_includes check_naming check_headers check_format \
+          for s in check_docs check_tracked check_raw_reads check_includes check_int64 check_naming check_headers check_format \
                    check_inline_bodies check_public_api check_cpp23_idioms; do
             [ -f scripts/$s.py ] || continue
             echo "::group::$s"
@@ -166,6 +166,7 @@ jobs:
             cmake_args: -DCHUNK_OPENMP=ON
             formal: true
             install: true
+            int64: true
           # The same build on AArch64 (4 Neoverse cores, 16 GB, like the x86
           # runner): the writer/compressor, compressor/flush and reader/reclaim
           # handshakes on the memory model they were modelled for. The CMake
@@ -208,6 +209,7 @@ jobs:
             cmake_args: -DCHUNK_THREADS=std -DCHUNK_WITH_TBB=ON
             tbb: true
             install: true
+            int64: true
     env:
       CC: gcc-14
       CXX: g++-14
@@ -229,6 +231,12 @@ jobs:
           -DCHUNK_CHECK_OPTIM=ON
           -DCHUNK_STATIC_SIZES=256
           -DCHUNK_BUILD_DYN=${{ matrix.dyn && 'ON' || 'OFF' }}
+      # `long` and std::int64_t are one type on Linux, two on Windows and macOS:
+      # what mixes them compiles here only. Once per threads backend, each with
+      # its own headers; a skip (exit 77) fails the step.
+      - name: std::int64_t as long long (check_int64)
+        if: matrix.int64
+        run: python3 scripts/check_int64.py . --compile build --jobs 2
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
       # check builds only the executables of the directories that call

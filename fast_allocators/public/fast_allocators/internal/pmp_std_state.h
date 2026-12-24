@@ -178,7 +178,7 @@ struct Settings
         return 0;
     }
     char*      end    = nullptr;
-    const long parsed = std::strtol(value, &end, 10);
+    const long parsed = std::strtol(value, &end, 10); // long: strtol's result
     return (end != value && parsed > 0 && parsed <= max_team_size) ? static_cast<int>(parsed) : 0;
 }
 

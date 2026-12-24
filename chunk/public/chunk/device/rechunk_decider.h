@@ -52,7 +52,7 @@
 #include <algorithm>     // std::min, std::max
 #include <chrono>        // std::chrono::steady_clock (analysis and re-chunk times)
 #include <cstddef>       // std::size_t
-#include <cstdint>       // std::uint64_t
+#include <cstdint>       // std::int64_t, std::uint64_t
 #include <cstdio>        // std::FILE, std::fprintf
 #include <limits>        // std::numeric_limits (a row the array cannot take)
 #include <string>        // std::string
@@ -170,7 +170,7 @@ class RechunkDecider
     }
 
     /// @brief Analyses run (an array per call of consider() past its back-off).
-    [[nodiscard]] long analyses() const noexcept
+    [[nodiscard]] std::int64_t analyses() const noexcept
     {
         return analyses_;
     }
@@ -194,7 +194,7 @@ class RechunkDecider
     std::vector<Event>                    events_;
     double                                analysis_s_ = 0;
     double                                rechunk_s_  = 0;
-    long                                  analyses_   = 0;
+    std::int64_t                          analyses_   = 0;
 };
 
 inline void RechunkDecider::claim(const void* key, std::uint64_t serial)
