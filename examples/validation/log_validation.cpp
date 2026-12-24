@@ -54,7 +54,7 @@
 //      value_repr() alike; a union, and a struct holding an anonymous union,
 //      still as their bytes; a type with its own std::formatter through it;
 //      a struct too long for the line cut with "..."; and no allocation.
-//  11. the debugger detection of the fatal level (fatal.h's tracer_pid,
+//  11. the debugger detection of the fatal level (os_diagnostics.h's tracer_pid,
 //      is_debugger_name) on fixed texts of /proc/<pid>/status and comm.
 //
 // With --debugger <gdb> [<strace>] (the test log_break_on_failure), instead:
@@ -866,7 +866,7 @@ void check_members()
 
 void check_debugger_detection()
 {
-    namespace fd = fast_alloc::logging::detail;
+    namespace fd = fast_alloc::os::detail;
     static_assert(fd::tracer_pid("Name:\tgdb\nState:\tS (sleeping)\nTracerPid:\t4242\nUid:\t1\n") == 4242);
     constexpr std::string_view untraced = "Name:\tlog_validation\nUmask:\t0022\nPPid:\t12\nTracerPid:\t0\nUid:\t1\n";
     check(fd::tracer_pid(untraced) == 0, "detection: TracerPid 0, no tracer");
@@ -892,7 +892,7 @@ void check_debugger_detection()
     const std::size_t len = fd::read_small_file("/proc/self/status", status, sizeof(status));
     check(len > 0 && std::string_view(status, len).contains("\nTracerPid:"),
           "detection: /proc/self/status read, with its TracerPid line");
-    check(fd::tracer_pid(std::string_view(status, len)) != 0 || !fd::debugger_attached(),
+    check(fd::tracer_pid(std::string_view(status, len)) != 0 || !fast_alloc::os::debugger_attached(),
           "detection: untraced, no debugger");
 #endif
 }

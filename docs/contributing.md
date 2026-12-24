@@ -53,7 +53,10 @@ region and a worker reads in it, in the `cmake-build-omp-gnu-*-thread-sanitizer`
 482 tests fail; 136 000 reports on a Turin node before 0.5.0, all with one side before a region or
 on a team that ended, none in the std build of the same sources). Its reports tell nothing: do not
 read them as races. TSan on OpenMP needs an instrumented runtime, LLVM's libomp with Archer
-(`libarcher.so`, shipped with LLVM), which this repository does not set up.
+(`libarcher.so`, shipped with LLVM): a Clang build (`-DCHUNK_OPENMP=ON -DCHUNK_SANITIZER=thread`), run with
+`OMP_TOOL_LIBRARIES=/usr/lib/llvm-23/lib/libarcher.so` (Ubuntu's libomp does not find it alone, and
+says nothing) and `TSAN_OPTIONS=ignore_noninstrumented_modules=1`. `ARCHER_OPTIONS=verbose=1` prints a line
+when Archer is there: without that line, do not read the reports.
 
 The harnesses run at 1, 4 or 8 threads: on a big machine the library takes paths that such a
 run hardly ever reaches -- a compression `start()` giving up past its yield budget, writes
@@ -93,6 +96,7 @@ The source checks run with the others (`ctest -R check_`):
 | test | rule |
 |---|---|
 | `check_includes` | every `#include` says why it is there; system and project headers are not mixed in one block |
+| `check_int64` | no `long` in `chunk/` and `fast_allocators/`, whose size depends on the platform: `std::int64_t`, or a `long: <why>` comment naming the interface that imposes it. The CI also runs `scripts/check_int64.py --compile <build directory>`, which compiles the library and the harnesses as where `std::int64_t` is `long long` (Windows, macOS): a mix of the two types, which Linux accepts, fails there |
 | `check_naming` | the naming convention of section 3, as far as a line shows it: snake_case constants, enumerators, functions and variables, PascalCase types, aliases and template parameters, no reserved `__` name |
 | `check_inline_bodies` | no member function body longer than 5 lines inside a class of `chunk/` or `fast_allocators/`: the body is in the header's `<header>_inline.h` companion; a header without one may keep one or two such bodies |
 | `check_headers` | every C++ file opens with the Apache license header (years up to date) and carries no IDE `Created by` stamp; scripts and build files (`.py`, `.sh`, `.cmake`, `CMakeLists.txt`) carry `# Copyright ... CEA` and `# SPDX-License-Identifier: Apache-2.0`; the vendored headers, their upstream SPDX line; `scripts/check_headers.py --fix` repairs |

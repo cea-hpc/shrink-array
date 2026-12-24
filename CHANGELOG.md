@@ -73,12 +73,17 @@ the tag's checksum to the recipe.
 - `shrink_gui`: a "Memory per core" field (`-M`), by default all of the node's memory as
   `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the
   site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
+- `check_int64`, a source check: the library's 64-bit integers are `std::int64_t`, not `long`, which
+  has 32 bits on Windows. The CI also compiles the library as where the two types differ.
 
 ### Changed
 
 - Element writes are faster. With GCC 16, which left the small functions of the write path out of
   line, 12 to 35 % less time per write at 1 thread and 6 to 23 % at 12 (Ryzen 9900X); with clang,
   the read-modify-writes of `zero`, whose body was passed by value, take 58 % less at 1 thread.
+- The library's system calls are in three internal headers, `os_memory.h`, `os_process.h` and
+  `os_diagnostics.h`, but for the interposition of libgomp's entry points (`gomp_region_end.cpp`).
+  `tc_allocator.h` no longer declares `fast_alloc::page_size()`: it is `fast_alloc::os::page_size()`.
 
 ### Fixed
 
