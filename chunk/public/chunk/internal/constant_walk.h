@@ -20,7 +20,8 @@
  * @file constant_walk.h
  * @brief The uniformity test of a chunk's buffer -- "do elements [from, count) all hold
  *        this value?" -- as a free function of the core layer (host_device.h): the CPU's
- *        compression scans and the GPU's compress() pass share it.
+ *        compression scans and the GPU's device::View::uniform() share it (the GPU's
+ *        compress() pass has its own warp-strided loop, device/compress.h).
  */
 
 #include "chunk/internal/host_device.h" // CHUNK_HD

@@ -25,13 +25,13 @@
 #include <cstddef>   // std::size_t
 #include <cstdint>   // std::int64_t, std::uint64_t
 #include <cstdio>    // std::fprintf (print_rechunk_log)
-#include <cstring>   // std::strcmp (the settled verdicts)
 #include <format>    // std::format_to_n (the advisor table's title)
 #include <new>       // std::bad_alloc (a re-chunk given up)
 #include <optional>  // std::optional (timed_rechunk)
 #include <string>    // std::string
 
 #include "chunk/rechunk_decider.h"                    // the declarations these bodies belong to
+#include "chunk/internal/rechunk_hysteresis.h"        // capped_coarsening, rechunk_wait_reason, rechunk_settled
 #include "chunk/chunk_size_advisor.h"                 // ChunkSizeAdvisor, ChunkSizeReport
 #include "chunk/config.h"                             // build_config::chunk_dynamic, alloc_affinity_min_bytes
 #include "chunk/log.h"                                // CHUNK_LOG, logging::enabled
@@ -52,47 +52,12 @@ namespace shrink_array
 // no cap applies).
 inline int RechunkDecider::capped_best_index(const ChunkSizeReport& rep, bool banned) const
 {
-    const unsigned max_factor = pol_.max_coarsen_factor;
-
     if (rep.best < 0 || rep.cur < 0)
     {
         return rep.best;
     }
-    const unsigned cur_size = rep.table[static_cast<std::size_t>(rep.cur)].size;
-    const unsigned best_sz  = rep.table[static_cast<std::size_t>(rep.best)].size;
-    if (best_sz <= cur_size) // fining or same size: reliable, no cap
-    {
-        return rep.best;
-    }
-    // Before the "no cap" exit below: max_coarsen_factor <= 1 switches the
-    // cap off, not the ban.
-    if (banned) // this array already paid for one bad coarsening
-    {
-        return rep.cur;
-    }
-    if (max_factor <= 1) // no cap
-    {
-        return rep.best;
-    }
-    const unsigned cap_sz = cur_size * max_factor;
-    if (best_sz <= cap_sz)
-    {
-        return rep.best; // within the cap
-    }
-    // Jump exceeds the cap: pick the min-model-memory size in (cur_size,
-    // cap_sz]; if none beats cur, fall back to cur (no move this tick).
-    int    pick     = rep.cur;
-    double best_mem = rep.table[static_cast<std::size_t>(rep.cur)].mem_bytes;
-    for (std::size_t i = 0; i < rep.table.size(); ++i)
-    {
-        const auto& entry = rep.table[i];
-        if (entry.size > cur_size && entry.size <= cap_sz && entry.mem_bytes < best_mem)
-        {
-            best_mem = entry.mem_bytes;
-            pick     = static_cast<int>(i);
-        }
-    }
-    return pick;
+    return internal::capped_coarsening(rep.table, rep.cur, rep.best, pol_.max_coarsen_factor, banned,
+                                       [](const auto& e) { return e.mem_bytes; });
 }
 
 inline void RechunkDecider::forget(const void* key)
@@ -165,57 +130,6 @@ inline RechunkDecider::Gate RechunkDecider::deadband_gate(const ChunkSizeEstimat
     return Gate{.data_gate = data_gate, .clears = clears};
 }
 
-// Multi-step anti-reversal: would this move return to a size occupied within the anti_reversal
-// window? Scans the visited ring (the last size alone would miss multi-step cycles).
-inline bool RechunkDecider::would_revert(const Hist& hist, unsigned best_sz, int tick) const
-{
-    if (pol_.anti_reversal_ticks <= 0)
-    {
-        return false;
-    }
-    for (int i = 0; i < Hist::n_visited; ++i)
-    {
-        if (hist.visited_size[i] == best_sz && tick - hist.visited_tick[i] < pol_.anti_reversal_ticks)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Back-off: a settled "no move" doubles the gap to this array's next analysis (capped); anything
-// else -- a move, a cooldown, a best still stabilising, an anti-reversal hold -- looks again at the
-// next tick. consider() skips the analysis until next_look_tick.
-inline void RechunkDecider::update_backoff(Hist& hist, bool act, const char* reason, int tick) const
-{
-    const int  backoff_max = pol_.max_backoff_ticks;
-    const bool settled =
-        !act && (std::strcmp(reason, "already optimal") == 0 || std::strcmp(reason, "gain below deadband") == 0);
-    if (settled && backoff_max > 1)
-    {
-        hist.backoff        = std::min(hist.backoff * 2, backoff_max);
-        hist.next_look_tick = tick + hist.backoff;
-    }
-    else
-    {
-        hist.backoff        = 1;
-        hist.next_look_tick = tick + 1;
-    }
-}
-
-// A move was decided: the cooldown starts, the best has to re-stabilise, and the size just left
-// goes into the visited ring (multi-step anti-reversal).
-inline void RechunkDecider::record_move(Hist& hist, int tick, unsigned cur_size, unsigned best_sz) const
-{
-    hist.last_action_tick                = tick;
-    hist.stable_count                    = 0;        // must re-stabilise before next move
-    hist.last_from_size                  = cur_size; // remember what we left (single-step)
-    hist.visited_size[hist.visited_head] = cur_size;
-    hist.visited_tick[hist.visited_head] = tick;
-    hist.visited_head                    = (hist.visited_head + 1) % Hist::n_visited;
-    hist.last_best_size                  = best_sz;
-}
-
 // Feed one advisor observation for array `key` at logical time `tick`.
 // Logs the verdict; returns true iff the policy decides to re-chunk this tick
 // (consider() then applies it, unless dry-run).
@@ -235,19 +149,7 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
     const auto     gain_bytes = static_cast<std::size_t>(gain_b > 0. ? gain_b : 0.);
     Hist&          hist       = hist_[key];
 
-    // Damping bookkeeping: is `best` the same as last tick?
-    if (best_sz == hist.last_best_size)
-    {
-        ++hist.stable_count;
-    }
-    else
-    {
-        hist.last_best_size = best_sz;
-        hist.stable_count   = 1;
-    }
-
-    const char* reason = nullptr;
-    bool        act    = false;
+    hist.see_best(best_sz); // damping: is `best` the same as last tick?
 
     // The model has two terms (chunk_size_advisor.h):
     //   mem(S) = n_chunks(S) * meta_bytes  +  U_mat(S) * S * sizeof(T)
@@ -270,35 +172,20 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
 
     const Gate gate = deadband_gate(cur_e, coarsening, gain_bytes, gain_meta, est_cost_ms, meta_rate);
 
-    const bool reverting = would_revert(hist, best_sz, tick);
+    // Multi-step anti-reversal: would this move return to a size occupied within the
+    // anti_reversal window (the visited ring: a single last size misses multi-step cycles)?
+    const bool  optimal   = best_sz == cur_size;
+    const bool  cooling   = hist.cooling(tick, pol_.cooldown_ticks);
+    const bool  reverting = hist.returns_to(best_sz, tick, pol_.anti_reversal_ticks);
+    const char* reason =
+        internal::rechunk_wait_reason(optimal, cooling, reverting, !gate.clears, hist.stable < pol_.stability_ticks);
+    const bool act = reason == nullptr;
 
-    if (best_sz == cur_size)
-    {
-        reason = "already optimal";
-    }
-    else if (pol_.cooldown_ticks > 0 && tick - hist.last_action_tick < pol_.cooldown_ticks)
-    {
-        reason = "cooldown";
-    }
-    else if (reverting)
-    {
-        reason = "anti-reversal"; // would return to a recently-occupied size -> oscillation
-    }
-    else if (!gate.clears)
-    {
-        reason = "gain below deadband";
-    }
-    else if (hist.stable_count < pol_.stability_ticks)
-    {
-        reason = "best not yet stable";
-    }
-    else
-    {
-        act    = true;
-        reason = "RE-CHUNK";
-    }
-
-    update_backoff(hist, act, reason, tick);
+    // Back-off: a settled "no move" doubles the gap to this array's next
+    // analysis (capped); anything else -- a move, a cooldown, a best still
+    // stabilising, an anti-reversal hold -- looks again at the next tick.
+    // consider() skips the analysis until next_look.
+    hist.space_out(internal::rechunk_settled(optimal, cooling, reverting, !gate.clears), pol_.max_backoff_ticks, tick);
 
     // rechunk=info: the moves (python/bench_runner reads the [APPLIED] ones);
     // rechunk=debug: the verdicts that wait as well.
@@ -309,10 +196,11 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
                   "decide {}: {} S={} -> S'={} (gain {:.1f} MB = meta {:.1f} + data {:.1f}, stable {} ticks, est. cost "
                   "{:.0f} ms, {:.0f} MB/s, chunks {} mat {}){}",
                   name, dry ? "[dry-run] would re-chunk" : "re-chunk", cur_size, best_sz, gain_b / (1024. * 1024.),
-                  gain_meta / (1024. * 1024.), gain_data / (1024. * 1024.), hist.stable_count, est_cost_ms, meta_rate,
+                  gain_meta / (1024. * 1024.), gain_data / (1024. * 1024.), hist.stable, est_cost_ms, meta_rate,
                   static_cast<long long>(cur_e.n_chunks), static_cast<long long>(cur_e.mat), dry ? "" : " [APPLIED]");
 
-        record_move(hist, tick, cur_size, best_sz);
+        hist.moved(tick, cur_size);     // must re-stabilise; cur_size joins the visited ring
+        hist.last_from_size = cur_size; // remember what we left (single-step)
         // consider() re-chunks the array, unless dry-run.
     }
     else
@@ -547,10 +435,10 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
 
         // Back-off (RechunkPolicy::max_backoff_ticks): an array whose last
         // verdict was a settled "no move" is not analysed again before its
-        // next_look_tick -- the analysis scans the array. Never while a
+        // next_look -- the analysis scans the array. Never while a
         // re-chunk of it still awaits its "after" measurement.
         if (const auto hist = hist_.find(&arr);
-            hist != hist_.end() && tick < hist->second.next_look_tick && !pending_after_.contains(&arr))
+            hist != hist_.end() && tick < hist->second.next_look && !pending_after_.contains(&arr))
         {
             return false;
         }

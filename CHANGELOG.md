@@ -107,6 +107,14 @@ blocks other threads free back to their owner: 144 to 152 bytes) and the public
 
 ### Added
 
+- GPU: `zero_any::DeviceArray(n, CompressOnly{...})` (`chunk/device/array.h`), and the same
+  constructor in the Kokkos and Arcane facades and the `DynArray`s: the host `CompressOnly` on
+  the device. A chunk folds only to `T{}` and the values of the list, on every path that folds
+  (the pass, a whole-chunk write, a re-chunk, `assign(state)`); `set_compress_only()`,
+  `compress_only_values()`. `CompressOnly` moves to `chunk/internal/compress_only.h` (the
+  standard library only, for nvcc and hipcc), included by `chunk/zero_any_array.h` as before.
+  New harness `device_compress_only_validation`. An addition: MINOR.
+
 - `CHUNK_MEM_GATE_GROWTH=<10..100>` for `compile_all.sh`'s memory gate: the share of the compilers'
   expected memory growth that is held for them (100 % by default, unchanged).
 - `CHUNK_PHASES` (CMake: `manual` by default, `auto`, `between`), for an OpenMP program compiled with
@@ -431,6 +439,103 @@ blocks other threads free back to their owner: 144 to 152 bytes) and the public
   from serial code; the values were right. `pattern_validation`, case Z, fails on the previous code.
 - `zero`, `CHUNK_STATS` with OpenMP or std threads: an assignment that was not deferred was counted
   twice in `write` (1000 assignments: 2000 writes; `zero_any` and `zero_or_value` counted 1000).
+- GPU: `finish_all(a, b, ...)` (and `facade::finish_all`, the Kokkos and Arcane `end_write(a, b, ...)`)
+  stopped at the first array whose `finish()` threw: the arrays after it kept their phase open,
+  their appends not replayed and their fresh buffers not settled. Every array is now finished, then
+  the error is rethrown as it was, or, when several arrays failed, one `std::runtime_error` names
+  each. `device_write_validation`, "finish_all".
+
+- `scripts/device_check.sh` (GPU audit): a build tree configured with another `CUDA_ARCH`,
+  `HIP_ARCH`, ROCm, compiler or generator is configured afresh instead of rebuilt as it was
+  (`build-device-*/device_check.config` records the configuration, the Kokkos tree too); a bench
+  that ends with an error makes the script end with 1; the validations run are every
+  `device_*_validation*` test of the configure, `device_memory_validation_zero` included, which
+  the fixed list had left out.
+
+- GPU, Kokkos facade: `parallel_for_in_steps` aborted the program on an array of more than
+  2^31 - 1 elements ("Kokkos::RangePolicy bound type error"): each slice was launched with its
+  absolute bounds in a `RangePolicy<>`, whose index is 32 bits on CUDA and HIP. It takes a 64-bit
+  index now; `kokkos_adaptor.h` says a program's own loops past 2^31 - 1 need one too.
+  `kokkos_validation`, "steps past 2^31" (2^31 + 2053 zeros, written around 2^31).
+
+- GPU: `DynArray::set_chunk_size()` and `DynArray::assign()` at another chunk size dropped the
+  second value (zero_or_value) and the CompressOnly list (zero_any): the new `device::Array` they
+  build started without them, so chunks folded to `T{}` instead of the second value, or to values
+  outside the list. They carry both now, as a re-chunk and `assign()` at the same size did; a
+  state's own second value still replaces the array's. `device_rechunk_validation`, "settings
+  kept".
+
+- GPU mdspan tile operations: `fill_box`, `update_tiles` and `reduce_tiles` on a tiled view with an
+  extent of 0 past the first divided by zero in the tile grid (SIGFPE); they do nothing there now.
+  `fill_box` left the padding of an edge tile it covers at its old value, so that tile never came
+  out uniform and stayed materialised (3 of 4 tiles of a 40 x 40 view filled whole); it fills that
+  padding too, as on the host. `kokkos_mdspan_validation`, "edge tiles, empty views".
+
+- CI: `device.yml` builds every device and Kokkos validation the configure registers (`ctest -N`,
+  as `device_check.sh`), not a hand list that had fallen behind: 10 of the 17 device validations
+  and `kokkos_mdspan_validation` were never compiled. The Kokkos examples that are no tests
+  (`kokkos_mdspan_tiles`, `kokkos_steps_bench`, `kokkos_getting_started`) are named too. The
+  Arcane facade stays out, said in the workflow: no image has Arcane with CUDA or HIP. `ci.yml`
+  runs on the gpu branch too (push and pull requests), whose shared headers had no host CI
+  before the merge into develop.
+
+- Docs: `docs/gpu_design.md` and `docs/conception_gpu_fr.md` sections 10 and 12 described the first design,
+  not the code. Section 10 now says what the device code does: relaxed atomics only, through
+  `atomics.h` (no acquire, release or fence in a kernel, and why), the one bounded wait of
+  `Writer::assign`'s claim, facades that add host fences only. Section 12: the decisions taken
+  (`backend.h`, `atomics.h`, `warp.h`; nvcc, with clang `-x cuda` supported), the real CMake
+  target and options, no Spack variant yet, and the real API in place of the sketch. A note in
+  6.1 sends the prototype's acquire/release protocol to section 10. `CHUNK_DEVICE_LANGUAGE`'s
+  help no longer says HIP builds one validation only.
+
+- Formal: `formal/device_claim.c` models a phase of two kernels (`TWO_KERNELS`): an element
+  written in each, which the fixes of December 17 cover and the one-kernel model could not reach
+  -- `Array::keep_late` / `replay_late` (a failed span written after a later `assign()`) and the
+  vote of `Writer::write` on a chunk that appended. Two mutations, `MUT_NO_KEEP_LATE` and
+  `MUT_SPAN_VOTE_IGNORES_APP`, are refused. GenMC 0.20 against LLVM 19: the 140 verdicts of
+  `run_genmc.sh` as expected; `formal_native_device_claim_two_kernels` runs the case natively.
+  `docs/formal_models.md` section 11 with the new executions.
+
+- GPU: an array made by `DeviceArray(n)` (and `KokkosArray`, `ArcaneArray`) lost writes after a
+  `compress()` that folded a chunk: the pass gave back the free pieces of the arena's virtual range
+  (arrays of 128 MiB or more), and the next phase larger than the earlier ones overran the
+  append-buffer ("writes lost"; 2^25 doubles, one chunk folded: 31 million). `compress()` now leaves
+  such an array its buffer per chunk; `shrink_to_fit()` still gives the memory back, and the next
+  `writer()` or `host_writer()` grows it again. A `DynArray(n)` lost them after a re-chunk, whatever
+  its size: the new array had an arena of the chunks materialised and 1024 appends. It now takes the
+  promise and the append-buffer's size (`full_arena()`, `keep_full_arena()`, `append_capacity()`,
+  `device::rechunked()`). `device_resize_validation`, "full arena"; `device_rechunk_validation`, "across a re-chunk".
+
+- GPU: `Writer::assign` then `Writer::write` (or `parallel_for_chunks`, `fill_range`) on the same
+  elements in one phase: if the arena had run out, `finish()` replayed the older `assign()` values
+  over the later ones, with no error. `device_assign_validation`, "then chunk-aligned writes".
+  The reverse too: spans of `Writer::write` that failed, then `assign()` to their elements, and
+  `finish(f)` put the spans' values back. Same validation, "failed spans,
+  then assign()".
+
+- GPU: `md::reduce_tiles` and `md::update_tiles` on a `pattern` array took a motif chunk for a
+  uniform tile: wrong results, with no error. New `View::one_constant(c)`: no buffer and no motif.
+  `kokkos_mdspan_validation`, "motif tiles".
+
+- GPU: more than two failed spans of `Writer::write` per chunk in one phase (a caller's own kernel,
+  the arena exhausted) made every later `finish()` of the array throw. The phase is now finished: the
+  spans the list holds are written, the others reported once ("spans lost"), and the array goes on.
+  `device_write_validation`, "four spans a chunk".
+
+- GPU: a host phase (`host_writer()`) from a small arena grew it an eighth at a time and threw at its
+  64th arena (from one buffer: at chunk 9755). The arena now doubles in the last quarter of its slots,
+  up to a buffer per chunk. `device_hybrid_validation`, "a host phase over 60000 chunks".
+
+- GPU: an arena made with no buffer whose first growth passed its virtual range could later grow an
+  ordinary arena as if it were the range, its length past its allocation: buffers out of bounds.
+  `device_arena_validation`, "outgrown at once".
+
+- GPU: `device::RechunkDecider` (`chunk/device/rechunk_decider.h`) kept its state by array address
+  and never dropped it, as the host decider did: an array built where a destroyed one lived
+  inherited its back-off, cooldown and anti-reversal sizes. `consider()` now starts such an array
+  afresh (`instance_serial()` of the `DynArray`s); new `forget(key)` and `tracked()`.
+  `device_rechunk_validation`, "address reuse".
+
 - `zero_or_value`: a compression pass inside a region that was declined, a flush of deferred writes
   being in progress, was never asked again once every constant chunk was in the candidate list: the
   region went on without compressing. The next write now asks again, as in `zero` and `zero_any`.
@@ -1164,6 +1269,343 @@ blocks other threads free back to their owner: 144 to 152 bytes) and the public
   - since nvhpc 25.9, a constraint `requires(const P& p) { p.operator bool(); }` is false when
     `P` was given through an alias, so `bool b = bits[i]` found no conversion on a `BitArray`.
     `ElementRef`'s `operator bool` is constrained by `is_packed_bit_v<T>`, like the proxy's.
+
+## Unreleased -- branch `gpu` (experimental, in no release)
+
+The GPU arrays (`chunk/public/chunk/device/`, `shrink_array::device`) and what goes with them,
+on the `gpu` branch only: none of it is in 0.4.1 or an earlier release.
+
+### Added
+
+- `DeviceBitArray<S>` (`chunk/device/bit_array.h`, be8c6d3bc): the `BitArray` on the GPU,
+  `device::Array<Bit, S, zero_or_value>`, bools packed 32 to a word, second value always `true`.
+  A warp composes each word from two ballots (a plain store for a whole word, atomic `and` / `or`
+  otherwise); `compress()` by word; `assign(state)` / `image()` move a chunk as its S / 8 bytes, and
+  `export_array` / `import_array` (`chunk_exchange.h`) take a host `BitArray`. The facades
+  (9f16917a6): `KokkosBitArray<S>`, `KokkosBitDynArray`, `ArcaneBitArray<S>`, `ArcaneBitDynArray`,
+  whose write-phase element takes `|=`, `&=`, `^=`. Checked by `device_bit_validation`,
+  `device_bit_convert_validation`, `kokkos_validation` and `arcane_validation`.
+
+- mdspan on the GPU arrays (`chunk/device/kokkos_mdspan.h`, `kokkos_mdspan_tile_ops.h`, December
+  2026, up to 971ee91c1): views of a Kokkos array in several dimensions, tiled so that a uniform
+  region compresses whatever its width, and the tile operations (`fill_box`, `update_tiles`,
+  `reduce_tiles`). For a `DynArray`, `chunk_tiled_view`, `chunk_tiled_size` and `tile_shape` in
+  `visit()` (fdb8a4cbb). `examples/kokkos/kokkos_mdspan_tiles.cu` (ed9fb7156), checked by
+  `kokkos_mdspan_validation`.
+
+- A large device array's arena grows in place (fe689827d): `VmRange` (`chunk/device/backend.h`)
+  reserves device addresses once and maps pieces at their end (`cuMem*`, `hipMem*`; under CUDA
+  through `cudaGetDriverEntryPoint`, no libcuda to link). The first arena of an array of 64
+  granules of 2 MiB at least is such a range: `grow()` maps the next piece and lengthens every
+  shard, `release_free()` unmaps the newest pieces none of whose buffers is in use, on the device
+  since b131c7c6e (MI300A, kokkos_shrink_bench zero_any 2^27 from 1/64: `release_free()` 126 ->
+  15 ms, the loop 595-728 -> 568-571 ms). `CHUNK_VM_ARENA=0` keeps the arenas everywhere, `=1`
+  takes a range for any array of known size. Checked by `device_arena_validation`.
+
+- `host_twin_bench` (`examples/host_twin_bench/`, 4e7bdf811): `kokkos_shrink_bench`'s workload
+  (same arrays, bands, windows, kernels and report lines) on the host arrays, as OpenMP loops,
+  against flat arrays: its loop total against the GPU's is the port's speed-up on this workload.
+  The targets `host_twin_bench_zero_1024`, `host_twin_bench_zero_or_value_1024` and
+  `host_twin_bench_zero_any_1024`, smoke tests under ctest with `-DCHUNK_OPENMP=ON`.
+
+- The device facades' `footprint()` (`KokkosArray`, `ArcaneArray`, their `DynArray`): what the
+  device holds for the array, the arena's free buffers included. `bytes()` leaves them out: an
+  array made by `DeviceArray(n)` starts with a first arena of a buffer per chunk, the flat
+  array's memory, kept while any chunk holds a buffer.
+  `kokkos_getting_started` and `arcane_getting_started` printed `bytes()` as the memory held:
+  41 % of the flat array on a T1000, where the device held 104 %. They print `footprint()` now,
+  `bytes()` beside it, and the figure after `shrink_to_fit()`.
+
+- The device arrays' `shrink_to_fit()` gives an `Array(n)`'s flat memory back: the arena's new
+  `compact_in_place()` moves the buffers in use to the start of its virtual range (one kernel
+  pass, the descriptors repointed) and unmaps the pieces past them but a reserve of an eighth.
+  It gave back only what lay past the last buffer in use, so a single chunk at the end kept the
+  whole first arena. `kokkos_getting_started` on a T1000: 89 % of the flat array held before,
+  49 % after (104 % before the change). A virtual range is now mapped in pieces of a 32nd of its
+  reservation, so that the compaction can cut between them; without a virtual range,
+  `shrink_to_fit()` is unchanged. `device_resize_validation` checks the four variants.
+
+- The hybrid mode of the GPU arrays (experimental, stage 6 of docs/gpu_design.md 11):
+  `device::Memory` (`device`, `shared`), `Array(n, Memory::shared)` and a trailing `Memory`
+  argument on the other constructors (device arrays, facades, `DynArray`); `memory()`,
+  `host_view()`, `host_writer()` (`device::HostWriter`: `assign`, `load`, from any host thread),
+  `end_host_write()`. The descriptors, arenas and motif table in managed memory, read and written
+  in place by the host between phases; `DeviceArena::take_host` / `give_back_host`.
+  `device_hybrid_validation`, `device_hybrid_bench` (in `device_check.sh`'s benches), and the
+  hybrid cases of `kokkos_validation` and `arcane_validation`.
+
+- The dynamic chunk size of the GPU arrays (experimental, stage 5 of docs/gpu_design.md 9.3):
+  `device::DynArray<T, V, Sizes...>` (`chunk/device/dyn_array.h`) and its per-variant names
+  `zero::DeviceDynArray<T>`, `zero_any::`, `zero_or_value::`, `pattern::` (chunk sizes 256 to
+  2048), `KokkosDynArray` and `ArcaneDynArray` for the facades: `set_chunk_size`, `rechunk_to`,
+  `analyze`, `adapt`, `visit` (the caller's kernels on the array of the moment), with the sizing,
+  `compress`, the conversion (`DynArray(state)` at the state's chunk size) and the range
+  operations. `chunk/device/rechunk.h`: `ChunkSizeAdvisor::analyze` (the materialised windows
+  and model memory at S/4 .. 4S, exact), `rechunk_copy` (a copy into another chunk size that
+  comes out compressed), `restrict_best`, `adapt_size`. The facades' `Array` takes over a
+  `std::unique_ptr<device::Array>`. Checked by `device_rechunk_validation` (against a host
+  model), `kokkos_validation` and `arcane_validation`.
+
+- The sizing of the host arrays on the GPU arrays (experimental, `device::Array` and both
+  facades): `resize(n, v)` (the new elements read `v`, as `std::vector`; past `n` the chunks give
+  their buffers back to the arena), `reserve(n)`, `clear()`, `shrink_to_fit()` (`compress()`, the
+  free arenas back to the device, the chunk tables fitted to the size), `capacity()`, `empty()`.
+  The chunk tables grow by half at least; an array made by `DeviceArray(n)` keeps its arena of a
+  buffer per chunk as it grows (doubled at least: within `max_arenas`). `ArcaneArray` takes the
+  queue first (`resize(queue, n, v)`). Checked by `device_resize_validation`, `kokkos_validation`
+  and `arcane_validation`.
+
+- The range operations on the GPU arrays (experimental, `chunk/device/range_ops.h`):
+  `fill_range`, `copy_range` (from a device pointer, a contiguous container -- a `Kokkos::View`,
+  an Arcane `Span` -- or another device array of any variant and chunk size), `transform_range`,
+  `transform_ranges` (sources: device arrays, the target included, pointers, containers) and
+  `read_range`, the host's `chunk/range_ops.h` for every variant. Each is a phase of its own on
+  `parallel_for_chunks`: a chunk the range covers whole and that ends up uniform folds to its
+  constant with no buffer where the variant can hold it. The Kokkos facade has them as free
+  functions on `KokkosArray` (a fence first), the Arcane one on `ArcaneArray` with the queue
+  first (`fill_range(queue, a, ...)`). `native() const` on both facades. Checked by
+  `device_range_validation`, `kokkos_validation` and `arcane_validation`.
+
+- `pattern::DeviceArray<T, S = 1024>`, `DeviceView`, `DeviceWriter` (`chunk/device/pattern_array.h`),
+  `pattern::KokkosArray` and `pattern::ArcaneArray` (experimental): the pattern variant on the
+  GPU (docs/gpu_design.md 8.4), `device::Array<T, S, device::Variant::pattern>`, integers.
+  `compress()` admits a shape two whole chunks share (64 motifs at most, found on the device:
+  `chunk/device/motif.h`) and makes every chunk of that shape a motif chunk, no buffer;
+  `motif_count()`, `motif_bytes()`. `Array(state)` / `assign(state)` keep a host
+  `pattern::Array`'s motif chunks, `image()` exports them. Checked by
+  `device_pattern_validation`, `device_pattern_convert_validation` (host <-> device),
+  `kokkos_validation` and `arcane_validation`; measured by `device_pattern_bench`.
+
+- The GPU arrays under the host variants' names (experimental, chunk/device/):
+  `zero::DeviceArray<T, S = 1024>`, `zero_any::DeviceArray`, `zero_or_value::DeviceArray`, with
+  their `DeviceView` and `DeviceWriter` (`chunk/device/zero_array.h`, `zero_any_array.h`,
+  `zero_or_value_array.h`) and `KokkosArray` (`kokkos_adaptor.h`), aliases of
+  `device::Array<T, S, Variant>`. `device::Array` gains the host arrays' `Array(n)` (a first arena
+  of one buffer per chunk, `default_arena()`: no phase can exhaust it, no write is lost), `Array(state)`, `chunk_size()`, `stats()`,
+  `written_chunk_count()`, `value_type` and `variant`. The installed CMake target
+  `shrink_array::device` (`chunk::chunk_device`): the include path and C++20, header-only. These
+  headers join `scripts/public_api.txt`, the other ones of chunk/device/ stay the
+  implementation; `device_api_validation` checks the names and the shared API. `KokkosArray` gains the same
+  members: `KokkosArray(state)`, `assign(state)`, `image()`, `to_host()`, `set_second_value()`,
+  `second_value()`, `written_chunk_count()`, `stats()` (no more `native()` for them), checked by
+  `kokkos_validation`; `examples/kokkos/kokkos_getting_started.cu`, a Kokkos program from
+  creation to reads. `ArcaneArray` (`chunk/device/arcane_adaptor.h`, experimental), the same
+  facade for Arcane's accelerator API (`RUNCOMMAND_LOOP1`, the `RunQueue` waited for by every
+  call that runs the library's kernels), and `examples/arcane/arcane_getting_started.cc`
+  (CMake option `CHUNK_DEVICE_ARCANE`, an installed Arcane with CUDA or HIP), and `arcane_validation`
+  (kokkos_validation's checks through the Arcane facade).
+
+- `chunk/device/` (experimental, outside the frozen interface): `device::ChunkDesc`, the
+  device format of a chunk (its buffer, or `nullptr` and its constant), and `device::View`,
+  its read path and the uniformity test of the compression pass, all `CHUNK_HD`.
+  `device_core_validation` reads views on the device and on the host and compares them
+  (`double`, `float`, `int`, `std::complex<double>`; S = 256 and 1024).
+
+- `chunk/device/arena.h` (experimental): `device::DeviceArena`, the buffers of a device array
+  -- arenas split into 128 shards (a bump and a free-stack segment each), taken by write
+  kernels, given back by the compression pass, grown between phases -- on `backend.h` (CUDA
+  or HIP, chosen by the compiler) and `atomics.h` (relaxed device atomics).
+  `device_arena_validation` checks it under concurrent takes; `-DCHUNK_DEVICE_LANGUAGE=HIP`
+  builds it for AMD. `check_naming` accepts the CUDA / HIP runtime's spellings.
+
+- `chunk/device/block_write.h`, `array.h` (experimental): the chunk-aligned write with no
+  device-scope acquire or release (`device::Writer::write`, `device::Array::parallel_for_chunks`,
+  `finish`): fresh buffers marked in a per-chunk bitmap and settled after the kernel, spans
+  the arena could not serve written again after it grows. `device_write_validation` checks it
+  against a host mirror.
+
+- `chunk/device/compress.h` (experimental): `device::Array::compress()`, the fold-back pass,
+  one warp per chunk; the buffers of the folded chunks go back to the arena.
+  `device_write_validation` runs it after every round against a host model.
+
+- Host <-> device conversion (experimental): `device::Array::assign(ArrayState)` and
+  `image()`, with `export_array()` / `import_array()` on the host side, in two translation
+  units (nvcc cannot compile the host arrays' headers). `ChunkKind`, `ChunkState` and
+  `ArrayState` moved to `chunk/internal/chunk_state.h`, included by `chunk_exchange.h`: its
+  interface is unchanged. `device_convert_validation` checks a round trip.
+
+- `device::Writer::assign` / `load` and `device::Array::finish()` (experimental,
+  docs/gpu_assign.md): writes at arbitrary indices from any thread, with no device-scope
+  acquire or release: a claim (relaxed CAS to a busy mark) before the buffer, published empty
+  and tagged fresh, the elements marked in the chunk's bitmap and the rest filled after the
+  kernel; a bounded wait, then the append-buffer, replayed by `finish()` (the last append of
+  each element, unless a direct write came after). `device_assign_validation` checks it.
+
+- The `zero` variant on the device (experimental): `device::Variant`, a template parameter of
+  `ChunkDesc`, `View`, `Writer` and `Array` (`zero_any` by default). Its descriptor is the
+  pointer alone and a compressed chunk reads `T{}`; `compress()` folds only to `T{}`. The device
+  validations run both variants.
+
+- `device_memory_validation_zero_any` / `device_memory_validation_zero` (experimental): the same writes on a host array
+  and a device array of the same variant, the layouts compared chunk by chunk after each
+  compression (stage 1's "same final memory" criterion). One known difference: a partial last
+  chunk uniform over its valid elements folds on the device, not on the host (zero_any).
+
+- The facades' calls over several arrays take DynArrays too (experimental):
+  `kokkos::end_write(a...)`, `kokkos::compress(a...)` and Arcane's `end_write(queue, a...)`,
+  `compress(queue, a...)` accept any mix of `Array` and `DynArray`. `facade::finish_all` and
+  `facade::compress_all` keep `device::finish_all` / `device::compress_all` when every chunk size
+  is known at compile time; with a DynArray among them, the same waits over the arrays of the
+  moment (`device::wait_counters`: one wait for all the counters, then each array's end; the
+  settle launches are no longer batched in one kernel). A phase over several DynArrays waits
+  once instead of once per array: `kokkos_shrink_bench --split_kernels` (fifteen DynArrays)
+  -37 to -40 % on its loop (GH200), -30 % (MI300A); its `compress()` 245 -> 170 ms, the
+  Array run's (GH200). `kokkos_validation` checks one `end_write` and one `compress` over three
+  DynArrays against the same arrays one by one.
+
+### Changed
+
+- A device array's fixed cost, for small arrays (`zero_any::DeviceArray<double>` up to a chunk,
+  T1000): 225 -> 49 KiB of device memory, 93 -> 48 µs to build, 46 -> 22 µs to destroy. The
+  spare slots follow the chunks (twice them, a power of two from 64 to 16384; 16384, 128 KiB,
+  for every array before), the append-buffer's default floor follows the size (1024 to 4096
+  entries; 4096 before); the fixed-size members (counters, scratch, spare slots, append-buffer)
+  are one allocation, the two pinned counter copies one, and `release(nullptr)` calls nothing.
+  docs/api.md 11: the fixed cost and the sizes the library is meant for.
+
+- The core layer of 0.4.1: `float_bits` uses `__builtin_bit_cast` in device code (HIP has no
+  device `std::memcpy`).
+
+- The GPU design documents split in two: `docs/gpu_design.md` / `docs/conception_gpu_fr.md`
+  keep the design and, in section 13, the stages and where they stand (848 and 888 lines
+  instead of 1839 and 1936); the measurements that section had piled up, stage by stage with
+  their commits, are in `docs/gpu_journal.md` (English only), where new ones go. What the
+  facades share moved to section 12.3.
+
+- The host and device re-chunk deciders share their hysteresis, `chunk/internal/rechunk_hysteresis.h`:
+  the per-array state (damping, cooldown, the visited ring of the anti-reversal, the back-off),
+  the order of the verdicts, the cap on a coarsening (with the host's coarsening ban) and the
+  default thresholds, which `RechunkPolicy`, `device::RechunkPolicy` and the three `adapt()`
+  (`device::DynArray`, both facades) now read from `internal::rechunk_defaults` instead of four
+  copies. Each decider keeps its own gain gate. The host's verdicts are unchanged: the
+  `rechunk=debug` traces of `shrink_bench` zero dyn are identical before and after.
+
+- The Kokkos and Arcane facades share one implementation of what does not depend on the
+  framework, `chunk/device/facade.h`: `Ref`, `WriteAccess`, the slicing of
+  `parallel_for_in_steps`, and the bases `facade::ArrayCore` / `facade::DynArrayCore` (construction,
+  sizes, counters, `visit`, the re-chunk copy) that `kokkos::Array`, `arcane::Array` and their
+  `DynArray` derive from; each facade keeps only its ordering (`Kokkos::fence`, the queue's barrier
+  and a device synchronisation). `kokkos::Ref` and `kokkos::WriteAccess` (and Arcane's) are now
+  aliases of the shared ones. `arcane::DynArray` gains the constructor with a first arena
+  (`n, chunk_size, arena_buffers, constant, append_capacity, where`) Kokkos's had. A chunk size
+  outside a DynArray's sizes is refused with one message for both facades.
+
+- The pattern variant's motif arithmetic (a + b and a - b wrapping on the unsigned type of the
+  same width) has one definition, `internal::wrapping_add` / `internal::wrapping_sub`
+  (`chunk/internal/wrapping.h`, `CHUNK_HD`), for the host's `pattern::Chunk` and ArrayState
+  export and the device's motif chunks, instead of five copies. `device_core_validation` checks
+  it on the device against the host (signed char to long, overflow both ways).
+
+### Fixed
+
+- GPU, audit of the branch: a growth of the arena while a phase was open lost the phase's fresh
+  and lost lists (`Array::fit_lost_list()` allocated new ones without their entries). A kernel of
+  `Writer::assign`, then `expect_phase_demand()` and `writer()` again (or a growing `resize()`),
+  then `compress()` before `finish()`: a device fault ("misaligned address"), the pass settling
+  chunk numbers read from an uninitialised list. The entries are copied. Behind it, `compress()`
+  on a phase that had left appends settled the fresh buffers only: the `finish()` after the pass
+  replayed the appends over the elements a later kernel had written directly, which read the older
+  value. `compress()` now finishes such a phase first (`finish_end()`; it throws as `finish()`
+  does). `device_write_validation`, "a growth in an open phase".
+
+- GPU, `pattern`, audit of the branch: with more repeated shapes than the motif table holds (64),
+  the repeats of the last pass stayed recorded; `assign(state)` emptied the table without them, and
+  a `compress()` that runs no pass (an empty array: `resize(0)`, `assign()` of an empty state)
+  admitted them -- `make_motif` on a chunk without a buffer, a device fault ("illegal memory
+  access"). `assign()` and a `compress()` without a pass now empty the repeats.
+  `device_pattern_validation`, "more repeated shapes than the table".
+
+- GPU, audit of the branch, the Kokkos and Arcane `DynArray`: `set_chunk_size()` and `assign()` at
+  another chunk size dropped the second value (`zero_or_value`) and the CompressOnly list
+  (`zero_any`): the new array was built without them, where `device::DynArray` carries them. A
+  whole array at the second value then stayed materialised, and unlisted values folded. Both
+  facades carry them now (`facade::DynArrayCore::carry_settings()`). `kokkos_validation` and
+  `arcane_validation`, "settings kept".
+
+- GPU, audit of the branch, `ChunkSizeAdvisor::analyze()`: a chunk folded to a value that folds no
+  more (the second value or the CompressOnly list changed since) counted as compressed at every
+  size. `adapt()` then moved to the largest size, where `rechunk_copy` materialised every such
+  chunk (64 chunks of 2048 doubles for 2 KiB of descriptors). They count as materialised at the
+  other sizes. `device_rechunk_validation`, "chunks folded to the old second value".
+
+- GPU, audit of the branch, `RechunkDecider` on a `DynArray` with a gap in its sizes (256 and 1024)
+  under a coarsening cap of 2 or 3: the capped step picked a size the array is not instantiated
+  for, and `rechunk_to()` threw `std::invalid_argument` out of `consider()`. The cap now looks at
+  the array's sizes only (`ChunkSizeEstimate::allowed`, set by `restrict_best()`), and with none
+  within the cap the array moves to its nearest coarser size. `device_rechunk_validation`, "sizes
+  256 and 1024".
+
+- GPU, audit of the branch, the facades' write access: `w(i) = v(j)` between two elements did not
+  compile (`facade::Ref` has a reference member: its deleted copy assignment was chosen over
+  `operator=(T)`). `Ref` has a copy assignment that reads the element. `kokkos_validation`,
+  "wa(i) = wb(i)".
+
+- GPU, audit of the branch: `finish(f)` called again after an allocation or a growth of the arena
+  had failed inside it lost the phase's late writes, the `Writer::assign` calls that came after a
+  failed `Writer::write` span over the same elements. The first call had already unpacked the
+  append-buffer's entries (which say what spans failed before them) or settled the bits the list
+  of late writes is read from; the second listed none, and the spans went over them: 1200
+  elements read the older value, nothing reported, for a failure at 22 of the 23 allocations of
+  the call. A round of the replay now records how far it went (`ReplayProgress`: unpacked,
+  deduplicated, late writes listed) and a second call resumes there; the spans are pending as soon
+  as their rewrite starts, so a new phase is refused until `finish(f)` has written them.
+  `device_resize_validation`, "finish(f) again".
+
+- GPU, audit of the branch, `DeviceArena::compact_in_place()` (`shrink_to_fit()` of an array in a
+  virtual range): with a buffer in use past the cut that no descriptor names -- a parked or lost
+  buffer of a phase not finished --, the descriptors were repointed before the counts were
+  compared, then every shard was marked bumped whole with only the free buffers before the cut
+  stacked: the free buffers past the cut stayed out of the stacks for good, counted in use (4095
+  of 5120). The descriptors that name a buffer past the cut are counted first, and nothing is
+  touched when they disagree with the buffers in use. `device_arena_validation`,
+  "compact_in_place, one buffer in use unnamed".
+
+- GPU, audit of the branch, three small ones. `Array::parallel_for_chunks(lo, hi, f)` checked
+  nothing: a range outside the array indexed the descriptors past their table; it now throws
+  `std::out_of_range`, and a grid of 0 is one block (`device_write_validation`). `assign(state)`
+  and `image()` always took 64 MiB of staging on the device (and on the host for `assign()`), for
+  an array with no chunk to transfer too: sized by the chunks to transfer. The Arcane
+  `reserve(queue, n)` did not wait for the tables' copies, which `docs/api.md` says it does.
+
+- GPU, audit of the branch: an array that learns its size after its construction never had its
+  arena in a virtual range -- `Array(0)` then `resize(n)`, and the destination of every re-chunk
+  (`rechunk_to()`, `adapt()`: `Array(0, buffers)` then a resize) --, so a `DynArray` lost the
+  range at its first change of chunk size: each growth another arena, memory given back by whole
+  arenas only. `resize()` of an empty array now moves its arena, every buffer free, into a range
+  for the new size (`DeviceArena::move_in_place()`), under the constructor's rule.
+  `device_resize_validation`, "an array sized after its construction".
+
+- GPU, audit of the branch: `assign(state)` released the array's buffers, then grew the arena and
+  took its staging buffers: one of these allocations failing left descriptors without a buffer,
+  neither the old contents nor the state's, behind the exception. What may fail for want of
+  memory now comes first, the array untouched until then (5 failure points of 5, three
+  variants). `device_resize_validation`, "assign(state) under allocation failures".
+
+- GPU, audit of the branch: `RechunkDecider::consider()` recorded a move before `rechunk_to()`
+  had made it; a re-chunk that threw for want of memory left the array at its size with the
+  cooldown running (no move for `cooldown_ticks`: 17 failure points of 20) and that size, never
+  left, in the anti-reversal ring. The array's history is put back as it was before the tick.
+  `device_resize_validation`, "RechunkDecider::consider() under allocation failures".
+
+- The hybrid mode (`Memory::shared`) on a GPU without concurrent managed access (an RTX 4060
+  under WSL): a host phase whose arena ran out crashed (SIGSEGV) when several host threads wrote.
+  `DeviceArena::grow()` zeroed and copied the new blocks with device memsets and copies, during
+  which the whole managed memory is out of the host's reach. The host does that work itself there
+  (`concurrent_managed_access()` in `chunk/device/backend.h`); nothing changes on the other
+  machines. `device_hybrid_validation` crashed at every run there, and passes.
+- The GPU arrays when a device allocation fails (`cudaMalloc`, `hipMalloc`, `cudaMallocHost`
+  throw `std::runtime_error` through `allocate()`): the constructor of `device::Array` left the
+  blocks allocated before the failing one, `set_table_capacity()` (`resize()`, `reserve()`,
+  `shrink_to_fit()`) gave a table back before allocating its successor, so that a failure left
+  a pointer to freed memory that the destructor freed again, and the temporary blocks of
+  `finish()`, the append replay, `assign()`, `image()`, `to_host()`, the arena's compaction
+  and the re-chunk advisor were lost on an exception. The blocks now have owners (`DeviceBuffer`, `PinnedBuffer`
+  in `chunk/device/backend.h`): the arrays, the arenas and those paths give them back whatever
+  throws, and a table is replaced only once all its successors are allocated. `resize()` grows
+  the arena before it changes the size: a growth that fails leaves the array as it was.
+  `device_resize_validation` makes each allocation of a construction, a `resize()`, a
+  `reserve()` and a `shrink_to_fit()` fail in turn (`CHUNK_DEVICE_ALLOC_HOOK`, that target
+  only) and checks that no block is left nor given back twice.
 
 ## 0.4.1 -- 2026-12-07
 
