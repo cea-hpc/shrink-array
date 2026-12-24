@@ -768,7 +768,7 @@ class ProxyImpl : public ProxyFastCompPolicy<Derived, T, ChunkT, chunk_config::u
     void ensure_writable_storage();
 
     template <typename ModifyFn>
-    void execute_simple_operation(ModifyFn modify_fn);
+    void execute_simple_operation(const ModifyFn& modify_fn);
 
     template <typename Op, typename ModifyFn, typename U>
     void execute_arithmetic_compound_operation(Op op, const U& operand, ModifyFn modify_fn);

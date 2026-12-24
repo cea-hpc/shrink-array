@@ -70,6 +70,12 @@ the tag's checksum to the recipe.
   `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the
   site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
 
+### Changed
+
+- Element writes are faster. With GCC 16, which left the small functions of the write path out of
+  line, 12 to 35 % less time per write at 1 thread and 6 to 23 % at 12 (Ryzen 9900X); with clang,
+  the read-modify-writes of `zero`, whose body was passed by value, take 58 % less at 1 thread.
+
 ### Fixed
 
 - `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
