@@ -98,6 +98,9 @@ the tag's checksum to the recipe.
   compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
 - CI: a ThreadSanitizer false positive in `tbb_validation`, the end of a library team's oneTBB task
   against a new `task_arena` at the same address, is suppressed (`tsan_tbb.supp`).
+- CI: the nightly's coverage tests ran into their timeouts (2 to 17 of them a night, on the slower
+  runners) under a green job. They are dealt to three jobs, with 2 hours a test, and a test that
+  fails now fails its job; one report is made of the three.
 
 ## 0.5.0 -- 2026-12-23
 
