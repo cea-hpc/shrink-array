@@ -14,7 +14,7 @@
 # UndefinedBehaviorSanitizer, clang 23 with OpenMP and the OMPT tool, the
 # oldest compilers supported (gcc 13, clang 18), the serial _dyn build, the
 # Spack recipe installed from the checkout, and the line coverage of the
-# library (gcov + gcovr: a report, not a gate).
+# library (gcov + gcovr), its tests dealt to three jobs.
 # The C++23 and C++26 branches, which no push of develop builds: the ASan,
 # UBSan and clang 23 jobs run on cpp23 too (a matrix over the branch), and
 # cpp26 -- GCC 16 only (reflection, contracts) -- gets its own ASan and UBSan
@@ -266,7 +266,7 @@ jobs:
 
   # The _dyn build on x86, serial, Release-like (RelWithDebInfo): the re-chunk
   # paths gated somewhere other than AArch64 OpenMP (arm-openmp-dyn) and the
-  # coverage job (Debug, not a gate).
+  # coverage jobs (Debug).
   x86-serial-dyn:
     name: x86-64, serial, _dyn
     runs-on: ubuntu-24.04
@@ -715,22 +715,20 @@ jobs:
 
   # Line coverage of chunk/ and fast_allocators/ by the validation harnesses:
   # Debug (-O0, the lines map to the source), OpenMP, 256 + _dyn, gcc 14
-  # --coverage. A report, not a gate: the tests step may fail (under -O0 +
-  # gcov the longest checks -- shrink_bench_*_check, the scale-64-to-tgt
-  # re-chunks -- pass 10 minutes; a test killed on its timeout writes no
-  # .gcda, its lines read uncovered), the report is made all the same.
-  # --merge-lines folds the template instances of a line into one (else a line
-  # counts once per instance); the function count stays per instance.
-  # --exclude-throw-branches drops the branches gcc adds for "this call
-  # throws" (a find(), a push_back(), a lock: half of every such line's
-  # conditions, which no test reaches); --exclude-unreachable-branches those
-  # of lines with no code. The lines themselves are still counted.
-  # The summary goes to the run page, the HTML (per file, nested) to an
-  # artifact.
-  coverage:
-    name: x86-64, OpenMP, coverage (gcov)
+  # --coverage. Under -O0 + gcov the longest checks (shrink_bench_*_check, the
+  # scale-64-to-tgt re-chunks, alloc_failure) take 20 to 30 minutes, and up to
+  # three times that on a slow runner: the tests are dealt to three jobs,
+  # every third one each, with a timeout of 2 hours. A test that fails or is
+  # killed fails its job; the report is made all the same (a killed test
+  # writes no .gcda, its lines read uncovered).
+  coverage-tests:
+    name: x86-64, OpenMP, coverage tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CC: gcc-14
       CXX: g++-14
@@ -757,10 +755,12 @@ jobs:
           -DCHUNK_STATIC_SIZES=256
           -DCHUNK_BUILD_DYN=ON
       - name: Build
+        id: build
         run: cmake --build build
+      # -I shard,,3: every third test from this one. ctest adds the fixture a
+      # benchmark check needs (shrink_bench_*_vector_check) where it is missing.
       - name: Validation harnesses
-        continue-on-error: true
-        run: ctest --test-dir build -j4 -LE examples --timeout 1800 --no-tests=error --output-on-failure
+        run: ctest --test-dir build -j4 -LE examples -I ${{ matrix.shard }},,3 --timeout 7200 --no-tests=error --output-on-failure
       # The traces' own paths: the size predictor (chunk_size_predictor.h, at
       # every zero_any clear() with advisor=info in a check build) and the
       # compression residual's chunk sample (compress=info) and the slab
@@ -771,34 +771,90 @@ jobs:
       # predictor, bulk_write_team_validation a residual. Not the whole suite,
       # whose log-reading tests (log_validation) set CHUNK_LOG themselves.
       - name: Harnesses with the advisor, compress and arena traces on
-        continue-on-error: true
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.shard == 1 }}
         env:
           CHUNK_LOG: warn,advisor=info,compress=info,arena=info
-        run: ctest --test-dir build -j4 -R '^(compress_roundtrip_validation|bulk_write_team_validation)_' --timeout 1800 --no-tests=error --output-on-failure
-      - name: Coverage report
-        if: always()
+        run: ctest --test-dir build -j4 -R '^(compress_roundtrip_validation|bulk_write_team_validation)_' --timeout 7200 --no-tests=error --output-on-failure
+      - name: Counters
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          mkdir -p coverage sonar
+          mkdir -p counters
           "$RUNNER_TEMP/gcovr/bin/gcovr" -r . build --gcov-executable gcov-14 -j4 \
-            --merge-lines --merge-mode-functions=separate \
+            --merge-mode-functions=separate \
             --exclude-throw-branches --exclude-unreachable-branches \
             --filter 'chunk/' --filter 'fast_allocators/' \
             --gcov-ignore-errors=no_working_dir_found --gcov-ignore-parse-errors=all \
+            --json counters/coverage.json
+          git rev-parse HEAD > counters/commit.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: coverage-counters-${{ matrix.shard }}
+          path: counters/
+          retention-days: 2
+
+  # The three jobs' counters in one report.
+  # --merge-lines folds the template instances of a line into one (else a line
+  # counts once per instance); the function count stays per instance.
+  # --exclude-throw-branches (above) drops the branches gcc adds for "this call
+  # throws" (a find(), a push_back(), a lock: half of every such line's
+  # conditions, which no test reaches); --exclude-unreachable-branches those
+  # of lines with no code. The lines themselves are still counted.
+  # The summary goes to the run page, the HTML (per file, nested) to an
+  # artifact.
+  coverage:
+    name: x86-64, OpenMP, coverage (gcov)
+    needs: coverage-tests
+    # Also after a failed test; without the counters of the three jobs the
+    # download or the check below fails, and Sonar keeps the previous report.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # the counters' artifacts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NIGHTLY_REF }}
+          fetch-depth: 0
+      - name: Counters of the three jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for shard in 1 2 3; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "coverage-counters-$shard" -D "$RUNNER_TEMP/counters/$shard"
+          done
+          # The branch may have moved between two checkouts: line numbers of
+          # two commits do not add up.
+          if [ "$(sort -u "$RUNNER_TEMP"/counters/*/commit.txt | wc -l)" -ne 1 ]; then
+            echo "::error::the coverage jobs tested different commits: no report"
+            exit 1
+          fi
+          git checkout -q --detach "$(cat "$RUNNER_TEMP/counters/1/commit.txt")"
+      - name: Coverage report
+        run: |
+          python3 -m venv "$RUNNER_TEMP/gcovr"
+          "$RUNNER_TEMP/gcovr/bin/pip" install -q --only-binary :all: --require-hashes -r .github/gcovr-requirements.txt
+          mkdir -p coverage sonar
+          "$RUNNER_TEMP/gcovr/bin/gcovr" -r . \
+            --add-tracefile "$RUNNER_TEMP/counters/1/coverage.json" \
+            --add-tracefile "$RUNNER_TEMP/counters/2/coverage.json" \
+            --add-tracefile "$RUNNER_TEMP/counters/3/coverage.json" \
+            --merge-lines --merge-mode-functions=separate \
             --markdown coverage/coverage.md --html-nested coverage/index.html --txt-summary \
             --sonarqube sonar/coverage.xml
           cat coverage/coverage.md >> "$GITHUB_STEP_SUMMARY"
           git rev-parse HEAD > sonar/commit.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
         with:
           name: coverage-html
           path: coverage/
           retention-days: 14
       # The same counters in SonarQube's generic coverage format, with the
       # commit they measure: sonar.yml's analyses take the latest one (a
-      # 3-hour coverage run per push would hold every analysis that long).
+      # coverage run of hours per push would hold every analysis that long).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
         with:
           name: coverage-sonarqube
           path: sonar/

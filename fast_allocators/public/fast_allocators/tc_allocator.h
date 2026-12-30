@@ -96,6 +96,11 @@ namespace fast_alloc
     return alloc_config::use_std_alloc;
 }
 
+/// @brief The system page size: the former name of os::page_size().
+[[deprecated("use fast_alloc::os::page_size()")]] [[nodiscard]] inline std::int64_t page_size() noexcept
+{
+    return static_cast<std::int64_t>(os::page_size());
+}
 
 /// @brief CHUNK_LOG=alloc=trace: trace the evictions of emptied slabs.
 [[nodiscard]] inline bool trace_evictions() noexcept
