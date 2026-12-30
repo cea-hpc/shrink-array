@@ -86,7 +86,9 @@ the tag's checksum to the recipe.
   increasing addresses. They came back reversed, and a sequential read of the new array took up to
   2.7 times longer (Ryzen 9900X, 1 thread: 1.8 against 0.64 ns an element).
 - A compression pass gives the buffers back last chunk first too: an array compressed, then written
-  again, gets them in increasing addresses, and its sequential reads keep their speed.
+  again, gets them in increasing addresses, and its sequential reads keep their speed (`pattern`,
+  chunks compressed to motifs: 1.74 against 2.14 ns an element, Ryzen 9900X, 1 thread).
+  `pool_accounting_validation` and `pattern_validation` check the order.
 
 ### Fixed
 
