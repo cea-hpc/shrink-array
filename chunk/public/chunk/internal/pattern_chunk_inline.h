@@ -16,6 +16,7 @@
 
 #pragma once
 #include <atomic>  // std::memory_order_release
+#include <ranges>  // std::views::reverse (the clears, last chunk first)
 #include <cstddef> // std::size_t
 #include <cstdint> // std::uint64_t
 #include <utility> // std::pair
@@ -94,7 +95,8 @@ void pattern::Chunk<T>::compress_motif_candidates(int thr)
     {
         read_reclaim::wait_for_readers();
     }
-    for (const auto& [chunk, motif, offset, chunk_index, array_id, size] : candidates)
+    // Last chunk first: the next writes take the buffers in order (park_live_chunks()).
+    for (const auto& [chunk, motif, offset, chunk_index, array_id, size] : std::views::reverse(candidates))
     {
         // Per-chunk geometry pin, as make_block_compression() for the constants: the
         // buffer goes back to the pool of ITS size (dynamic builds).

@@ -69,6 +69,9 @@
 //  10. The same loop, the array destroyed by each rank of a region in turn: the lists' own
 //      room stays bounded too. A pile once moved gives it back, or every rank that has
 //      destroyed an array keeps a pointer per buffer of it.
+//  11. The buffers' order (buffer_order.h), at one thread: an array compressed to a constant by
+//      the pass its writes trigger, or by the one between two regions, then written again, and
+//      an array built after another was destroyed, get the buffers in the order they were in.
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -101,6 +104,7 @@
 #include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
 #include "chunk/internal/deferred_op_pool.h"        // OpRegistry, CtxRegistry (case 7)
 
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order (case 11)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 
@@ -472,6 +476,63 @@ static void check_list_room()
     }
 }
 
+/// Case 11, one array of @p chunks chunks: compressed to @p constant, then destroyed.
+static void check_buffer_order(const char* size, long chunks, double constant)
+{
+    clear_all_reuse_lists();
+    const auto csz   = static_cast<long>(Array<double>(1).chunk_size());
+    const long count = chunks * csz;
+    const long want  = (chunks - 1) * 9 / 10; // a pair is lost between two batches
+
+    const auto report = [&](const char* what, const BufferOrder& order)
+    {
+        println("[{}]      buffer order, {} array, constant {}, {}: {} pairs kept, {} reversed, of {}", variant_name(),
+                size, constant, what, order.kept, order.reversed, chunks - 1);
+        expect(order.kept >= want, "buffers taken back in the order they were in", order.kept, want);
+    };
+
+    std::vector<const void*> before;
+    {
+        Array<double> arr(static_cast<int>(count));
+        maybe_set_second_value(arr, 3.5);
+        materialise_all(arr, count);
+        before = chunk_buffers(arr, chunks);
+        parallel_phase([&] { pmp::current_team().for_static(0L, count, [&](long i) { arr[i] = constant; }); });
+        compress_all();
+        expect(arr.written_chunk_count() == 0, "every chunk compressed before the second write",
+               arr.written_chunk_count(), 0);
+        materialise_all(arr, count);
+        const auto after = chunk_buffers(arr, chunks);
+        report("compressed", compare_buffer_order(before, after));
+        before = after;
+    }
+    Array<double> next(static_cast<int>(count));
+    materialise_all(next, count);
+    report("destroyed", compare_buffer_order(before, chunk_buffers(next, chunks)));
+}
+
+/// Case 11. Under the floor of the list a write's pass waits for, then far above it.
+static void check_buffer_orders()
+{
+    if constexpr (parks_on_clear)
+    {
+        if (CHUNK_PMP_MAX_THREADS != 1)
+        {
+            return; // a list per rank, and the chunks are not compressed by the rank that wrote them
+        }
+        for (const double constant : {0.0, 3.5})
+        {
+            if (constant != 0.0 && !chunk_config::use_zero_any && !chunk_config::use_zero_or_value)
+            {
+                continue; // zero compresses to T{} only
+            }
+            check_buffer_order("small", VariantDef::size_min_list_chunk_to_check_compress / 2, constant);
+            check_buffer_order("large", 20L * VariantDef::size_min_list_chunk_to_check_compress, constant);
+        }
+        clear_all_reuse_lists();
+    }
+}
+
 int run(int argc, char** argv)
 {
     const long count = argc > 1 ? shrink_array::arg_number<long>(argv[1], 1L << 20, "N") : (1L << 20);
@@ -580,6 +641,9 @@ int run(int argc, char** argv)
     // --- 9. construction and destruction in a loop ----------------------------
     check_bounded_loops();
     check_list_room();
+
+    // --- 11. the order of the buffers taken back --------------------------------
+    check_buffer_orders();
 
     // --- 7. one deferred-op pool per size, whatever type comes first ----------
     check_pool_type_order<OpRegistry>("op pool: a type of the same size reuses the block after reset");

@@ -137,6 +137,8 @@
  *             without alloc_chunk() at operator()'s check, a store through the motif's
  *             own address on the read-only pages of the region. After alloc_chunk(),
  *             the same a(i) = v changes its chunk alone.
+ *          AA (one thread, threaded builds) chunks compressed to motifs, then written
+ *             again, get their buffers in the order they were in (buffer_order.h).
  *
  *          Usage: pattern_validation [chunks]
  */
@@ -165,6 +167,7 @@
 #include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (Y)
 #include "chunk/print.h"                 // shrink_array::println
 
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order (AA)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, begin_phase
 
@@ -1574,6 +1577,48 @@ static void pattern_contracts(const char* tname)
     }
 }
 
+/// @brief AA: the buffers the motif pass gives back, taken by the next writes.
+static void motif_buffer_order()
+{
+    if constexpr (build_config::threaded)
+    {
+        if (CHUNK_PMP_MAX_THREADS != 1)
+        {
+            return; // a list per rank
+        }
+        using Arr = pattern::Array<int>;
+        for (const long chunks : {60L, 6000L}) // compressed at the region's end; by the writes' passes too
+        {
+            const auto csz = static_cast<long>(Arr(1).chunk_size());
+            Arr        arr(static_cast<int>(chunks * csz));
+            const auto write = [&](auto value)
+            {
+                std::vector<int> ref(static_cast<std::size_t>(chunks * csz));
+                for (long i = 0; i < chunks * csz; ++i)
+                {
+                    ref[static_cast<std::size_t>(i)] = value(i / csz, i % csz);
+                }
+                write_range(arr, ref, 0, chunks * csz);
+            };
+            const auto noise = [](long c, long j) { return static_cast<int>(((c * 7919) + (j * j * j)) ^ (c * j)); };
+            write(noise);
+            const auto before = chunk_buffers(arr, chunks);
+            write([](long c, long j) { return static_cast<int>((c * 100) + ((j * j) % 13)); });
+            long motifs = 0;
+            for (long c = 0; c < chunks; ++c)
+            {
+                motifs += is_motif_chunk(arr, c) ? 1 : 0;
+            }
+            // The motif is registered at its second sighting: the chunk of the first one keeps its buffer.
+            expect_eq("AA: every chunk but the first compressed to a motif", motifs >= chunks - 1, true);
+            write(noise);
+            const BufferOrder order = compare_buffer_order(before, chunk_buffers(arr, chunks));
+            println("--- AA: {} chunks: {} pairs of buffers kept, {} reversed", chunks, order.kept, order.reversed);
+            expect_eq("AA: buffers taken back in the order they were in", order.kept >= (chunks - 1) * 9 / 10, true);
+        }
+    }
+}
+
 int run(int argc, char** argv)
 {
     Runtime::init(true);
@@ -1630,6 +1675,7 @@ int run(int argc, char** argv)
     advisor_motif_forecast<int>("int", nch < 2048 ? 2048 : nch);
     motif_region_full<unsigned short>("unsigned short");
     pattern_contracts<int>("int");
+    motif_buffer_order();
     pass_replays_deferred_writes();
     late_pass_survives(argv[0]);
     if constexpr (build_config::any_check)

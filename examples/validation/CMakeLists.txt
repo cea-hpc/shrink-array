@@ -796,7 +796,9 @@ foreach(_geom IN LISTS _rt_geometries)
         endif()
         foreach(_t IN LISTS _reclaim_tests)
           set_property(TEST ${_t} PROPERTY SKIP_RETURN_CODE 77)
-          set_property(TEST ${_t} PROPERTY TIMEOUT 120)
+          # The nightly's coverage build takes up to 2 minutes on a common
+          # runner, about 3 times that on a slow one.
+          set_property(TEST ${_t} PROPERTY TIMEOUT 900)
         endforeach()
       else()
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
