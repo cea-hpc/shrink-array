@@ -130,7 +130,9 @@ class ShrinkArray(CMakePackage):
 
     def cmake_args(self):
         spec = self.spec
-        sizes = sorted(spec.variants["sizes"].value, key=int)
+        # Spack 1.0 hands over the default of a variant checked by a function as
+        # one value, "256,1024".
+        sizes = sorted(",".join(spec.variants["sizes"].value).split(","), key=int)
         threads = spec.variants["threads"].value
         args = [
             # CHUNK_OPENMP for every backend; CHUNK_THREADS (which sets it to
