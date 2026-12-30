@@ -167,7 +167,7 @@
 #include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (Y)
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "buffer_order.h"       // chunk_buffers, compare_buffer_order (AA)
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order (AA)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, begin_phase
 
@@ -1614,7 +1614,7 @@ static void motif_buffer_order()
             write(noise);
             const BufferOrder order = compare_buffer_order(before, chunk_buffers(arr, chunks));
             println("--- AA: {} chunks: {} pairs of buffers kept, {} reversed", chunks, order.kept, order.reversed);
-            expect_eq("AA: buffers taken back in the order they were in", order.kept >= (chunks - 1) * 9 / 10, true);
+            expect_eq("AA: buffers taken back in the order they were in", buffers_in_order(order, chunks - 1), true);
         }
     }
 }

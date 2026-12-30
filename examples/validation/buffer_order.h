@@ -31,6 +31,8 @@
 #include <unordered_map> // std::unordered_map (the chunk a buffer belonged to)
 #include <vector>        // std::vector
 
+#include "chunk/config.h" // build_config::use_std_alloc
+
 namespace validation
 {
 
@@ -77,6 +79,22 @@ struct BufferOrder
         order.reversed += right->second == left->second - 1 ? 1 : 0;
     }
     return order;
+}
+
+/// @brief Whether the buffers came back in the order they were in, over @p pairs pairs of neighbours.
+/// @details One pair in ten may be lost (two batches). Past its budget the reuse list hands the
+///          surplus to the allocator: fast_allocators gives it back in order, malloc gives other
+///          buffers. A std-alloc build can only require that they are not reversed.
+[[nodiscard]] inline bool buffers_in_order(const BufferOrder& order, long pairs)
+{
+    if constexpr (shrink_array::build_config::use_std_alloc)
+    {
+        return order.reversed <= pairs / 10;
+    }
+    else
+    {
+        return order.kept >= pairs * 9 / 10;
+    }
 }
 
 } // namespace validation

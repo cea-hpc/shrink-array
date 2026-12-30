@@ -104,7 +104,7 @@
 #include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
 #include "chunk/internal/deferred_op_pool.h"        // OpRegistry, CtxRegistry (case 7)
 
-#include "buffer_order.h"       // chunk_buffers, compare_buffer_order (case 11)
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order (case 11)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 
@@ -482,13 +482,13 @@ static void check_buffer_order(const char* size, long chunks, double constant)
     clear_all_reuse_lists();
     const auto csz   = static_cast<long>(Array<double>(1).chunk_size());
     const long count = chunks * csz;
-    const long want  = (chunks - 1) * 9 / 10; // a pair is lost between two batches
 
     const auto report = [&](const char* what, const BufferOrder& order)
     {
         println("[{}]      buffer order, {} array, constant {}, {}: {} pairs kept, {} reversed, of {}", variant_name(),
                 size, constant, what, order.kept, order.reversed, chunks - 1);
-        expect(order.kept >= want, "buffers taken back in the order they were in", order.kept, want);
+        expect(buffers_in_order(order, chunks - 1), "buffers taken back in the order they were in", order.kept,
+               chunks - 1);
     };
 
     std::vector<const void*> before;
