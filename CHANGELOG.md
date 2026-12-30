@@ -100,6 +100,8 @@ the tag's checksum to the recipe.
   compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
 - CI: a ThreadSanitizer false positive in `tbb_validation`, the end of a library team's oneTBB task
   against a new `task_arena` at the same address, is suppressed (`tsan_tbb.supp`).
+- Spack recipe: with Spack 1.0, an install with the default `sizes` stopped on an error (the default,
+  `256,1024`, came as one value).
 - CI: the nightly's coverage tests ran into their timeouts (2 to 17 of them a night, on the slower
   runners) under a green job. They are dealt to three jobs, with 2 hours a test, and a test that
   fails now fails its job; one report is made of the three.
