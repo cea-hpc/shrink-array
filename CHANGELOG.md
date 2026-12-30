@@ -79,12 +79,16 @@ the tag's checksum to the recipe.
   the read-modify-writes of `zero`, whose body was passed by value, take 58 % less at 1 thread.
 - The library's system calls are in three internal headers, `os_memory.h`, `os_process.h` and
   `os_diagnostics.h`, but for the interposition of libgomp's entry points (`gomp_region_end.cpp`).
-  `tc_allocator.h` no longer declares `fast_alloc::page_size()`: it is `fast_alloc::os::page_size()`.
+  `fast_alloc::page_size()` (`tc_allocator.h`) is deprecated: use `fast_alloc::os::page_size()`.
 - An element write asks OpenMP for the thread number only, no longer for the nesting level too (GCC,
   builds without OMPT): 3 to 7 % less time per write at 1 thread.
 - A destroyed array gives its buffers back last chunk first, so that the next array takes them in
   increasing addresses. They came back reversed, and a sequential read of the new array took up to
   2.7 times longer (Ryzen 9900X, 1 thread: 1.8 against 0.64 ns an element).
+- A compression pass gives the buffers back last chunk first too: an array compressed, then written
+  again, gets them in increasing addresses, and its sequential reads keep their speed (`pattern`,
+  chunks compressed to motifs: 1.74 against 2.14 ns an element, Ryzen 9900X, 1 thread).
+  `pool_accounting_validation` and `pattern_validation` check the order.
 
 ### Fixed
 
@@ -96,6 +100,9 @@ the tag's checksum to the recipe.
   compilers that held 395): it now counts the pages, and keeps the peaks of those machines apart.
 - CI: a ThreadSanitizer false positive in `tbb_validation`, the end of a library team's oneTBB task
   against a new `task_arena` at the same address, is suppressed (`tsan_tbb.supp`).
+- CI: the nightly's coverage tests ran into their timeouts (2 to 17 of them a night, on the slower
+  runners) under a green job. They are dealt to three jobs, with 2 hours a test, and a test that
+  fails now fails its job; one report is made of the three.
 
 ## 0.5.0 -- 2026-12-23
 
