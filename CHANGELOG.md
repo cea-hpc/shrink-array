@@ -107,6 +107,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `CHUNK_STD_ALLOC=ON`: the chunks' buffers are aligned on the element type. They were on 32 bytes
+  whatever the type, too little for `alignas(64)` and above: undefined behaviour, and a stop in the
+  check builds. The default allocator was right (`overaligned_validation`).
 - `zero::Array`: a compression pass that rank 0 ran before another thread of its team had reached the
   library was not guarded, and could lose a write that thread made during the pass. It took
   `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded

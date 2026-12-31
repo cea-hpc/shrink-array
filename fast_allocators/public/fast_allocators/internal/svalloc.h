@@ -84,13 +84,18 @@ out_of_memory(const char* what, std::size_t count, std::size_t elem, int err) no
 
 namespace detail
 {
-/// @brief @p count elements of @p elem bytes aligned on #alignment; never null
-///        for a non-zero size (out_of_memory() otherwise).
-[[nodiscard]] inline void* aligned_or_die(const char* what, std::size_t count, std::size_t elem) noexcept
+/// @brief The alignment of a buffer of T: #alignment, or T's own when it asks for more.
+template <typename T>
+inline constexpr std::size_t buffer_alignment = alignof(T) > alignment ? alignof(T) : alignment;
+
+/// @brief @p count elements of @p elem bytes aligned on @p align (a power of two, at least
+///        a pointer's size); never null for a non-zero size (out_of_memory() otherwise).
+[[nodiscard]] inline void*
+aligned_or_die(const char* what, std::size_t count, std::size_t elem, std::size_t align) noexcept
 {
     const std::size_t bytes = checked_bytes(what, count, elem);
     void*             ptr   = nullptr; // the only object posix_memalign may legally write
-    if (const int rc = posix_memalign(&ptr, alignment, bytes); rc != 0 || (ptr == nullptr && bytes != 0)) [[unlikely]]
+    if (const int rc = posix_memalign(&ptr, align, bytes); rc != 0 || (ptr == nullptr && bytes != 0)) [[unlikely]]
     {
         out_of_memory(what, count, elem, rc != 0 ? rc : ENOMEM);
     }
@@ -108,13 +113,15 @@ inline void check_malloc(const void* ptr, const char* what, std::size_t count, s
 }
 } // namespace detail
 
-/// @brief @p count elements of T, uninitialised, aligned on fast_alloc::alignment.
+/// @brief @p count elements of T, uninitialised, aligned on fast_alloc::alignment, or on
+///        alignof(T) when it is larger.
 ///        Release with svfree_align(). Never null: aborts on failure.
 template <typename T>
 [[nodiscard]] T* svalloc_align(std::size_t count) noexcept
 {
     assert(count != 0);
-    return static_cast<T*>(fast_alloc::detail::aligned_or_die("svalloc_align", count, sizeof(T)));
+    return static_cast<T*>(
+        fast_alloc::detail::aligned_or_die("svalloc_align", count, sizeof(T), detail::buffer_alignment<T>));
 }
 
 /// @brief svalloc_align(), every byte zero. The fill is a raw memset: every T
@@ -123,7 +130,8 @@ template <typename T>
 [[nodiscard]] T* svcalloc_align(std::size_t count) noexcept
 {
     assert(count != 0);
-    void* const ptr = fast_alloc::detail::aligned_or_die("svcalloc_align", count, sizeof(T));
+    void* const ptr =
+        fast_alloc::detail::aligned_or_die("svcalloc_align", count, sizeof(T), detail::buffer_alignment<T>);
     std::memset(ptr, 0, count * sizeof(T)); // count * sizeof(T) checked by aligned_or_die
     return static_cast<T*>(ptr);
 }
