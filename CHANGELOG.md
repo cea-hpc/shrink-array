@@ -118,6 +118,9 @@ the tag's checksum to the recipe.
   caller (a package, a preset, a project that includes this one) are used: the library replaced them
   with its own without a word.
   Its own flags are unchanged when none is given. `scripts/check_caller_flags.sh` checks it in the CI.
+- Clang builds: the constant block that compressed chunks share is aligned on the element type. It was
+  on 8 bytes whatever the type, and reading a compressed chunk of an `alignas(32)` type (or above)
+  crashed, with either allocator. GCC builds were right.
 - `zero::Array`: a compression pass that rank 0 ran before another thread of its team had reached the
   library was not guarded, and could lose a write that thread made during the pass. It took
   `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded
