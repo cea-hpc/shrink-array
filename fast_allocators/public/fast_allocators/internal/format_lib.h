@@ -19,17 +19,17 @@
 /**
  * @file format_lib.h
  * @brief fast_alloc::fmtlib: the text formatting library -- std where the
- *        standard library has <format>, {fmt} otherwise (libstdc++ 12).
+ *        standard library has `<format>`, {fmt} otherwise (libstdc++ 12).
  *
  * The one place that chooses. The library writes fmtlib::format,
  * fmtlib::format_to_n, fmtlib::format_string, fmtlib::formatter: the names and
- * the behaviour std::format took from {fmt}. With <format> the alias IS std,
+ * the behaviour std::format took from {fmt}. With `<format>` the alias IS std,
  * and {fmt} is neither needed nor looked for.
  *
  * {fmt} is used header-only: cmake/shrink_format.cmake finds it and defines
  * FMT_HEADER_ONLY for the library and its consumers.
  *
- * __has_include rather than __cpp_lib_format: libc++ ships a working <format>
+ * __has_include rather than __cpp_lib_format: libc++ ships a working `<format>`
  * several versions before it defines the macro.
  */
 

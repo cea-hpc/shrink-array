@@ -713,6 +713,10 @@ inline void set_sink(Sink sink, void* user = nullptr) noexcept
 }
 } // namespace fast_alloc::logging
 
+// Out of the documentation: Doxygen does not follow the fmtlib alias
+// (format_lib.h) to the formatter these specialise.
+/// @cond
+
 /// @brief fmt_arg's std::complex: "(re+imi)".
 template <typename T>
 struct fast_alloc::fmtlib::formatter<fast_alloc::logging::detail::ComplexArg<T>, char>
@@ -795,6 +799,8 @@ struct fast_alloc::fmtlib::formatter<fast_alloc::logging::detail::BytesArg<V>, c
         return it;
     }
 };
+
+/// @endcond
 
 /// @brief Log a message of level @p lvl (error, warn, info, debug, trace) on
 ///        channel @p chan: a std::format string, checked at compile time, and
