@@ -139,6 +139,8 @@
  *             the same a(i) = v changes its chunk alone.
  *          AA (one thread, threaded builds) chunks compressed to motifs, then written
  *             again, get their buffers in the order they were in (buffer_order.h).
+ *          AB the probation table alone, filled by 2^18 motifs all different: none is
+ *             registered by collision; a motif seen by two chunks still is.
  *
  *          Usage: pattern_validation [chunks]
  */
@@ -1619,6 +1621,34 @@ static void motif_buffer_order()
     }
 }
 
+/// @brief AB: the probation table, full, admits no motif seen once.
+static void probation_collisions()
+{
+    using Region                 = pattern::MotifRegion<long long>; // a type no other case uses
+    constexpr std::size_t  count = 4;
+    std::vector<long long> motif(count);
+    const auto             admit = [&](long long id, std::uint8_t tag)
+    {
+        motif = {0, id, id * 3, id ^ 0x55};
+        return Region::find_or_admit(motif.data(), count, Region::hash(motif.data(), count), tag) != nullptr;
+    };
+    // 2^18 motifs, all different, each from another chunk than the one before: four per entry.
+    // With 8 check bits about 800 were registered; with 24, one run in 80 would register one, and
+    // the hashes are the same at every run.
+    long admitted = 0;
+    for (long long id = 1; id <= (1LL << 18); ++id)
+    {
+        admitted += admit(id, static_cast<std::uint8_t>(1 + (id % 255))) ? 1 : 0;
+    }
+    expect_eq("AB: motifs seen once registered", admitted, 0);
+    expect_eq("AB: entries", static_cast<long>(Region::entries()), 0);
+
+    // The rule itself: not the same chunk again, but another one.
+    expect_true("AB: first sighting refused", !admit(-7, 1));
+    expect_true("AB: the same chunk again refused", !admit(-7, 1));
+    expect_true("AB: another chunk admitted", admit(-7, 2));
+}
+
 int run(int argc, char** argv)
 {
     Runtime::init(true);
@@ -1676,6 +1706,7 @@ int run(int argc, char** argv)
     motif_region_full<unsigned short>("unsigned short");
     pattern_contracts<int>("int");
     motif_buffer_order();
+    probation_collisions();
     pass_replays_deferred_writes();
     late_pass_survives(argv[0]);
     if constexpr (build_config::any_check)

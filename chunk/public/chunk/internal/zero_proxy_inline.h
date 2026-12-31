@@ -676,7 +676,7 @@ void zero::Proxy<T>::apply_compound_operation(BinaryOp op, InT<U> operand)
                 }
             }
         }
-        else if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
+        else if constexpr (!internal::zero_absorbs_v<T>)
         {
             if (!op_keeps_value(op, zero, operand))
             {

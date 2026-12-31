@@ -33,7 +33,7 @@
 #include "chunk/internal/chunk_stats.h"         // inc_chunk_* / add_chunk_* (CHUNK_STATS)
 #include "chunk/internal/type_state.h"          // TypeState:: candidate lists (dependent calls)
 #include "chunk/internal/zero_proxy.h"          // Proxy<T>: the compression pass's proxy
-#include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team, pmp::in_application_phase
+#include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*, pmp::team
 #include "chunk/internal/pool_ledger.h"         // CHUNK_LEDGER_*
 #include "chunk/internal/block_pass_precheck.h" // claim_candidates
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
@@ -261,15 +261,18 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
 
     // The ranks that may hold work, NOT omp_get_max_threads(): that one is the
     // size of the NEXT region. With OMP_NUM_THREADS=1 it is 1 inside a team
-    // opened with num_threads(4): the pass would run unguarded and fold chunks
-    // under their writers. The bound never falls below one past the highest
-    // rank seen (chunk_rank_bound()).
+    // opened with num_threads(4). The bound never falls below one past the
+    // highest rank seen (chunk_rank_bound()).
     const int max_thr = CHUNK_PMP_RANK_BOUND;
-    // Other threads may write the candidates: a team of more than one, or --
-    // std backend -- an application phase, whose threads no team counts (a
-    // team of one there still has the application's writers around it). Taken
-    // once: the start() below and its finish() at the end must agree.
-    const bool guarded = trigger_proxy != nullptr && (max_thr > 1 || pmp::in_application_phase());
+    // Other threads may write the candidates: ranks seen besides this one, or an
+    // active region -- a thread of its team that has not reached the library yet
+    // is in no bound, and may arrive while this pass scans
+    // (late_rank_pass_validation); std backend: an application phase too, whose
+    // threads no team counts (in_parallel() there). The bound is read here,
+    // before any barrier, so it cannot stand for the team on its own: start()
+    // reads its own after its barrier. Taken once: the start() below and its
+    // finish() at the end must agree.
+    const bool guarded = trigger_proxy != nullptr && (max_thr > 1 || CHUNK_PMP_IN_PARALLEL_REGION);
 
     if (guarded)
     {
@@ -283,7 +286,7 @@ void zero::ChunkFastCompPolicy<T, Derived, Enabled>::make_block_compression(int 
     }
     else if (trigger_proxy != nullptr)
     {
-        // One rank and no application phase: no other thread can write, nor flush.
+        // One rank and no active region: no other thread can write, nor flush.
         // This pass bypasses start() and its flush early-out: check builds trip if
         // a flush is in progress all the same (zero_proxy_inline.h, the replay bodies).
         check_no_flush_outside_start<Proxy<T>>("zero::make_block_compression, unguarded");

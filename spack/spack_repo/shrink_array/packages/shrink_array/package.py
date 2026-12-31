@@ -103,6 +103,9 @@ class ShrinkArray(CMakePackage):
     depends_on("c", type="build")
     depends_on("cmake@3.20:", type="build")
     depends_on("tbb", when="+tbb")
+    # GCC 12's libstdc++ has no <format>: {fmt}, header-only, in the installed
+    # headers too.
+    depends_on("fmt@8.1:", when="%gcc@12")
     # shrink_bench compresses its reference data (find_package(BZip2 REQUIRED));
     # with libzstd, much faster (SHRINK_BENCH_ZSTD, found when present).
     depends_on("bzip2", when="+examples")
@@ -118,9 +121,11 @@ class ShrinkArray(CMakePackage):
     # Linux only: membarrier, madvise, mincore, /proc.
     requires("platform=linux", msg="shrink-array relies on Linux system calls and /proc")
 
-    # C++20 on main and develop (GCC 13 and Clang 18 are the oldest tested),
+    # C++20 on main and develop (GCC 12, for the library alone, and Clang 18 are the oldest tested),
     # C++23 on cpp23 (deducing this: GCC 14, Clang 18).
-    conflicts("%gcc@:12", msg="shrink-array needs GCC 13 or later")
+    conflicts("%gcc@:11", msg="shrink-array needs GCC 12 or later")
+    conflicts("%gcc@12", when="@:0.5.0", msg="shrink-array 0.5.0 and before need GCC 13 or later")
+    conflicts("%gcc@12", when="+examples", msg="the examples need GCC 13 or later (<format>)")
     conflicts("%gcc@:13", when="@cpp23", msg="the cpp23 branch needs GCC 14 or later (C++23)")
     conflicts("%clang@:17", msg="shrink-array needs Clang 18 or later")
     conflicts("%nvhpc", when="@cpp23", msg="nvc++ has no C++23")

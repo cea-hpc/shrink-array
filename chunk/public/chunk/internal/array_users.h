@@ -36,6 +36,11 @@
 // The teardown reads it (only()): inside a region, an array that only the
 // calling rank has used takes the own-rank path; any other takes the
 // sequential-point path.
+//
+// That path, inside a region, is legal only while the rest of the team leaves
+// the arrays alone (`omp single`, the others at its barrier): it erases from
+// every rank's candidate list, a std::vector its rank appends to with no lock.
+// Check builds hold an ExclusiveStep for its duration (exclusive_step.h).
 
 #include <atomic>  // std::atomic
 #include <cstddef> // std::size_t
@@ -64,28 +69,7 @@ class ArrayUsers
     }
 
     /// @brief Rank @p rank queues a chunk of array @p array_id, or defers a write to it.
-    static void note(int array_id, int rank) noexcept
-    {
-        if (array_id < 0) [[unlikely]]
-        {
-            return;
-        }
-        auto&     users = table[static_cast<std::size_t>(array_id)];
-        const int mine  = rank + 1;
-        int       seen  = users.load(std::memory_order_relaxed);
-        if (seen == mine || seen == several) [[likely]]
-        {
-            return;
-        }
-        if (seen == none && users.compare_exchange_strong(seen, mine, std::memory_order_relaxed))
-        {
-            return;
-        }
-        if (seen != mine)
-        {
-            users.store(several, std::memory_order_relaxed);
-        }
-    }
+    static void note(int array_id, int rank) noexcept;
 
     /// @brief Mark array @p array_id as used by several ranks, whatever was noted.
     static void mark_shared(int array_id) noexcept
@@ -105,15 +89,7 @@ class ArrayUsers
 
     /// @brief Has no rank other than @p rank queued a chunk of array @p array_id
     ///        or deferred a write to it?
-    [[nodiscard]] static bool only(int array_id, int rank) noexcept
-    {
-        if (array_id < 0 || static_cast<std::size_t>(array_id) >= table.size())
-        {
-            return false;
-        }
-        const int seen = table[static_cast<std::size_t>(array_id)].load(std::memory_order_relaxed);
-        return seen == none || seen == rank + 1;
-    }
+    [[nodiscard]] static bool only(int array_id, int rank) noexcept;
 
   private:
     static constexpr int none    = 0;  ///< no rank yet (a row's initial value)
@@ -128,3 +104,5 @@ template <typename ChunkT>
 StableTable<std::atomic<int>>& ArrayUsers<ChunkT>::table = ArrayUsers<ChunkT>::table_storage_.value;
 
 } // namespace shrink_array::internal
+
+#include "chunk/internal/array_users_inline.h" // the template bodies

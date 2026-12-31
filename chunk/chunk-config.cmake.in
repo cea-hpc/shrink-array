@@ -5,6 +5,10 @@ find_dependency(Threads)
 if(@CHUNK_OMP@)
   find_dependency(OpenMP)
 endif()
+# Built with a standard library without <format> (GCC 12).
+if(@SHRINK_NEEDS_FMT@)
+  find_dependency(fmt)
+endif()
 if(NOT @CHUNK_STD_ALLOC@)
   # The fast_allocators installed with this package first: found through
   # shrink_array_DIR alone (no CMAKE_PREFIX_PATH), and never another

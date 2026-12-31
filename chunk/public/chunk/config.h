@@ -596,6 +596,24 @@ struct OMPTcc<true>
     }
 };
 
+/// @brief The observation of the regions suspended for a scope, an exception included: a
+///        suspension left behind would stop the automatic passes for the rest of the program.
+template <bool Enabled>
+class ObservationPause
+{
+  public:
+    ObservationPause() noexcept
+    {
+        OMPTcc<Enabled>::update(false);
+    }
+    ~ObservationPause()
+    {
+        OMPTcc<Enabled>::update(true);
+    }
+    ObservationPause(const ObservationPause&)            = delete;
+    ObservationPause& operator=(const ObservationPause&) = delete;
+};
+
 /// @brief Run-time switch of the NaN check on written values (do_check
 ///        builds; this primary is the always-off stand-in for the others).
 template <bool Enabled>

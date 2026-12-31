@@ -79,12 +79,13 @@ path of every element.
   holds a freed table (the technique of `zero_any`'s registry).
 - **Admission.** Registering every distinct shape would make random data cost more. A motif is
   registered the **second** time it is seen, **by another chunk**: the first sighting only
-  records, in a probation table of 64 Ki entries of 16 bits, 8 more bits of its hash and an
+  records, in a probation table of 64 Ki entries of 32 bits, 24 more bits of its hash and an
   8-bit tag of the chunk. The same chunk seen again with the same contents (random data
   rewritten unchanged) stays on probation: a motif used by only one chunk saves nothing. A collision
-  costs a missed or a useless entry, never a wrong value. With 8 bits instead of 16, the
-  dynamic validation found random chunks registering their own motif by collision, one first
-  sighting in a few hundred.
+  costs a missed or a useless entry, never a wrong value. The check bits
+  matter: with 8 of them, one random chunk in 256 registered its own motif by collision, and an
+  array rewritten with random data at each phase kept those motifs until the next reclaim (77 % of
+  the array's size after 200 phases).
 - **Reclaim.** `pattern::Array<T>::reclaim_second_values()`, at a sequential point: the
   constants as `zero_any` does, then the motifs no chunk points at; their identifiers are reused, the
   index is rebuilt and the probation table cleared. A segment left without a motif goes back to

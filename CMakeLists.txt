@@ -1298,7 +1298,11 @@ endif()
 
 # Examples, benchmarks and validation harnesses: top level by default
 # (SHRINK_ARRAY_BUILD_EXAMPLES), never imposed on a consuming project.
-if(SHRINK_ARRAY_BUILD_EXAMPLES)
+# They include <format>: with GCC 12 (cmake/shrink_format.cmake) the libraries only.
+if(SHRINK_ARRAY_BUILD_EXAMPLES AND SHRINK_NEEDS_FMT)
+    message(WARNING "The examples and validation harnesses need <format> (GCC 13 or later): not built, the libraries only. "
+                    "-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF removes this warning.")
+elseif(SHRINK_ARRAY_BUILD_EXAMPLES)
     # shrink-build-stamp: [build] line in the validation binaries, `check` target
     include(${PROJECT_SOURCE_DIR}/cmake/shrink_build_stamp.cmake)
     # The optimised libm (above): every executable from here on, no library.

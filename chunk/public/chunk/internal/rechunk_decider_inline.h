@@ -26,12 +26,12 @@
 #include <cstdint>   // std::int64_t, std::uint64_t
 #include <cstdio>    // std::FILE (print_rechunk_log)
 #include <cstring>   // std::strcmp (the settled verdicts)
-#include <format>    // std::format (the advisor table's title)
 #include <new>       // std::bad_alloc (a re-chunk given up)
 #include <optional>  // std::optional (timed_rechunk)
 #include <print>     // std::println (print_rechunk_log)
 #include <string>    // std::string
 
+#include "fast_allocators/internal/format_lib.h"      // fmtlib::format_to_n (the advisor table's title)
 #include "chunk/rechunk_decider.h"                    // the declarations these bodies belong to
 #include "chunk/chunk_size_advisor.h"                 // ChunkSizeAdvisor, ChunkSizeReport
 #include "chunk/config.h"                             // build_config::chunk_dynamic, alloc_affinity_min_bytes
@@ -321,8 +321,9 @@ inline bool RechunkDecider::observe(const void* key, int tick, const ChunkSizeRe
         if (logging::enabled(logging::Channel::rechunk, logging::Level::debug))
         {
             char       next[48] = "";
-            const auto res      = std::format_to_n(next, sizeof(next) - 1, ", next look in {} ticks", hist.backoff);
-            *res.out            = '\0';
+            const auto res =
+                fast_alloc::fmtlib::format_to_n(next, sizeof(next) - 1, ", next look in {} ticks", hist.backoff);
+            *res.out = '\0';
             CHUNK_LOG(
                 debug, rechunk,
                 "decide {}: wait ({}) S={} best={} gain {:.1f} MB (meta {:.1f} + data {:.1f}; cur {:.1f} MB, data "
@@ -581,7 +582,11 @@ bool RechunkDecider::consider(Arr& arr, int tick, int iter, const char* name)
         {
             if (traced && logging::enabled(logging::Channel::advisor, logging::Level::debug))
             {
-                ChunkSizeAdvisor<T>::log(rep, std::format("{} tick {} iter {}", name, tick, iter).c_str());
+                std::array<char, 96> title{};
+                const auto           written = fast_alloc::fmtlib::format_to_n(title.data(), title.size() - 1,
+                                                                               "{} tick {} iter {}", name, tick, iter);
+                *written.out                 = '\0';
+                ChunkSizeAdvisor<T>::log(rep, title.data());
             }
         }
 

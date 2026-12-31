@@ -63,7 +63,9 @@ il invalide les proxys du tableau.
 | référence brute | `operator()(i)` (non const) | un `T&` dans le tampon : **seulement sur un chunk matérialisé**, contourne la bibliothèque |
 | préallocation | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | matérialise le chunk de l'élément `i` s'il est compressé, en gardant ce qu'il lit (`T{}`, ou la seconde valeur à laquelle il était compressé) ; la boucle qui suit peut alors écrire par `operator()(i)`. Sans cet appel, `a(i) = v` sur un chunk compressé est hors contrat : les builds de contrôle (Debug, `CHUNK_CHECK_OPTIM`) s'y arrêtent ; en release, l'écriture provoque une faute, sauf sur un chunk à motif de `pattern::Array`, où elle change en silence tous les chunks de même motif. Appelable dans une région parallèle, chaque thread sur ses propres chunks (`rank` : celui du thread appelant, sa réserve de tampons) |
 | agrandir, réduire **(S)** | `resize(n)`, `reserve(n)`, `clear()`, `shrink_to_fit()` | `shrink_to_fit()` replie aussi chaque chunk devenu constant ; un `n` négatif (ici et au constructeur) lève `std::length_error`, comme `std::vector` |
+| capacité | `reserve(n)` puis `push_back(v)` | la place dure jusqu'au prochain `resize()`, `assign()` ou `clear()`, qui ramènent le stockage à la taille demandée (`std::vector` garde sa capacité) : réserver après eux |
 | ajout | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** seulement au-delà de la capacité, qui double alors |
+| destruction | `~Array()` | **(S)** pour un tableau que plusieurs threads ont écrit ; un thread peut détruire dans une région un tableau de travail qui lui est propre |
 | remplacement **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | itération | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | itérateurs const à accès aléatoire, par valeur |
 | compression **(S)** | `compress()` | une passe de compression complète, immédiate : les chunks en file, puis une relecture de tout le tableau pour les chunks constants qu'aucune écriture n'avait mis en file. Dans une région parallèle, `zero::Array` et `zero_any::Array` (chaque thread sur son propre tableau) : pas de relecture, les chunks que ce thread a mis en file. `zero_or_value::Array` : toute l'équipe l'appelle sur le même tableau, se partage la relecture, et laisse les chunks en file à la passe suivante ; aucun autre thread ne doit écrire dans le tableau tant que toute l'équipe n'en est pas revenue. Avec `CHUNK_PHASES=between`, il ne fait rien dans une région. `make_block_compression()` prend les chunks en file sans relecture, et est refusé dans une région. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) prend les chunks en file de tous les tableaux, sans relecture |
@@ -274,7 +276,8 @@ différée dans une région par un thread qui n'a pas appelé `begin_parallel_ph
 Les threads créés par l'application (`std::thread`, TBB) demandent le backend std
 (`CHUNK_THREADS=std`) : chaque thread qui écrit appelle `begin_parallel_phase()` avant sa
 première écriture, et un seul thread appelle `finalize_parallel_phase()` une fois qu'ils se sont
-arrêtés. `shrink_array::tbb::parallel_for` fait les deux appels pour une boucle TBB ; l'en-tête
+arrêtés. Hors d'une phase, un seul thread écrit à la fois : un second, avant une fin de phase ou la
+fin du premier, arrête le programme, dans tous les builds. `shrink_array::tbb::parallel_for` fait les deux appels pour une boucle TBB ; l'en-tête
 est installé avec les autres, et le programme lie TBB lui-même (la bibliothèque, non). Son premier
 appel confie aussi les équipes de la bibliothèque (le vidage et la passe de compression de
 `finalize_parallel_phase()`, un rechunk, une initialisation parallèle) aux threads de TBB plutôt

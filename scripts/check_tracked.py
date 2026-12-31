@@ -49,6 +49,7 @@ reports as "Skipped", outside a git checkout: an archive has no list to check)
 """
 
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -125,6 +126,7 @@ def main():
 
     def verdict(where, named, candidates):
         """The first candidate that exists decides; none: missing (unless generated)."""
+        candidates = [posixpath.normpath(c) for c in candidates]  # fast_allocators/../cmake/x
         for c in candidates:
             if c in tracked:
                 return

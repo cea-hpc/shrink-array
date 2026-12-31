@@ -52,7 +52,8 @@
 //   entirely -- two keys of ValueLess for zero_or_value. With operator< for the
 //   order, the aggregate's two values would be one key, and one of the arrays
 //   would keep its buffers: CHUNK_VALUE_IDENTITY writes less(). The same with a
-//   long double NaN and 1.0.
+//   long double NaN and 1.0, with an aggregate whose member is NaN, and with a
+//   std::array of the aggregate.
 //
 //   Every case compares each element's bytes with a std::vector reference
 //   (memcmp: the property is the bits, not ==), and no uniform chunk may keep a
@@ -61,6 +62,7 @@
 // Every static chunk size, at 1 and 8 threads. Exit 0 = every check holds.
 
 #include <algorithm> // std::ranges::copy
+#include <array>     // std::array
 #include <cmath>     // std::signbit, std::isnan
 #include <complex>   // std::complex
 #include <cstdint>   // std::uint64_t
@@ -95,6 +97,14 @@ struct Vec3
     double y;
 
     double z;
+};
+
+/// An aggregate without a ValueIdentity specialisation: its operator== and operator<.
+struct Plain
+{
+    auto operator<=>(const Plain&) const = default;
+
+    double x;
 };
 } // namespace validation::signed_zero_validation
 
@@ -429,7 +439,7 @@ static int run_type(const char* type_name)
 /// only in the sign of a zero, each filled with its own and compressed: every
 /// chunk of both must compress, and read back bit for bit.
 template <typename T>
-static int run_second_value_keys(const char* type_name, const T& sa, const T& sb)
+static int run_second_value_keys(const char* type_name, const T& sa, const T& sb, bool a_folds = true)
 {
     if constexpr (!requires(Array<T> a, const T& v) { a.set_second_value(v); })
     {
@@ -463,7 +473,7 @@ static int run_second_value_keys(const char* type_name, const T& sa, const T& sb
         }
         int fails = verify(type_name, "second-value-keys a", a, std::vector<T>(static_cast<std::size_t>(n), sa)) +
                     verify(type_name, "second-value-keys b", b, std::vector<T>(static_cast<std::size_t>(n), sb));
-        if (kept_a != 0 || kept_b != 0)
+        if ((a_folds && kept_a != 0) || kept_b != 0)
         {
             println("[{}/{}] FAIL second-value-keys: {} + {} of {} chunks kept a buffer (two second values "
                     "one key?)",
@@ -580,6 +590,9 @@ int run(int argc, char** argv)
     fails += run_type<Vec3>("Vec3");
     fails += run_second_value_keys<std::complex<double>>("complex<double>", {1.0, -0.0}, {1.0, 0.0});
     fails += run_second_value_keys<Vec3>("Vec3", Vec3{1.0, -0.0, 2.0}, Vec3{1.0, 0.0, 2.0});
+    // A std::array of them: its operator< would make one key of the two.
+    fails += run_second_value_keys<std::array<Vec3, 2>>("array<Vec3>", {Vec3{1.0, 0.0, 2.0}, Vec3{3.0, 0.0, 4.0}},
+                                                        {Vec3{1.0, 0.0, 2.0}, Vec3{3.0, -0.0, 4.0}});
     // long double: a NaN second value is a key of its own, not equivalent to every other key
     // (as it would be with a < b alone): the array declared after it reads its own value back.
     {
@@ -593,6 +606,12 @@ int run(int argc, char** argv)
         chunk_config::CheckNaN<chunk_config::do_check>::update(false); // NaNs on purpose, as run_nan()
         fails += run_second_value_keys<long double>("long double NaN", lnan, 1.0L);
         fails += run_second_value_keys<long double>("long double NaN second", 1.0L, lnan);
+        // An aggregate with a NaN member: never equal to itself, so never compressed, but a key
+        // of its own.
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        fails += run_second_value_keys<Plain>("aggregate NaN", Plain{nan}, Plain{1.0}, false);
+        fails += run_second_value_keys<std::array<Plain, 2>>("array of aggregates NaN", {Plain{1.0}, Plain{nan}},
+                                                             {Plain{1.0}, Plain{2.0}}, false);
     }
     fails += run_nan();
     fails += run_compound_on_zero();
