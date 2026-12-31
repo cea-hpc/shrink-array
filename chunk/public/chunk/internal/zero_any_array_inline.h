@@ -288,6 +288,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     // still-compressed (see ParallelSupportCommon::flush_pending_deferred_ops).
     // Inside a region, a work array of this thread's: this rank's structures only.
     const bool own_rank = this->teardown_on_own_rank(array_id_);
+    [[maybe_unused]] const typename internal::ArrayUsers<ChunkType>::SharedTeardown shared_teardown(own_rank);
     this->flush_pending_deferred_ops(/*force=*/true, own_rank);
     probe.mark(internal::TeardownStep::flush);
 

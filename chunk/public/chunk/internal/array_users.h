@@ -36,12 +36,22 @@
 // The teardown reads it (only()): inside a region, an array that only the
 // calling rank has used takes the own-rank path; any other takes the
 // sequential-point path.
+//
+// That path, inside a region, is legal only while the rest of the team leaves
+// the arrays alone (`omp single`, the others at its barrier): it erases from
+// every rank's candidate list, a std::vector its rank appends to with no lock.
+// Check builds arm SharedTeardown for its duration, and note() stops the program
+// when another rank queues a chunk or defers a write of the type meanwhile. Only
+// an overlap that happens is seen: no message does not prove the program right.
 
 #include <atomic>  // std::atomic
 #include <cstddef> // std::size_t
 
-#include "chunk/internal/immortal.h"     // Immortal: statics safe for global arrays
-#include "chunk/internal/stable_table.h" // StableTable: read while another thread registers an array
+#include "chunk/config.h"                   // build_config::any_check
+#include "chunk/internal/immortal.h"        // Immortal: statics safe for global arrays
+#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_IN_PARALLEL_REGION, CHUNK_PMP_THREAD_RANK
+#include "chunk/internal/stable_table.h"    // StableTable: read while another thread registers an array
 
 namespace shrink_array::internal
 {
@@ -64,28 +74,7 @@ class ArrayUsers
     }
 
     /// @brief Rank @p rank queues a chunk of array @p array_id, or defers a write to it.
-    static void note(int array_id, int rank) noexcept
-    {
-        if (array_id < 0) [[unlikely]]
-        {
-            return;
-        }
-        auto&     users = table[static_cast<std::size_t>(array_id)];
-        const int mine  = rank + 1;
-        int       seen  = users.load(std::memory_order_relaxed);
-        if (seen == mine || seen == several) [[likely]]
-        {
-            return;
-        }
-        if (seen == none && users.compare_exchange_strong(seen, mine, std::memory_order_relaxed))
-        {
-            return;
-        }
-        if (seen != mine)
-        {
-            users.store(several, std::memory_order_relaxed);
-        }
-    }
+    static void note(int array_id, int rank) noexcept;
 
     /// @brief Mark array @p array_id as used by several ranks, whatever was noted.
     static void mark_shared(int array_id) noexcept
@@ -105,19 +94,37 @@ class ArrayUsers
 
     /// @brief Has no rank other than @p rank queued a chunk of array @p array_id
     ///        or deferred a write to it?
-    [[nodiscard]] static bool only(int array_id, int rank) noexcept
+    [[nodiscard]] static bool only(int array_id, int rank) noexcept;
+
+    /// @brief Check builds: marks, for a scope, the teardown inside a region of an array that
+    ///        other ranks have used too (it walks every rank's structures). See note().
+    class SharedTeardown
     {
-        if (array_id < 0 || static_cast<std::size_t>(array_id) >= table.size())
+      public:
+        /// @param own_rank the teardown touches the calling rank's structures only: nothing to mark.
+        explicit SharedTeardown([[maybe_unused]] bool own_rank) noexcept;
+        SharedTeardown(const SharedTeardown&)            = delete;
+        SharedTeardown& operator=(const SharedTeardown&) = delete;
+        SharedTeardown(SharedTeardown&&)                 = delete;
+        SharedTeardown& operator=(SharedTeardown&&)      = delete;
+        ~SharedTeardown()
         {
-            return false;
+            if (armed_)
+            {
+                shared_teardown.store(none, std::memory_order_release);
+            }
         }
-        const int seen = table[static_cast<std::size_t>(array_id)].load(std::memory_order_relaxed);
-        return seen == none || seen == rank + 1;
-    }
+
+      private:
+        bool armed_ = false; ///< this scope set the mark
+    };
 
   private:
     static constexpr int none    = 0;  ///< no rank yet (a row's initial value)
     static constexpr int several = -1; ///< more than one rank; a single rank r is r + 1
+
+    /// The rank (r + 1) inside a SharedTeardown scope, or none.
+    static inline constinit std::atomic<int> shared_teardown{0};
 
     static inline constinit Immortal<StableTable<std::atomic<int>>> table_storage_{};
     static StableTable<std::atomic<int>>&                           table; // defined below the class (nvc++)
@@ -128,3 +135,5 @@ template <typename ChunkT>
 StableTable<std::atomic<int>>& ArrayUsers<ChunkT>::table = ArrayUsers<ChunkT>::table_storage_.value;
 
 } // namespace shrink_array::internal
+
+#include "chunk/internal/array_users_inline.h" // the template bodies

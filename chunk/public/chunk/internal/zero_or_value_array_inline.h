@@ -502,6 +502,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
     // point that frees chunks must not trust it (as rechunk, swap, zero_any).
     // Inside a region, a work array of this thread's: this rank's structures only.
     const bool own_rank = this->teardown_on_own_rank(Proxy<T>::array_registry->get_array_id(this->registry_key()));
+    [[maybe_unused]] const typename internal::ArrayUsers<Chunk<T>>::SharedTeardown shared_teardown(own_rank);
     // rechunk=debug, tmp teardown only (armed by rechunk_to): the split's marks
     // (teardown_probe.h; as zero_any::ArrayImpl::clear_core()).
     auto& probe = internal::teardown_probe();

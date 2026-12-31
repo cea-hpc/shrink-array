@@ -94,6 +94,9 @@ the tag's checksum to the recipe.
   again, gets them in increasing addresses, and its sequential reads keep their speed (`pattern`,
   chunks compressed to motifs: 1.74 against 2.14 ns an element, Ryzen 9900X, 1 thread).
   `pool_accounting_validation` and `pattern_validation` check the order.
+- Documentation: destroying an array that several threads have written is a sequential point, as
+  `clear()` is. Check builds stop when another thread queues a chunk, or defers a write, during
+  such a destruction inside a region.
 
 ### Fixed
 

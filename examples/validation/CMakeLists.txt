@@ -120,6 +120,8 @@
 #                           And the whole team at once: each thread builds,
 #                           fills and destroys work arrays of its own while
 #                           the team writes a shared one (the cold-path lock).
+#                           A shared array destroyed under `omp single`; a write
+#                           during such a teardown stops a check build.
 #   bulk_write_team_validation the whole-array writes that take a team of
 #                           their own outside a region (copy construction and
 #                           assignment, assign, resize(n, val), a shrinking

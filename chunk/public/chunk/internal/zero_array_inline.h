@@ -175,6 +175,7 @@ void zero::Array<T, IntType>::clear_core()
     // Inside a region, a work array of this thread's: this rank's structures only.
     const int  array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
     const bool own_rank = this->teardown_on_own_rank(array_id);
+    [[maybe_unused]] const typename internal::ArrayUsers<Chunk<T>>::SharedTeardown shared_teardown(own_rank);
     // rechunk=debug, tmp teardown only (armed by rechunk_to): the split's marks
     // (teardown_probe.h; the same steps as zero_any::ArrayImpl::clear_core()).
     auto& probe = internal::teardown_probe();
