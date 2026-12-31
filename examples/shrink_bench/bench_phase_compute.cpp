@@ -17,6 +17,7 @@
 /// @file bench_phase_compute.cpp
 /// @brief The main compute loop's parallel region. See bench_phases.h.
 
+#include <cstdint> // std::int64_t
 #include <cstdlib> // std::abs (int)
 #include <cmath>   // std::cos, std::sin, std::sqrt
 #include <complex> // ComplexDouble (std::complex) arithmetic
@@ -42,22 +43,22 @@
 // the index. CHUNK_BENCH_ULONG_BANDS sets the count (default 4096, the order a
 // real workload reaches); 0 means no bound, i.e. one value per 256-index band
 // for the whole array, which is what the registry stress runs want.
-static const unsigned long bench_ulong_mask = []
+static const std::uint64_t bench_ulong_mask = []
 {
-    const long bands = shrink_array::env_number<long>("CHUNK_BENCH_ULONG_BANDS", 4096);
+    const std::int64_t bands = shrink_array::env_number<std::int64_t>("CHUNK_BENCH_ULONG_BANDS", 4096);
     if (bands <= 0)
     {
-        return ~0UL; // unbounded
+        return ~std::uint64_t{0}; // unbounded
     }
     // Bands are 256 indices wide (the |0xFF, &~0x0F arithmetic below), so the
     // mask has to cover bands * 256 indices, rounded up to a power of two.
-    const unsigned long span = static_cast<unsigned long>(bands) * 256UL;
-    unsigned long       mask = 1;
+    const std::uint64_t span = static_cast<std::uint64_t>(bands) * std::uint64_t{256};
+    std::uint64_t       mask = 1;
     while (mask < span)
     {
         mask <<= 1U;
     }
-    return mask - 1UL;
+    return mask - std::uint64_t{1};
 }();
 
 void bench_phase_compute(BenchArrays&            bench_arr,
@@ -67,7 +68,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                          const std::vector<Int>& array_threshold1,
                          const std::vector<Int>& array_threshold2,
                          double&                 val_sum_out,
-                         long&                   long_val_sum_out,
+                         std::int64_t&           long_val_sum_out,
                          double&                 v_real_out,
                          double&                 v_im_out)
 {
@@ -93,10 +94,10 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
     // Zero-initialised: the reduction accumulates here, then lands on the
     // caller's running totals at the end of the function.
-    double val_sum      = 0;
-    long   long_val_sum = 0;
-    double v_real       = 0;
-    double v_im         = 0;
+    double       val_sum      = 0;
+    std::int64_t long_val_sum = 0;
+    double       v_real       = 0;
+    double       v_im         = 0;
 
     // The accumulators are SHARED in the region; each loop that adds to them
     // adds a per-thread partial into them atomically at the end of the thread's
@@ -134,7 +135,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             // substituted for a select", the calls may not be speculated.
             team.for_static<Int>(
                 begin, start0,
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     const Int offset = i - begin;
 
@@ -164,7 +165,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
             team.for_static<Int>(
                 begin, start0,
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     const Int offset = i - begin;
 
@@ -237,7 +238,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             // ("cannot vectorize early exit loop with more than one early exit").
             team.for_static<Int>(
                 end0, std::min(end0 + 256, sz),
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     if (i % 3 == 0)
                     {
@@ -284,7 +285,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             {
                 team.for_static_chunks<Int>(
                     sched_base, end0, bench_par::block(sched_blk),
-                    [&](const Int i) __attribute__((always_inline))
+                    [&](const Int i) BENCH_INLINE_LAMBDA
                     {
                         if (i < start0) // alignment head: same trip count in every loop
                         {
@@ -322,9 +323,9 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                             ++array_int[i];
                             array_int[i] = std::abs(array_int[i]);
 
-                            array_long[i] = static_cast<long>(i);
-                            array_long[i] += 1L;
-                            array_long[i] *= 2L;
+                            array_long[i] = static_cast<std::int64_t>(i);
+                            array_long[i] += std::int64_t{1};
+                            array_long[i] *= std::int64_t{2};
                             --array_long[i];
 
                             // Bounded to CHUNK_BENCH_ULONG_BANDS distinct values: the
@@ -333,9 +334,9 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                             // value per written range, growing with the run. A solver
                             // registers the constants it holds, a few thousand at most.
                             // 0: no bound.
-                            array_ulong[i] = static_cast<unsigned long>(i) & bench_ulong_mask;
-                            array_ulong[i] |= 0xFFUL;
-                            array_ulong[i] &= ~0x0FUL;
+                            array_ulong[i] = static_cast<std::uint64_t>(i) & bench_ulong_mask;
+                            array_ulong[i] |= std::uint64_t{0xFF};
+                            array_ulong[i] &= ~std::uint64_t{0x0F};
 
                             array_float[i] -= 1.5f;
                             array_char[i] =
@@ -361,7 +362,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             {
                 team.for_static_chunks<Int>(
                     sched_base, end0, bench_par::block(sched_blk),
-                    [&](const Int i) __attribute__((always_inline))
+                    [&](const Int i) BENCH_INLINE_LAMBDA
                     {
                         if (i < start0) // alignment head: same trip count in every loop
                         {
@@ -404,7 +405,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 const double front     = temp_ambient + (temp_front_step * static_cast<double>(iter + 1));
                 team.for_static<Int>(
                     sweep_beg, sweep_end,
-                    [&](const Int i) __attribute__((always_inline))
+                    [&](const Int i) BENCH_INLINE_LAMBDA
                     {
                         const Int offset = i - sweep_beg;
                         if (iter % 4 == 0)
@@ -445,10 +446,10 @@ void bench_phase_compute(BenchArrays&            bench_arr,
             // them: an atomic merge per pass (80 per thread per call, every thread
             // at the same moment, on four neighbouring sums) was 5.7 % of a TBB run
             // at 160 threads -- the double ones are CAS loops.
-            double p_val_sum      = 0;
-            long   p_long_val_sum = 0;
-            double p_v_real       = 0;
-            double p_v_im         = 0;
+            double       p_val_sum      = 0;
+            std::int64_t p_long_val_sum = 0;
+            double       p_v_real       = 0;
+            double       p_v_im         = 0;
             for (Int p = 0; p < 20; ++p)
             {
                 const auto val = static_cast<double>(p);
@@ -469,7 +470,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                 const Int n_blocks = (end0 - sched_base + sched_blk - 1) / sched_blk;
                 team.for_static_chunks<Int>(
                     0, n_blocks, 1,
-                    [&](const Int blk) __attribute__((always_inline))
+                    [&](const Int blk) BENCH_INLINE_LAMBDA
                     {
                         const Int lo = std::max(start0, sched_base + (blk * sched_blk));
                         const Int hi = std::min(end0, sched_base + ((blk + 1) * sched_blk));
@@ -494,7 +495,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                             p_val_sum += common + arm;
                             p_v_real += std::cos(valc.real()) - array_float[i];
                             p_v_im += std::sin(valc.imag()) - array_short[i] - array_char[i];
-                            p_long_val_sum += ti > 0 ? static_cast<long>(ti) : 0L;
+                            p_long_val_sum += ti > 0 ? static_cast<std::int64_t>(ti) : std::int64_t{0};
                         }
                     },
                     bench_par::nowait);
@@ -518,7 +519,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
 
                 bench_par::for_static_chunks_sum(
                     team, sched_base, end0, bench_par::block(sched_blk), val_sum,
-                    [&](const Int i, auto& val_sum_part) __attribute__((always_inline))
+                    [&](const Int i, auto& val_sum_part) BENCH_INLINE_LAMBDA
                     {
                         if (i < start0) // alignment head: same trip count in every loop
                         {

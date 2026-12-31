@@ -71,7 +71,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
     {
         team.for_static<Int>(
             0, 256,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 if (i % 3 == 0)
                 {
@@ -102,15 +102,14 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
             },
             bench_par::nowait);
 
-        bench_par::for_static_vec(team, 256, sz / 4,
-                                  [&](const Int i) __attribute__((always_inline)) { array_short[i] = 0; });
+        bench_par::for_static_vec(team, 256, sz / 4, [&](const Int i) BENCH_INLINE_LAMBDA { array_short[i] = 0; });
 
-        bench_par::for_static_vec(team, sz / 4, sz / 2, [&](const Int i) __attribute__((always_inline))
-                                  { array_short[i] = second_value_s0; });
+        bench_par::for_static_vec(team, sz / 4, sz / 2,
+                                  [&](const Int i) BENCH_INLINE_LAMBDA { array_short[i] = second_value_s0; });
 
         team.for_static<Int>(
             256, sz / 2,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 arr1[i] = second_value_d;
                 arr2[i] = second_value_d;
@@ -139,7 +138,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
 
         team.for_static<Int>(
             begin_i, end_i,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 arr1[i] = second_value_d;
                 arr2[i] = 0;
@@ -180,7 +179,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
 
         team.for_static<Int>(
             begin_i, end_i,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 arr1[i] = second_value_d0;
                 arr2[i] = second_value_d0;
@@ -207,7 +206,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
 
         team.for_static<Int>(
             begin_i, end_i,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 arr1[i] = 2;
                 arr2[i] = 2;
@@ -236,7 +235,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
 
         team.for_static<Int>(
             begin_i, end_i,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 arr1[i] = 1;
                 arr2[i] = 2;
@@ -255,7 +254,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
 
         team.for_static<Int>(
             end_i, sz,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 arr1[i] = 0;
                 arr2[i] = 0;
@@ -275,7 +274,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
         // zeroing loop the idiom pass turns into memset anyway.
         team.for_static<Int>(
             end_i, 2 * sz,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 array_char[i]  = 0;
                 array_float[i] = 0;
@@ -290,7 +289,7 @@ void bench_phase_fill(BenchArrays&                           bench_arr,
         // whole chunks.
         team.for_static<Int>(
             0, sz,
-            [&](const Int i) __attribute__((always_inline))
+            [&](const Int i) BENCH_INLINE_LAMBDA
             {
                 const Int band = (i / temp_sweep) % 16;
                 if (band == 7)

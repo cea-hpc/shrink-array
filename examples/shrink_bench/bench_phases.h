@@ -26,9 +26,10 @@
 
 #pragma once
 
-#include <chrono> // std::chrono::steady_clock
-#include <cmath>  // std::sqrt
-#include <vector> // std::vector
+#include <cstdint> // std::int64_t
+#include <chrono>  // std::chrono::steady_clock
+#include <cmath>   // std::sqrt
+#include <vector>  // std::vector
 
 #include "bench_array.h" // BenchArrays
 #include "bench_par.h"   // bench_par::region_ends_phase
@@ -165,7 +166,7 @@ void bench_phase_compute(BenchArrays&            bench_arr,
                          const std::vector<Int>& array_threshold1,
                          const std::vector<Int>& array_threshold2,
                          double&                 val_sum,
-                         long&                   long_val_sum,
+                         std::int64_t&           long_val_sum,
                          double&                 v_real,
                          double&                 v_im);
 
@@ -204,7 +205,7 @@ void bench_phase_mask_fill(BenchArrays& bench_arr);
  *        segment in 32 turned whole to the other constant, then a read sweep of
  *        the blocks written into @p mask_count.
  */
-void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, long& mask_count);
+void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, std::int64_t& mask_count);
 
 /**
  * @brief array_conn's starting mesh (bench_phase_conn.cpp): every row in its first
@@ -217,7 +218,7 @@ void bench_phase_conn_fill(BenchArrays& bench_arr);
  *        @p conn_sum (the gather), then renumbered (its node order rotated, or
  *        put back).
  */
-void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, long& conn_sum);
+void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, std::int64_t& conn_sum);
 
 /**
  * @brief Stress (a): a team one thread SHORT of the default, over [beg_s, end_s).

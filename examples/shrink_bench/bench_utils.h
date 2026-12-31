@@ -243,7 +243,7 @@ void calculate_checksum_0(bench_par::Team& team, const V& vec, std::vector<Uint6
 
     team.for_static<Int>(
         0, nn,
-        [&](const Int k) __attribute__((always_inline))
+        [&](const Int k) BENCH_INLINE_LAMBDA
         {
             const T element = vec[k];
 

@@ -22,6 +22,7 @@
 /// [beg, end) across fourteen arrays. They differ only by the values written and
 /// by the bound the dispatcher gives them (two of them name that bound `iter`).
 
+#include <cstdint>   // std::int64_t, std::uint64_t
 #include <algorithm> // std::min (bench_phase_range_mt, find_first)
 #include <atomic>    // std::atomic (find_first's window counter and lowest hit)
 #include <cstddef>   // std::size_t (bench_phase_range_mt)
@@ -122,7 +123,7 @@ void bench_phase_range_a(BenchArrays& bench_arr, Int beg, Int iter)
             begin_parallel_phase_g();
             team.for_static<Int>(
                 beg, iter,
-                [&](const Int j) __attribute__((always_inline))
+                [&](const Int j) BENCH_INLINE_LAMBDA
                 {
                     arr1[j] = 0;
                     arr2[j] = second_value_d;
@@ -140,8 +141,8 @@ void bench_phase_range_a(BenchArrays& bench_arr, Int beg, Int iter)
 
                     array_complex[j] = zero_complex;
 
-                    array_long[j]  = 0L;
-                    array_ulong[j] = 0UL;
+                    array_long[j]  = std::int64_t{0};
+                    array_ulong[j] = std::uint64_t{0};
                 },
                 bench_par::nowait);
 
@@ -176,7 +177,7 @@ void bench_phase_range_b(BenchArrays& bench_arr, Int beg, Int iter)
             begin_parallel_phase_g();
             team.for_static<Int>(
                 beg, iter,
-                [&](const Int j) __attribute__((always_inline))
+                [&](const Int j) BENCH_INLINE_LAMBDA
                 {
                     arr1[j] = second_value_d;
 
@@ -232,7 +233,7 @@ void bench_phase_range_c(BenchArrays& bench_arr, Int beg, Int seg_end)
             begin_parallel_phase_g();
             team.for_static<Int>(
                 beg, seg_end,
-                [&](const Int j) __attribute__((always_inline))
+                [&](const Int j) BENCH_INLINE_LAMBDA
                 {
                     arr1[j] = second_value_d0;
 
@@ -251,8 +252,8 @@ void bench_phase_range_c(BenchArrays& bench_arr, Int beg, Int seg_end)
 
                     array_complex[j] = other_second_value_c;
 
-                    array_long[j]  = 2L * second_value_l;
-                    array_ulong[j] = 2UL * second_value_ul;
+                    array_long[j]  = std::int64_t{2} * second_value_l;
+                    array_ulong[j] = std::uint64_t{2} * second_value_ul;
                 },
                 bench_par::nowait);
 
@@ -287,7 +288,7 @@ void bench_phase_range_d(BenchArrays& bench_arr, Int beg, Int seg_end)
             begin_parallel_phase_g();
             team.for_static<Int>(
                 beg, seg_end,
-                [&](const Int j) __attribute__((always_inline))
+                [&](const Int j) BENCH_INLINE_LAMBDA
                 {
                     arr1[j] = second_value_d;
                     arr2[j] = second_value_d;
@@ -410,7 +411,7 @@ void bench_phase_range_mt(BenchArrays& bench_arr, Int iter, Int beg_s, Int end_s
             begin_parallel_phase_g();
             team.for_static_chunks<Int>(
                 0, n_blocks, 1,
-                [&](const Int b) __attribute__((always_inline))
+                [&](const Int b) BENCH_INLINE_LAMBDA
                 {
                     const auto lo = static_cast<std::size_t>(beg_s + (b * blk));
                     const auto hi = static_cast<std::size_t>(std::min(beg_s + ((b + 1) * blk), end_s));
@@ -424,7 +425,7 @@ void bench_phase_range_mt(BenchArrays& bench_arr, Int iter, Int beg_s, Int end_s
                     shrink_array::fill_range_mt(arr3, lo, hi, (b & 1) ? 3.5 : 2.5);
                     shrink_array::fill_range_mt(array_int, lo, hi, swap ? 0 : second_value_i);
                     shrink_array::fill_range_mt(array_float, lo, hi, swap ? second_value_f1 : second_value_f0);
-                    shrink_array::fill_range_mt(array_long, lo, hi, swap ? 0L : second_value_l);
+                    shrink_array::fill_range_mt(array_long, lo, hi, swap ? std::int64_t{0} : second_value_l);
                     shrink_array::fill_range_mt(array_complex, lo, hi, swap ? zero_complex : second_value_c);
                     // bool: the element path on every variant; array_bool_bits is
                     // bit-packed in a zero_or_value build. The baseline's two are

@@ -41,7 +41,7 @@ void bench_phase_stress_teams(BenchArrays& bench_arr, [[maybe_unused]] Int team,
                           begin_parallel_phase_g();
                           team.for_static<Int>(
                               beg_s, end_s,
-                              [&](const Int j) __attribute__((always_inline))
+                              [&](const Int j) BENCH_INLINE_LAMBDA
                               {
                                   arr1[j] = second_value_d;
                                   arr2[j] = 0;
@@ -106,8 +106,8 @@ void bench_phase_stress_dynamic(BenchArrays& bench_arr, [[maybe_unused]] Int gra
 
                     array_complex[j] = other_second_value_c;
 
-                    array_long[j]  = 2L * second_value_l;
-                    array_ulong[j] = 2UL * second_value_ul;
+                    array_long[j]  = std::int64_t{2} * second_value_l;
+                    array_ulong[j] = std::uint64_t{2} * second_value_ul;
                 },
                 bench_par::nowait);
             finalize_parallel_phase_only_flush_g();

@@ -99,8 +99,8 @@ inline constexpr unsigned char second_value_c1 = 4;
 
 inline constexpr int           second_value_i       = 1;
 inline constexpr int           other_second_value_i = 10;
-inline constexpr long          second_value_l       = 1L;
-inline constexpr unsigned long second_value_ul      = 1UL;
+inline constexpr std::int64_t  second_value_l       = 1;
+inline constexpr std::uint64_t second_value_ul      = 1;
 inline constexpr bool          second_value_b       = true;
 inline constexpr ComplexDouble second_value_c       = std::complex<double>(1., 0.);
 inline constexpr ComplexDouble other_second_value_c = std::complex<double>(10., 20.);
@@ -351,8 +351,8 @@ struct BenchArrays
     Array<float>&         array_float;
     Array<short>&         array_short;
     Array<unsigned char>& array_char;
-    Array<long>&          array_long;
-    Array<unsigned long>& array_ulong;
+    Array<std::int64_t>&  array_long;
+    Array<std::uint64_t>& array_ulong;
     Array<double>&        array_quant; ///< quantised: up to 2 * bench_double_bands + 1 distinct second values
     Array<double>&        array_temp;  ///< a temperature field with known constants (CompressOnly in zero_any)
     Array<Point3>&        array_point; ///< an aggregate element: three doubles (bench_struct.h)

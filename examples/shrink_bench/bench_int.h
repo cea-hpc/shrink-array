@@ -24,7 +24,7 @@
  *          (check_size_limits() refuses it otherwise).
  *
  *          Every size/index/count in the bench is spelled `Int` (or `UInt`):
- *          `int` by default, `long` when the build defines BENCH_INT64 (a "big
+ *          `int` by default, `std::int64_t` when the build defines BENCH_INT64 (a "big
  *          multiply" run). `Array<T>` passes `Int` to the library as its
  *          `IntType`, so the two move together: there is no build where the
  *          bench indexes in 64 bits and the array in 32.
@@ -46,11 +46,13 @@
  * neither replaces the other).
  */
 
+#include <cstdint> // std::int64_t, std::uint64_t
+
 #ifdef BENCH_INT64
 /// @brief The bench's signed index/size type: 64-bit in this build.
-using Int = long;
+using Int = std::int64_t;
 /// @brief The bench's unsigned counterpart: 64-bit in this build.
-using UInt = unsigned long;
+using UInt = std::uint64_t;
 #else
 /// @brief The bench's signed index/size type: 32-bit in this build (default).
 using Int = int;

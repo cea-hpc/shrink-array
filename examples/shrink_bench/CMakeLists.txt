@@ -11,7 +11,9 @@
 
 # chunk_enable_fast_math() and ARMPL_ROOT live in examples/CMakeLists.txt now:
 # multi_mat uses them too.
-add_link_options(-rdynamic)
+if (NOT MSVC)
+  add_link_options(-rdynamic)
+endif()
 # Before 16.2 only. With 16.2 the driver compiles without the flag in every
 # variant, so it is back in the unity unit: as a file of its own (CMake leaves
 # a file with its own options out of the unity build), it re-instantiated the
@@ -90,7 +92,13 @@ set(SHRINK_BENCH_HEADERS
 # sync (or trim both during development to cut build time).
 # ============================================================================
 
-find_package(BZip2 REQUIRED)
+# Windows has no BZip2 of its own: without it (and without zstd) the reference
+# files are not compressed.
+if (WIN32)
+    find_package(BZip2)
+else ()
+    find_package(BZip2 REQUIRED)
+endif ()
 # zstd for the reference files written with --compress (bench_and_test.py's
 # oracles): ~150x faster than bzip2 at the same size on these arrays. Optional:
 # without libzstd the bench writes .bz2 as before. find_path / find_library, not
@@ -151,7 +159,12 @@ function(sa2_setup_target tgt)
         target_link_libraries(${tgt} PUBLIC OpenMP::OpenMP_CXX)
     endif ()
     chunk_require_cxx20(${tgt} PRIVATE)
-    target_link_libraries(${tgt} PRIVATE BZip2::BZip2 shrink_examples_common)
+    target_link_libraries(${tgt} PRIVATE shrink_examples_common)
+    if (BZip2_FOUND)
+        target_link_libraries(${tgt} PRIVATE BZip2::BZip2)
+    else ()
+        target_compile_definitions(${tgt} PRIVATE NO_BZIP2)
+    endif ()
     if (_sa2_zstd)
         target_include_directories(${tgt} SYSTEM PRIVATE ${SHRINK_BENCH_ZSTD_INCLUDE_DIR})
         target_link_libraries(${tgt} PRIVATE ${SHRINK_BENCH_ZSTD_LIBRARY})
@@ -171,7 +184,7 @@ endfunction()
 #
 # The bench spells every size and index `Int` (bench_int.h), and hands that same
 # type to the library as `IntType` (bench_array.h). `Int` is `int` here and
-# `long` under BENCH_INT64, so an int64 target is the SAME sources built with
+# `std::int64_t` under BENCH_INT64, so an int64 target is the SAME sources built with
 # 64-bit indices -- which is what a run past INT_MAX elements needs: `--mode
 # perf` already starts at 1e9, and `--multiply 2` is refused at 32 bits by
 # check_size_limits().

@@ -71,7 +71,7 @@ void bench_phase_conn_fill(BenchArrays& bench_arr)
 
             team.for_static<Int>(
                 0, geo.rows,
-                [&](const Int row) __attribute__((always_inline))
+                [&](const Int row) BENCH_INLINE_LAMBDA
                 {
                     const Int lo = row * bench_conn_row;
                     for (Int i = lo; i < lo + bench_conn_row; ++i)
@@ -89,7 +89,7 @@ void bench_phase_conn_fill(BenchArrays& bench_arr)
 // ─── Compute ─────────────────────────────────────────────────────────────────
 // Iteration k: band k % bench_conn_bands read into @p conn_sum (the gather),
 // then rewritten in its next numbering (bench_conn_rotation).
-void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, long& conn_sum)
+void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, std::int64_t& conn_sum)
 {
     if (!bench_arr.with_conn) // --no_conn
     {
@@ -100,7 +100,7 @@ void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, long& conn_sum)
     const ConnGeometry geo        = conn_geometry(bench_arr);
     const Int          band       = iter % bench_conn_bands;
 
-    long sum = 0;
+    std::int64_t sum = 0;
 
     bench_par::region(
         [&]([[maybe_unused]] bench_par::Team& team)
@@ -109,7 +109,7 @@ void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, long& conn_sum)
 
             // The gather: the band's node numbers, as they stand.
             bench_par::for_static_sum(team, 0, geo.rows, sum,
-                                      [&](const Int row, auto& sum_part) __attribute__((always_inline))
+                                      [&](const Int row, auto& sum_part) BENCH_INLINE_LAMBDA
                                       {
                                           if (row % bench_conn_bands != band)
                                           {
@@ -125,7 +125,7 @@ void bench_phase_conn_compute(BenchArrays& bench_arr, Int iter, long& conn_sum)
             // The renumbering: same schedule and bounds, a thread rewrites the rows it read.
             team.for_static<Int>(
                 0, geo.rows,
-                [&](const Int row) __attribute__((always_inline))
+                [&](const Int row) BENCH_INLINE_LAMBDA
                 {
                     if (row % bench_conn_bands != band)
                     {

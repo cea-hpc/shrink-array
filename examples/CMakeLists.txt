@@ -155,11 +155,7 @@ if ("zero" IN_LIST CHUNK_VARIANTS)
 endif()
 
 # Simple example chunk : double value compression
-if (WIN32)
-    message(STATUS "shrink_bench: not built on Windows yet (BZip2, POSIX calls)")
-else()
-    add_subdirectory(shrink_bench)
-endif()
+add_subdirectory(shrink_bench)
 
 # Validation harnesses (ctest): built where the top-level CMakeLists decided
 # (_build_validation: Debug, CHECK_OPTIM, sanitizers, or forced by

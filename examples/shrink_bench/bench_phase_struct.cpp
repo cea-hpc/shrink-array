@@ -66,7 +66,7 @@ void bench_phase_struct_fill(BenchArrays& bench_arr)
 
             team.for_static<Int>(
                 begin_i, end_i,
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     array_point[i] = second_value_p;
                     array_cell[i]  = second_value_cell;
@@ -78,7 +78,7 @@ void bench_phase_struct_fill(BenchArrays& bench_arr)
 
             team.for_static<Int>(
                 begin_i, end_i,
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     array_point[i] = Point3{2., 0., 0.};
                     array_cell[i]  = Cell{2, 1.f};
@@ -90,7 +90,7 @@ void bench_phase_struct_fill(BenchArrays& bench_arr)
 
             team.for_static<Int>(
                 begin_i, end_i,
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     array_point[i] = Point3{static_cast<double>(i), 0.5, static_cast<double>(i % 7)};
                     array_cell[i]  = Cell{static_cast<int32_t>(i % 5), static_cast<float>(i % 3) * 0.25f};
@@ -145,7 +145,7 @@ void bench_phase_struct_compute(BenchArrays&            bench_arr,
 
             team.for_static_chunks<Int>(
                 sched_base, end0, bench_par::block(sched_blk),
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     if (i < start0) // alignment head: same trip count in both loops
                     {
@@ -175,7 +175,7 @@ void bench_phase_struct_compute(BenchArrays&            bench_arr,
             // size, so a thread reads back the elements it wrote itself (and a read
             // of its own deferred write goes through the read gate anyway).
             bench_par::for_static_chunks_sum(team, sched_base, end0, bench_par::block(sched_blk), sum,
-                                             [&](const Int i, auto& sum_part) __attribute__((always_inline))
+                                             [&](const Int i, auto& sum_part) BENCH_INLINE_LAMBDA
                                              {
                                                  if (i < start0)
                                                  {
@@ -214,7 +214,7 @@ void bench_phase_struct_reset(BenchArrays& bench_arr, Int start0, Int end0)
 
             team.for_static<Int>(
                 start0, end0,
-                [&](const Int i) __attribute__((always_inline))
+                [&](const Int i) BENCH_INLINE_LAMBDA
                 {
                     array_point[i] = Point3{};
                     array_cell[i]  = Cell{};

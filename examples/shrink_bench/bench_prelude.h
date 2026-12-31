@@ -169,13 +169,13 @@ inline Int bench_sched_block_env() noexcept
 {
     static const Int block = []() -> Int
     {
-        const long requested = shrink_array::env_number<long>("BENCH_SCHED_BLOCK", 64L);
+        const std::int64_t requested = shrink_array::env_number<std::int64_t>("BENCH_SCHED_BLOCK", std::int64_t{64});
         if (requested <= 0)
         {
             return 0;
         }
-        long pow2 = 1;
-        while (pow2 < requested && pow2 < (1L << 30))
+        std::int64_t pow2 = 1;
+        while (pow2 < requested && pow2 < (std::int64_t{1} << 30))
         {
             pow2 <<= 1;
         }

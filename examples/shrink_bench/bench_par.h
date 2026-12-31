@@ -1960,10 +1960,16 @@ inline void atomic_add(T& target, T delta) noexcept
 }
 
 // The bodies given to the helpers below, and the bench's loop bodies, are
-// lambdas marked __attribute__((always_inline)) (after the parameters; the
-// [[gnu::always_inline]] spelling there applies to the type and is ignored):
+// lambdas marked BENCH_INLINE_LAMBDA after the parameters (GCC ignores the
+// [[gnu::always_inline]] spelling there: it applies to the type):
 // gcc -O3 otherwise leaves a big body of a big region out of line, a call per
 // iteration.
+
+#ifdef _MSC_VER
+    #define BENCH_INLINE_LAMBDA [[msvc::forceinline]]
+#else
+    #define BENCH_INLINE_LAMBDA __attribute__((always_inline))
+#endif
 
 /**
  * @brief A reduction inside a region: @p body(i, part) adds into the calling
@@ -1979,7 +1985,7 @@ void for_static_sum(Team& team, Int first, Int last, T& sum, Body&& body)
 {
     T part{};
     team.for_static<Int>(
-        first, last, [&](const Int i) __attribute__((always_inline)) { body(i, part); }, shrink_array::pmp::nowait);
+        first, last, [&](const Int i) BENCH_INLINE_LAMBDA { body(i, part); }, shrink_array::pmp::nowait);
     atomic_add(sum, part);
 }
 
@@ -1990,8 +1996,7 @@ void for_static_chunks_sum(Team& team, Int first, Int last, int chunk, T& sum, B
 {
     T part{};
     team.for_static_chunks<Int>(
-        first, last, chunk, [&](const Int i) __attribute__((always_inline)) { body(i, part); },
-        shrink_array::pmp::nowait);
+        first, last, chunk, [&](const Int i) BENCH_INLINE_LAMBDA { body(i, part); }, shrink_array::pmp::nowait);
     atomic_add(sum, part);
 }
 

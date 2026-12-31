@@ -18,9 +18,11 @@
 // SHRINK_ARRAY macro from the build-time variant selector.
 #include "bench_prelude.h" // Int, tc, ComplexDouble, SHRINK_ARRAY
 
+#include <cstdint>   // std::int64_t
 #include <algorithm> // std::min, std::max, std::ranges::sort, std::ranges::unique (array_temp's report)
 #include <array>     // std::array (the CompressOnly check's values)
 #include <limits>    // std::numeric_limits (array_mask's size)
+#include <cfloat>    // _controlfp_s (Windows)
 #include <cfenv>     // feenableexcept, FE_DIVBYZERO
 #include <chrono>    // std::chrono::steady_clock
 #include <cmath>     // std::sin (the range-API checks)
@@ -32,7 +34,6 @@
 #include <random>    // std::mt19937, std::uniform_int_distribution
 #include <stdexcept> // std::invalid_argument (the INPUT_DATA prompt)
 #include <string>    // std::string, std::to_string, std::getline
-#include <unistd.h>  // getpid
 #include <vector>    // std::vector
 
 // The bulk range API (the chunked arrays' overloads or the std::vector
@@ -60,6 +61,7 @@
 #include "chunk/log.h"                     // CHUNK_LOG, logging::enabled (the second-value report at compress=info)
 #include "chunk/phases.h"                  // compress_all (run_compress_only_check)
 #include "chunk/internal/process_verbs.h"  // compress_now_and_trim_pools (run_compress_only_check)
+#include "fast_allocators/internal/os_process.h" // os::process_id
 
 using namespace shrink_array;
 
@@ -85,13 +87,13 @@ using Array = ActiveArray<T>;
 ///        materialised, run the loop over the window, read everything back
 ///        against a std::vector. @return the number of failures.
 template <typename T>
-static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
+static std::int64_t prealloc_check(const char* name, Int count, T (*value_at)(Int))
 {
     Array<T>       arr(count);
     std::vector<T> ref(static_cast<std::size_t>(count), T{});
     const Int      beg   = count / 4;
     const Int      end   = beg + (count / 8);
-    long           fails = 0;
+    std::int64_t   fails = 0;
 
     if constexpr (requires {
                       arr.alloc_chunk(Int{0});
@@ -105,7 +107,7 @@ static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
             {
                 begin_parallel_phase_g();
                 bench_par::for_static_vec(team, beg / step, ((end - 1) / step) + 1,
-                                          [&](const Int c) __attribute__((always_inline))
+                                          [&](const Int c) BENCH_INLINE_LAMBDA
                                           {
                                               if constexpr (build_config::threaded)
                                               {
@@ -122,8 +124,8 @@ static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
 
         // Materialised exactly over the window: every chunk it touches, and
         // not the chunks around it.
-        long in  = 0;
-        long out = 0;
+        std::int64_t in  = 0;
+        std::int64_t out = 0;
         for (Int c = 0; c * step < count; ++c)
         {
             const bool in_window = c >= beg / step && c <= (end - 1) / step;
@@ -149,7 +151,7 @@ static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
         {
             begin_parallel_phase_g();
             team.for_static<Int>(
-                beg, end, [&](const Int i) __attribute__((always_inline)) { arr[i] = value_at(i); }, bench_par::nowait);
+                beg, end, [&](const Int i) BENCH_INLINE_LAMBDA { arr[i] = value_at(i); }, bench_par::nowait);
             finalize_parallel_phase_only_flush_g();
         });
     finalize_parallel_phase_after_flush_g();
@@ -177,7 +179,7 @@ static long prealloc_check(const char* name, Int count, T (*value_at)(Int))
 /// @brief The --test_prealloc checks; exits 1 on a failure.
 static void run_prealloc_checks(Int count)
 {
-    long fails = 0;
+    std::int64_t fails = 0;
     fails += prealloc_check<double>("double", count,
                                     [](Int i) { return i % 5 == 0 ? 0.0 : 0.5 * static_cast<double>(i % 97); });
     fails += prealloc_check<int>("int", count, [](Int i) { return static_cast<int>(i % 13); });
@@ -221,7 +223,7 @@ static void run_compress_only_check()
             // checks is the list.
             team.for_static_chunks<Int>(
                 0, n_chunk * step, bench_par::block(step),
-                [&](const Int i) __attribute__((always_inline)) { arr[i] = value_of(i); }, bench_par::nowait);
+                [&](const Int i) BENCH_INLINE_LAMBDA { arr[i] = value_of(i); }, bench_par::nowait);
             finalize_parallel_phase_only_flush_g();
         });
     finalize_parallel_phase_after_flush_g();
@@ -240,8 +242,8 @@ static void run_compress_only_check()
         shrink_array::compress_all(); // eight chunks: too few for the pass at the region's end
     }
 
-    long fails      = 0;
-    long compressed = 0;
+    std::int64_t fails      = 0;
+    std::int64_t compressed = 0;
     for (Int c = 0; c < n_chunk; ++c)
     {
         const bool want_written = cycle[static_cast<std::size_t>(c % 4)] == 2.0;
@@ -269,7 +271,7 @@ static void run_compress_only_check()
 ///        for a run to compare with.
 static shrink_array::CompressOnly<double> bench_temp_compress_only()
 {
-    if (shrink_array::env_number<long>("CHUNK_BENCH_COMPRESS_ONLY", 1) == 0)
+    if (shrink_array::env_number<std::int64_t>("CHUNK_BENCH_COMPRESS_ONLY", 1) == 0)
     {
         return {};
     }
@@ -284,8 +286,8 @@ static shrink_array::CompressOnly<double> bench_temp_compress_only()
 static void print_temp_report(const Array<double>& arr, std::size_t handed_out_before)
 {
     const auto          step         = static_cast<Int>(arr.chunk_size());
-    long                compressed   = 0;
-    long                materialised = 0;
+    std::int64_t        compressed   = 0;
+    std::int64_t        materialised = 0;
     std::vector<double> held;
     for (Int c = 0; c * step < static_cast<Int>(arr.size()); ++c)
     {
@@ -302,8 +304,9 @@ static void print_temp_report(const Array<double>& arr, std::size_t handed_out_b
         }
     }
     std::ranges::sort(held);
-    const auto distinct = static_cast<long>(std::ranges::distance(held.begin(), std::ranges::unique(held).begin()));
-    const auto stats    = Array<double>::second_value_stats();
+    const auto distinct =
+        static_cast<std::int64_t>(std::ranges::distance(held.begin(), std::ranges::unique(held).begin()));
+    const auto stats = Array<double>::second_value_stats();
     std::cout << tc.bold << "\narray_temp (" << (arr.compress_only_values().empty() ? "plain zero_any" : "CompressOnly")
               << ")" << tc.reset << ": " << compressed << " chunks compressed, " << materialised << " materialised; "
               << distinct << " distinct second values in its chunks; double second values "
@@ -396,7 +399,12 @@ try
 
     if constexpr (build_config::is_debug)
     {
+#ifdef _WIN32
+        unsigned int previous = 0;
+        (void)_controlfp_s(&previous, 0, _EM_ZERODIVIDE | _EM_OVERFLOW | _EM_INVALID);
+#else
         feenableexcept(FE_DIVBYZERO | FE_OVERFLOW | FE_INVALID);
+#endif
     }
 
     // Not const: the INPUT_DATA branch below re-reads it from std::cin.
@@ -508,7 +516,7 @@ try
         std::abort();
     }
     std::cout << "Number of threads : " << max_thr << "\n";
-    std::cout << "Pid : " << getpid() << std::endl;
+    std::cout << "Pid : " << fast_alloc::os::process_id() << std::endl;
 
     if constexpr (chunk_config::use_zero)
     {
@@ -597,8 +605,8 @@ try
     Array<float>         array_float(2 * sz);
     Array<short>         array_short(sz / 2);
     Array<unsigned char> array_char(2 * sz);
-    Array<long>          array_long(sz);
-    Array<unsigned long> array_ulong(sz);
+    Array<std::int64_t>  array_long(sz);
+    Array<std::uint64_t> array_ulong(sz);
     // Quantised field: no single second value to declare, it registers one per
     // level it lands on (bench_array.h::bench_double_bands).
     Array<double> array_quant(sz);
@@ -801,10 +809,10 @@ try
 
     double        val_sum      = 0;
     ComplexDouble cv_val_sum   = zero_complex;
-    long          long_val_sum = 0;
+    std::int64_t  long_val_sum = 0;
     double        point_sum    = 0; // the struct arrays' read sweep (bench_phase_struct.cpp)
-    long          mask_count   = 0; // array_mask's read sweep (bench_phase_mask.cpp)
-    long          conn_sum     = 0; // array_conn's gather (bench_phase_conn.cpp)
+    std::int64_t  mask_count   = 0; // array_mask's read sweep (bench_phase_mask.cpp)
+    std::int64_t  conn_sum     = 0; // array_conn's gather (bench_phase_conn.cpp)
     double        v_real       = 0;
     double        v_im         = 0;
 
@@ -927,8 +935,8 @@ try
                 rechunk_decider.consider<int>(array_int, tick, iter, "array_int");
                 rechunk_decider.consider<float>(array_float, tick, iter, "array_float");
                 rechunk_decider.consider<unsigned char>(array_char, tick, iter, "array_char");
-                rechunk_decider.consider<long>(array_long, tick, iter, "array_long");
-                rechunk_decider.consider<unsigned long>(array_ulong, tick, iter, "array_ulong");
+                rechunk_decider.consider<std::int64_t>(array_long, tick, iter, "array_long");
+                rechunk_decider.consider<std::uint64_t>(array_ulong, tick, iter, "array_ulong");
                 rechunk_decider.consider<double>(array_quant, tick, iter, "array_quant");
                 rechunk_decider.consider<double>(array_temp, tick, iter, "array_temp");
                 if (!no_struct)
@@ -1017,16 +1025,16 @@ try
             freed += zero_any::Array<double, Int>::reclaim_second_values();
             freed += zero_any::Array<float, Int>::reclaim_second_values();
             freed += zero_any::Array<int, Int>::reclaim_second_values();
-            freed += zero_any::Array<long, Int>::reclaim_second_values();
-            freed += zero_any::Array<unsigned long, Int>::reclaim_second_values();
+            freed += zero_any::Array<std::int64_t, Int>::reclaim_second_values();
+            freed += zero_any::Array<std::uint64_t, Int>::reclaim_second_values();
             freed += zero_any::Array<short, Int>::reclaim_second_values();
             freed += zero_any::Array<unsigned char, Int>::reclaim_second_values();
             freed += zero_any::Array<ComplexDouble, Int>::reclaim_second_values();
             freed += zero_any::Array<Point3, Int>::reclaim_second_values();
             freed += zero_any::Array<Cell, Int>::reclaim_second_values();
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            std::fprintf(stderr, "[second-value-reclaim @ iter %ld] %zu second value(s) freed in %.3f ms\n",
-                         static_cast<long>(k_iter), freed, ms);
+            std::fprintf(stderr, "[second-value-reclaim @ iter %lld] %zu second value(s) freed in %.3f ms\n",
+                         static_cast<long long>(k_iter), freed, ms);
             // Where each type's identifiers stand (second_value_stats()): the
             // trend of "in use" against the capacity is the early warning of the
             // exhaustion that stops the run; a refused reclaim freed nothing
@@ -1048,8 +1056,8 @@ try
             report("double", zero_any::Array<double, Int>::second_value_stats());
             report("float", zero_any::Array<float, Int>::second_value_stats());
             report("int", zero_any::Array<int, Int>::second_value_stats());
-            report("long", zero_any::Array<long, Int>::second_value_stats());
-            report("unsigned long", zero_any::Array<unsigned long, Int>::second_value_stats());
+            report("long", zero_any::Array<std::int64_t, Int>::second_value_stats());
+            report("unsigned long", zero_any::Array<std::uint64_t, Int>::second_value_stats());
             report("short", zero_any::Array<short, Int>::second_value_stats());
             report("unsigned char", zero_any::Array<unsigned char, Int>::second_value_stats());
             report("complex_double", zero_any::Array<ComplexDouble, Int>::second_value_stats());

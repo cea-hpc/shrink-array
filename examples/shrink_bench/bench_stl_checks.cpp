@@ -17,6 +17,7 @@
 /// @file bench_stl_checks.cpp
 /// @brief Bodies of the --test_stl self-checks.
 
+#include <cstdint>     // std::int64_t
 #include <algorithm>   // std::find
 #include <cstddef>     // std::size_t
 #include <iostream>    // std::cout
@@ -397,18 +398,18 @@ bool run_stl_self_checks(bool test_stl)
         // boundaries. Mixed data: one element in seven at the second value, the others
         // distinct. No chunk is uniform, so every read is of a materialised chunk.
         // maybe_set_second_value: zero_or_value only, a no-op on the other arrays.
-        const long    nr = 100000;
-        Array<double> reads(nr);
+        const std::int64_t nr = 100000;
+        Array<double>      reads(nr);
         maybe_set_second_value(reads, second_value_d1); // second_value = 2.0
-        for (long i = 0; i < nr; ++i)
+        for (std::int64_t i = 0; i < nr; ++i)
         {
             reads[i] = (i % 7 == 0) ? second_value_d1 : static_cast<double>(i);
         }
 
-        long idem_bad = 0; // two consecutive reads disagree (read has a side effect)
-        long ne_bad   = 0; // operator!= disagrees with operator T()
-        long first_i  = -1;
-        for (long i = 0; i < nr; ++i)
+        std::int64_t idem_bad = 0; // two consecutive reads disagree (read has a side effect)
+        std::int64_t ne_bad   = 0; // operator!= disagrees with operator T()
+        std::int64_t first_i  = -1;
+        for (std::int64_t i = 0; i < nr; ++i)
         {
             const double first_read  = reads[i]; // operator T() -> read_pure()
             const double second_read = reads[i]; // re-read: must equal first_read

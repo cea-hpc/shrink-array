@@ -14,17 +14,26 @@
  * limitations under the License.
  */
 
-#include <algorithm>      // std::min, std::max
-#include <cmath>          // sqrt, pow
-#include <cstdlib>        // std::getenv, std::atoi
-#include <fstream>        // std::ifstream
-#include <iostream>       // std::cout, std::cerr
-#include <limits>         // std::numeric_limits
-#include <string>         // std::string
-#include <sys/resource.h> // getrusage
-#include <unistd.h>       // sysconf
-#include <malloc.h>       // malloc_trim
-#include <vector>         // std::vector
+#include <cstdint>   // std::int64_t
+#include <algorithm> // std::min, std::max
+#include <cmath>     // sqrt, pow
+#include <cstdlib>   // std::getenv, std::atoi
+#include <fstream>   // std::ifstream
+#include <iostream>  // std::cout, std::cerr
+#include <limits>    // std::numeric_limits
+#include <string>    // std::string
+#include <vector>    // std::vector
+#ifdef _WIN32
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h> // GetCurrentProcess
+    #include <psapi.h>   // GetProcessMemoryInfo
+#else
+    #include <sys/resource.h> // getrusage
+    #include <unistd.h>       // sysconf
+    #include <malloc.h>       // malloc_trim
+#endif
 
 #include "bench_utils.h"              // the declarations defined here
 #include "example_utils.h"            // bytes_to_mib, write_memory_mo
@@ -72,16 +81,27 @@ static shrink_array::RssPeakSampler& bench_rss_sampler()
 }
 [[maybe_unused]] static const bool g_bench_rss_sampler_started = (bench_rss_sampler(), true);
 
+/// @brief The system's own peak of the resident size, in KiB; -1 when it does not say.
+/// @details ru_maxrss: the kernel's high-water mark -- of the per-thread RSS
+///          counters, which lag by gigabytes at 64 threads (exact_rss.h). Kept
+///          as a floor; the reported peak is the max with the exact samples.
+static std::int64_t peak_resident_kib()
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    return ::GetProcessMemoryInfo(::GetCurrentProcess(), &counters, sizeof(counters)) != 0
+               ? static_cast<std::int64_t>(counters.PeakWorkingSetSize / 1024)
+               : -1;
+#else
+    rusage usage{};
+    return getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : -1;
+#endif
+}
+
 void memory_consumption(const std::string& msg)
 {
-    rusage usage{};
-    if (getrusage(RUSAGE_SELF, &usage) == 0)
+    if (const std::int64_t rss_hwm = peak_resident_kib(); rss_hwm >= 0)
     {
-        // ru_maxrss: the kernel's high-water mark -- of the per-thread RSS
-        // counters, which lag by gigabytes at 64 threads (exact_rss.h). Kept
-        // as a floor; the reported peak is the max with the exact samples.
-        const long rss_hwm = usage.ru_maxrss;
-
         // Also report the current resident size. ru_maxrss is a high-water mark
         // that never comes back down, so on its own it cannot distinguish
         // "this configuration uses more memory" from "this configuration had a
@@ -116,22 +136,28 @@ void memory_consumption(const std::string& msg)
                     (void)shrink_array::Singleton<shrink_array::TypeStateRegistry>::get_ref().trim_reuse_pools(0);
                 }
             }
+#ifndef _WIN32
             malloc_trim(0);
+#endif
         }
 
         // /proc/self/statm: "size resident shared text lib data dt", in pages.
         // Read through a stream so a short or malformed line fails the
         // extraction instead of leaving a half-converted value behind.
-        long cur_kb = 0;
+        std::int64_t cur_kb = 0;
+#ifdef _WIN32
+        cur_kb = shrink_array::exact_rss_kib(); // one counter read, at any size
+#else
         if (std::ifstream statm("/proc/self/statm"); statm.is_open())
         {
-            long total_pages = 0;
-            long res_pages   = 0;
+            std::int64_t total_pages = 0;
+            std::int64_t res_pages   = 0;
             if (statm >> total_pages >> res_pages)
             {
                 cur_kb = res_pages * (sysconf(_SC_PAGESIZE) / 1024);
             }
         }
+#endif
         // Exact current size (smaps_rollup) at the checkpoints that matter --
         // "after init" and "end" -- or on every line with
         // SHRINK_BENCH_EXACT_RSS=1. Not on the periodic lines by default: in
@@ -142,13 +168,13 @@ void memory_consumption(const std::string& msg)
         static const bool exact_every_line = shrink_array::env_flag("SHRINK_BENCH_EXACT_RSS");
         if (exact_every_line || checkpoint)
         {
-            if (const long exact = shrink_array::exact_rss_kib(); exact > 0)
+            if (const std::int64_t exact = shrink_array::exact_rss_kib(); exact > 0)
             {
                 cur_kb = exact;
             }
         }
         bench_rss_sampler().note(cur_kb);
-        const long rss = std::max({rss_hwm, cur_kb, bench_rss_sampler().peak_kib()});
+        const std::int64_t rss = std::max({rss_hwm, cur_kb, bench_rss_sampler().peak_kib()});
 
         // memory_mo.txt: the run's peak, once, at the end (scripts that read a
         // single figure from the working directory; bench_and_test.py parses
@@ -181,8 +207,8 @@ void memory_consumption(const std::string& msg)
             // non-template function still looks its names up.
 #if CHUNK_OPT_STATS
             {
-                long live_bytes  = 0;
-                long live_chunks = 0;
+                std::int64_t live_bytes  = 0;
+                std::int64_t live_chunks = 0;
                 for (Int v = 0; v < shrink_array::chunk_stats_n_variant; ++v)
                 {
                     const shrink_array::ChunkStatsThr t = shrink_array::reduce_chunk_stats(v);

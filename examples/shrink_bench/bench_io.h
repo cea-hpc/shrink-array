@@ -29,17 +29,19 @@
 
 #include "bench_prelude.h" // Int, UInt, chunk_config::
 
-#include <algorithm> // std::max
-#include <cstddef>   // size_t
-#include <cstdint>   // std::uint64_t, std::uintptr_t
-#include <cstdlib>   // std::abort
-#include <fstream>   // std::ifstream, std::ofstream
-#include <iostream>  // std::cout, std::cerr
-#include <sstream>   // std::ostringstream
-#include <string>    // std::string, std::to_string, std::getline
-#include <unistd.h>  // unlink, access, F_OK
-#include <format>    // std::format
-#include <vector>    // std::vector
+#include <algorithm>    // std::max
+#include <cstddef>      // size_t
+#include <cstdint>      // std::uint64_t, std::uintptr_t
+#include <cstdio>       // std::remove
+#include <cstdlib>      // std::abort
+#include <filesystem>   // std::filesystem::exists
+#include <fstream>      // std::ifstream, std::ofstream
+#include <iostream>     // std::cout, std::cerr
+#include <sstream>      // std::ostringstream
+#include <string>       // std::string, std::to_string, std::getline
+#include <system_error> // std::error_code
+#include <format>       // std::format
+#include <vector>       // std::vector
 
 #include "bench_config.h"                  // have_bzip2, have_zstd
 #include "bench_utils.h"                   // is_vector
@@ -63,13 +65,20 @@ inline std::string compressed_name(const std::string& filename)
     return filename + (have_zstd ? compressed_zstd_suffix : compressed_bzip2_suffix);
 }
 
+/// @brief Whether there is a file named @p name.
+inline bool file_exists(const std::string& name)
+{
+    std::error_code error; // a name that cannot be looked up: no file
+    return std::filesystem::exists(name, error);
+}
+
 /// @brief The compressed copy of @p filename that exists (.zst first, then .bz2),
 ///        or an empty string.
 inline std::string existing_compressed(const std::string& filename)
 {
     for (const char* suffix : {compressed_zstd_suffix, compressed_bzip2_suffix})
     {
-        if (::access((filename + suffix).c_str(), F_OK) == 0)
+        if (file_exists(filename + suffix))
         {
             return filename + suffix;
         }
@@ -169,10 +178,10 @@ void write_binary_file(const std::string& filename,
             bench_par::critical([&] { std::cout << std::format("Write : {} (checksum only)\n", filename_check_sum); });
             file_check_sum.write(reinterpret_cast<const char*>(&checksum), sizeof(uint64_t));
             file_check_sum.close();
-            unlink(filename.c_str());
+            (void)std::remove(filename.c_str());
             for (const char* suffix : {compressed_zstd_suffix, compressed_bzip2_suffix})
             {
-                unlink((filename + suffix).c_str());
+                (void)std::remove((filename + suffix).c_str());
             }
             return;
         }
@@ -247,7 +256,7 @@ void write_binary_file(const std::string& filename,
         const std::string filename_z = compressed_name(filename);
         compress_file(filename, filename_z);
         bench_par::critical([&] { std::cout << std::format("Compression : {} -> {}\n", filename, filename_z); });
-        unlink(filename.c_str());
+        (void)std::remove(filename.c_str());
     }
 }
 
@@ -341,7 +350,7 @@ void read_check_binary_file(Int                idx,
     // A reference written with --checksum_only has no data to compare against:
     // the miss cannot be located, so stop here with a clear message rather than
     // through a missing-file error further down.
-    if (::access(filename.c_str(), F_OK) != 0 && filename_z.empty())
+    if (!file_exists(filename) && filename_z.empty())
     {
         bench_par::critical(
             [&]
@@ -371,7 +380,7 @@ void read_check_binary_file(Int                idx,
         // oracle, .bin unlinked at write time) and --compress, or when it is
         // the only copy; otherwise the plain .bin of a baseline run without
         // --compress. Both absent was stopped above.
-        if (!filename_z.empty() && (!no_compress || ::access(filename.c_str(), F_OK) != 0))
+        if (!filename_z.empty() && (!no_compress || !file_exists(filename)))
         {
             decompress_file(filename_z, filename);
             bin_is_temp = true;
@@ -980,6 +989,6 @@ void read_check_binary_file(Int                idx,
 
     if (bin_is_temp)
     {
-        unlink(filename.c_str());
+        (void)std::remove(filename.c_str());
     }
 }

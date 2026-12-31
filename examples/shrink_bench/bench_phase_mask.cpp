@@ -69,7 +69,7 @@ void bench_phase_mask_fill(BenchArrays& bench_arr)
 
             team.for_static<Int>(
                 0, n_blocks,
-                [&](const Int b) __attribute__((always_inline))
+                [&](const Int b) BENCH_INLINE_LAMBDA
                 {
                     const Int lo = b * bench_mask_block;
                     const Int hi = lo + bench_mask_block < count ? lo + bench_mask_block : count;
@@ -119,7 +119,7 @@ bool mask_block_written(Int block, Int iter) noexcept
 }
 } // namespace
 
-void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, long& mask_count)
+void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, std::int64_t& mask_count)
 {
     if (!bench_arr.with_mask) // --no_mask
     {
@@ -130,7 +130,7 @@ void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, long& mask_count
     const Int nmask      = static_cast<Int>(array_mask.size());
     const Int n_blocks   = (nmask + bench_mask_block - 1) / bench_mask_block;
 
-    long count = 0;
+    std::int64_t count = 0;
 
     bench_par::region(
         [&]([[maybe_unused]] bench_par::Team& team)
@@ -139,7 +139,7 @@ void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, long& mask_count
 
             team.for_static<Int>(
                 0, n_blocks,
-                [&](const Int b) __attribute__((always_inline))
+                [&](const Int b) BENCH_INLINE_LAMBDA
                 {
                     if (!mask_block_written(b, iter))
                     {
@@ -173,7 +173,7 @@ void bench_phase_mask_compute(BenchArrays& bench_arr, Int iter, long& mask_count
 
             // Same schedule and bounds: a thread reads back its own blocks.
             bench_par::for_static_sum(team, 0, n_blocks, count,
-                                      [&](const Int b, auto& count_part) __attribute__((always_inline))
+                                      [&](const Int b, auto& count_part) BENCH_INLINE_LAMBDA
                                       {
                                           if (!mask_block_written(b, iter))
                                           {
