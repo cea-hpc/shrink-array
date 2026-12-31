@@ -16,11 +16,11 @@
 
 #pragma once
 #include <array>       // std::array (report_key_not_found)
-#include <format>      // std::format_to_n (report_key_not_found)
 #include <string_view> // std::string_view (report_key_not_found)
 #include <cstddef>     // std::size_t, std::ptrdiff_t
 #include <vector>      // std::vector
 
+#include "fast_allocators/internal/format_lib.h"      // fmtlib::format_to_n (report_key_not_found)
 #include "chunk/internal/zero_or_value_pointer_map.h" // the class these bodies belong to
 
 namespace shrink_array
@@ -80,9 +80,10 @@ void zero_or_value::PointerMap<T>::report_key_not_found(Key key, const char* sit
             for (auto it = entries_.begin();
                  it != entries_.begin() + static_cast<std::ptrdiff_t>(lim) && n < keys.size(); ++it)
             {
-                n += static_cast<std::size_t>(std::format_to_n(keys.data() + n, keys.size() - n, " [{} array_id={}]",
-                                                               static_cast<const void*>(it->first), it->second.array_id)
-                                                  .size);
+                n += static_cast<std::size_t>(
+                    fast_alloc::fmtlib::format_to_n(keys.data() + n, keys.size() - n, " [{} array_id={}]",
+                                                    static_cast<const void*>(it->first), it->second.array_id)
+                        .size);
             }
         }
         catch (...) // NOLINT(bugprone-empty-catch): unreachable, see below

@@ -52,14 +52,17 @@
 //   one was torn down, and (dyn builds) a type whose first array comes after
 //   a second geometry was declared, so the registration replays it.
 //
+//   Plus: *= and /= on classes whose T{} is not absorbing, or whose value made
+//   from 1 is not neutral, against std::vector.
+//
 //   Plus: push_back(a(i)) and resize(n, a(i)) past the capacity on Point3,
 //   a type passed by reference -- the value must be read before resize()
 //   (zero and zero_any; zero_or_value is not exercised here).
 //
 // WHAT IT DOES NOT COVER
 //
-//   Arithmetic on the element (a struct has none), re-chunking of these
-//   arrays, geometry sweeps.
+//   Arithmetic on the element beyond *= and /=, re-chunking of these arrays,
+//   geometry sweeps.
 //
 // Compile OMP or non-OMP, static or dyn, check. Exit 0 = every element of
 // every type round-trips and the teardown returned.
@@ -156,8 +159,7 @@ concept HasModAssign = requires(A& arr, V operand) { arr[0] %= operand; };
 static_assert(!HasModAssign<Array<Residue>, Residue>, "%= on a class element: refused at compile time");
 static_assert(HasModAssign<Array<int>, int>, "%= on an integer element");
 
-/// A gain with * and / but no conversion from an integer: `a[i] *= g` cannot ask
-/// "is g 1?" (ProxyBase::is_compound_identity()), and still compiles and runs.
+/// A gain with * and / but no conversion from an integer: `a[i] *= g` compiles and runs.
 struct Gain
 {
     constexpr Gain() = default;
@@ -178,6 +180,86 @@ struct Gain
 
     double g = 0.;
 };
+
+/// A factor whose T{} is 1: the first constant does not absorb a product.
+struct Factor
+{
+    auto operator<=>(const Factor&) const = default;
+
+    Factor operator*(const Factor& o) const
+    {
+        return Factor{g * o.g};
+    }
+
+    Factor operator/(const Factor& o) const
+    {
+        return Factor{g / o.g};
+    }
+
+    double g = 1.;
+};
+
+/// Member by member * and /, an aggregate: static_cast<Scale3>(1) is {1, 0, 0},
+/// which is not the identity of its product.
+struct Scale3
+{
+    auto operator<=>(const Scale3&) const = default;
+
+    Scale3 operator*(const Scale3& o) const
+    {
+        return Scale3{x * o.x, y * o.y, z * o.z};
+    }
+
+    Scale3 operator/(const Scale3& o) const
+    {
+        return Scale3{x / o.x, y / o.y, z / o.z};
+    }
+
+    double x = 0.;
+    double y = 0.;
+    double z = 0.;
+};
+
+/// @brief `*=` then `/=` on every element of an Array<T> -- the first chunk constant, the
+///        second materialised around elements still at T{}, the third at @p start --
+///        against a std::vector.
+/// @return 1 if an element differs, 0 otherwise.
+template <typename T>
+int class_compound(const char* label, const T& start, const T& factor, const T& divisor)
+{
+    Array<T>       arr(0);
+    const auto     csz = static_cast<int>(arr.chunk_size());
+    const int      len = 3 * csz;
+    std::vector<T> ref(static_cast<std::size_t>(len));
+    arr.resize(len);
+#pragma omp parallel
+    {
+        begin_phase();
+#pragma omp for schedule(static)
+        for (int i = 0; i < len; ++i)
+        {
+            const auto k = static_cast<std::size_t>(i);
+            if (i >= 2 * csz || i == csz)
+            {
+                arr[i] = start;
+                ref[k] = start;
+            }
+            arr[i] *= factor;
+            ref[k] = ref[k] * factor;
+            arr[i] /= divisor;
+            ref[k] = ref[k] / divisor;
+        }
+    }
+    end_phase();
+    int bad = 0;
+    for (int i = 0; i < len; ++i)
+    {
+        bad += (std::as_const(arr)[i] == ref[static_cast<std::size_t>(i)]) ? 0 : 1;
+    }
+    println("[{}/{}] {}: {} of {} element(s) differ from std::vector", variant_name(), label, bad == 0 ? "OK" : "FAIL",
+            bad, len);
+    return bad == 0 ? 0 : 1;
+}
 
 // A multiple of every geometry the harness is built at: a run is a whole
 // number of chunks.
@@ -412,7 +494,7 @@ int run(int argc, char** argv)
         std::vector   src(500, Pair16{7, 1});
         Array<Pair16> rng(src.begin(), src.end());
         check(rng.size() == 500 && std::as_const(rng)[499] == Pair16{7, 1}, "(first, last) constructor");
-        // *= and /= on a class element that has no 1 to compare with: the operation runs.
+        // *= and /= on a class element with no conversion from 1.
         Array<Gain> gains(3 * static_cast<long>(grown.chunk_size()));
         gains[5] = Gain{3., 0};
         gains[5] *= Gain{4., 0};
@@ -421,7 +503,7 @@ int run(int argc, char** argv)
         gains[7] *= Gain{5., 0}; // on a zero
         check(std::as_const(gains)[5] == Gain{12., 0} && std::as_const(gains)[6] == Gain{1.5, 0} &&
                   std::as_const(gains)[7] == Gain{},
-              "*= and /= on a class element with no conversion from 1");
+              "*= and /= on a class element");
         if (!bad)
         {
             println("[{}/vector-like on structs] OK: reserve, emplace_back, copy, {{...}}, (first, last), *= /=",
@@ -434,6 +516,12 @@ int run(int argc, char** argv)
         rng.clear();
         gains.clear();
     }
+
+    // *= and /= skip nothing on a class: neither an element at T{}, nor an operand
+    // equal to the T made from 1.
+    fails += class_compound("*= on a T{} that is 1", Factor{5.}, Factor{3.}, Factor{2.});
+    fails += class_compound("*= by {1, 0, 0}", Scale3{5., 6., 7.}, Scale3{1., 0., 0.}, Scale3{2., 2., 2.});
+    fails += class_compound("/= by {1, 2, 4}", Scale3{5., 6., 7.}, Scale3{3., 3., 3.}, Scale3{1., 2., 4.});
 
     // push_back(a(i)) and resize(n, a(i)) past the capacity. a(i) is a reference
     // into chunk i's buffer, and a Point3 (24 bytes) is passed by reference:

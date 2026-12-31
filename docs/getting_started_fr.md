@@ -40,7 +40,7 @@ cas réel.
 
 Avec Spack, la recette est dans le dépôt : voir [le README](../README_fr.md#installer)
 (`spack install shrink-array`). Depuis les sources, avec un compilateur C++20 (essayé avec
-GCC 13 et 14 et Clang 18 ; les scripts de compilation couvrent aussi oneAPI, AOCC et NVHPC ;
+GCC 13 et 14 et Clang 18 ; GCC 12 pour la bibliothèque seule, avec {fmt}, voir le README ; les scripts de compilation couvrent aussi oneAPI, AOCC et NVHPC ;
 la branche `cpp23` demande le C++23, GCC 14 ou Clang 18, ou plus récents) et CMake ≥ 3.20 (et les
 en-têtes de bzip2, `libbz2-dev` ou `bzip2-devel`, pour le banc, sauf avec
 `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`) :
@@ -389,13 +389,18 @@ Là où Clang ou oneAPI est possible, préférer OMPT.
 **Les points séquentiels.** Tout ce qui reconstruit le stockage d'un tableau est un point
 séquentiel : `resize()`, `reserve()`, `push_back()` au-delà de la capacité, `clear()`,
 `assign()`, `swap()`, la construction par copie et l'affectation, `shrink_to_fit()`,
-`compress()`, `rechunk_to()`, et, pour `zero_or_value`, `set_second_value()`. Un point
+`compress()`, `rechunk_to()`, et, pour `zero_or_value`, `set_second_value()`. La destruction d'un
+tableau que plusieurs threads ont écrit en est un aussi (pas celle d'un tableau de travail propre à
+un thread, voir plus bas). Un point
 séquentiel vide les écritures différées et lance une passe de compression sur des listes que
 partagent tous les tableaux du type d'élément. Il s'appelle hors de toute région parallèle, ou
 dans une région depuis un seul thread pendant que le reste de l'équipe laisse les tableaux en
 paix : sous `omp single` ou `omp masked`, ou derrière un verrou du programme que chaque autre
 thread attend. Deux threads d'une région n'exécutent jamais de points séquentiels en même temps,
-et aucun thread n'écrit ni ne lit un tableau pendant ce temps. Un appel explicite à
+et aucun thread n'écrit ni ne lit un tableau pendant ce temps, pas même un autre tableau : un
+`omp single nowait` autour de la destruction d'un tableau partagé corrompt la mémoire si l'équipe
+continue d'écrire des tableaux de ce type d'élément. Les builds de contrôle s'arrêtent quand ils le
+voient se produire. Un appel explicite à
 `make_block_compression()`, `shrink_to_fit()` et `rechunk_to()` font exception : dans une région,
 ils sont refusés, sous `omp single` aussi. Pour les deux premiers, arrêt dans un build de contrôle,
 message d'erreur et pas de passe ailleurs -- les passes des écrivains y compressent, et

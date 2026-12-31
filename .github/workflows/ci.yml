@@ -10,7 +10,8 @@
 # harnesses, whose fixes a static-only build cannot see) --, the examples
 # (ctest -L examples), the library
 # installed and getting_started built against it (find_package), the library
-# consumed by another project's build (FetchContent), the native runs
+# consumed by another project's build (FetchContent), the library alone with
+# GCC 12 and {fmt} (no <format> there), the native runs
 # of the GenMC models (ctest -L formal), the same models under GenMC
 # (formal/run_genmc.sh) and the std backend under
 # ThreadSanitizer. The OpenMP build runs on AArch64 as well (ubuntu-24.04-arm,
@@ -275,6 +276,49 @@ jobs:
           targets=$(ninja -C build -t targets all | sed -n 's/^\(formal_native_[a-z_]*\):.*/\1/p' | sort -u)
           cmake --build build --target $targets
           ctest --test-dir build -L formal --no-tests=error --output-on-failure
+
+  # GCC 12, the oldest GCC for the library: its libstdc++ has no <format>, {fmt}
+  # stands in (fast_allocators/internal/format_lib.h). The library alone -- the
+  # examples and the harnesses need GCC 13 --, installed, then getting_started
+  # against the install: find_package(shrink_array) must bring {fmt} in. Not on
+  # cpp23 and cpp26, which need a newer GCC.
+  gcc12-library:
+    if: github.ref_name != 'cpp23' && github.ref_name != 'cpp26'
+    name: gcc 12, library only (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: OpenMP
+            cmake_args: -DCHUNK_OPENMP=ON
+          - name: serial, standard allocator
+            cmake_args: -DCHUNK_OPENMP=OFF -DCHUNK_STD_ALLOC=ON
+    env:
+      CC: gcc-12
+      CXX: g++-12
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          .github/apt_install.sh g++-12 ninja-build libfmt-dev
+          g++-12 --version
+          cmake --version
+      - name: Build and install the library
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo ${{ matrix.cmake_args }} \
+            -DCHUNK_CHECK_OPTIM=ON -DCHUNK_STATIC_SIZES=256 -DCHUNK_BUILD_DYN=ON \
+            -DSHRINK_ARRAY_BUILD_EXAMPLES=OFF -DSHRINK_ARRAY_BUILD_TESTS=OFF
+          cmake --build build
+          cmake --install build --prefix "$RUNNER_TEMP/prefix"
+      - name: getting_started against the install
+        run: |
+          cmake -S examples/getting_started -B build-gs -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
+          cmake --build build-gs
+          OMP_NUM_THREADS=4 ./build-gs/getting_started
 
   # shrink-array consumed by another project's own build, without an install:
   # examples/fetch_content brings this checkout in with FetchContent and links

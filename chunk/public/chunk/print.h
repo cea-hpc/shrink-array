@@ -47,41 +47,42 @@ using std::println;
 
 #else
     #include <cstdio>  // std::FILE, std::fwrite, stdout
-    #include <format>  // std::format, std::format_string
     #include <string>  // std::string
     #include <utility> // std::forward
+
+    #include "fast_allocators/internal/format_lib.h" // fmtlib::format, fmtlib::format_string
 
 namespace shrink_array
 {
 /// @brief std::print(stream, fmt, args...): format, then one fwrite.
 template <typename... Args>
-void print(std::FILE* stream, std::format_string<Args...> fmt, Args&&... args)
+void print(std::FILE* stream, fast_alloc::fmtlib::format_string<Args...> fmt, Args&&... args)
 {
-    const std::string text = std::format(fmt, std::forward<Args>(args)...);
+    const std::string text = fast_alloc::fmtlib::format(fmt, std::forward<Args>(args)...);
     std::fwrite(text.data(), 1, text.size(), stream);
 }
 
 /// @brief std::print(fmt, args...): to stdout.
 template <typename... Args>
-void print(std::format_string<Args...> fmt, Args&&... args)
+void print(fast_alloc::fmtlib::format_string<Args...> fmt, Args&&... args)
 {
-    print(stdout, fmt, std::forward<Args>(args)...);
+    shrink_array::print(stdout, fmt, std::forward<Args>(args)...);
 }
 
 /// @brief std::println(stream, fmt, args...): the text, then a newline.
 template <typename... Args>
-void println(std::FILE* stream, std::format_string<Args...> fmt, Args&&... args)
+void println(std::FILE* stream, fast_alloc::fmtlib::format_string<Args...> fmt, Args&&... args)
 {
-    std::string text = std::format(fmt, std::forward<Args>(args)...);
+    std::string text = fast_alloc::fmtlib::format(fmt, std::forward<Args>(args)...);
     text.push_back('\n');
     std::fwrite(text.data(), 1, text.size(), stream);
 }
 
 /// @brief std::println(fmt, args...): to stdout.
 template <typename... Args>
-void println(std::format_string<Args...> fmt, Args&&... args)
+void println(fast_alloc::fmtlib::format_string<Args...> fmt, Args&&... args)
 {
-    println(stdout, fmt, std::forward<Args>(args)...);
+    shrink_array::println(stdout, fmt, std::forward<Args>(args)...);
 }
 
 /// @brief std::println(): a newline on stdout.

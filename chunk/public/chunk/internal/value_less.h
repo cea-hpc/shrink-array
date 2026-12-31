@@ -40,8 +40,12 @@ namespace shrink_array
  *    order of the bit patterns -- -0.0 and +0.0 are two keys, and so are two
  *    NaNs of different payloads (operator< would merge the zeros and is not
  *    a strict weak order with a NaN);
- *  - a type with operator<: that one (arithmetic, enum, std::array, a struct
- *    with a defaulted operator<=>);
+ *  - a std::array of other types with operator<: element by element, each by
+ *    the order of its type;
+ *  - a type with operator<: that one (arithmetic, enum, a struct with a
+ *    defaulted operator<=>); the values not equal to themselves (a NaN member)
+ *    come last, in the order of their bytes: operator< would make {NaN}
+ *    equivalent to every key;
  *  - a type whose every bit is value (has_unique_object_representations: no
  *    padding, no floating point): the order of its bytes, which is a valid
  *    strict order that agrees with operator==;
@@ -76,7 +80,7 @@ struct ValueLess
         }
         else if constexpr (std::totally_ordered<T>)
         {
-            return lhs < rhs;
+            return internal::identity_order<T>(lhs, rhs);
         }
         else if constexpr (std::has_unique_object_representations_v<T>)
         {

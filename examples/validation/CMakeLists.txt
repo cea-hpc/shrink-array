@@ -77,6 +77,16 @@
 #                           sized for it), and a team past the capacity stops
 #                           with an invariant failure (the executable re-runs
 #                           itself with --beyond to check it).
+#   late_rank_pass_validation a compression pass that rank 0 starts before
+#                           rank 1 has taken its rank (OMP_NUM_THREADS=1, a
+#                           team of 2, the first region) is guarded: the write
+#                           rank 1 makes during the scan is not folded away.
+#                           The interleaving is forced, in a child process.
+#   contract_checks_validation the misuses a check build stops: a write during
+#                           Runtime::force_compression() or during a
+#                           set_second_value() with a new value, two threads in
+#                           finalize_parallel_phase(), import_chunk() past the
+#                           last chunk or without data. One child process each.
 #   membarrier_init_validation the first arrays of eight element types,
 #                           built on eight threads at once, register
 #                           membarrier() once for the process (one body of
@@ -115,6 +125,8 @@
 #                           And the whole team at once: each thread builds,
 #                           fills and destroys work arrays of its own while
 #                           the team writes a shared one (the cold-path lock).
+#                           A shared array destroyed under `omp single`; a write
+#                           during such a teardown stops a check build.
 #   bulk_write_team_validation the whole-array writes that take a team of
 #                           their own outside a region (copy construction and
 #                           assignment, assign, resize(n, val), a shrinking
@@ -125,12 +137,15 @@
 #   differential_validation random sequences of container operations on an
 #                           array and on a std::vector, the two read back
 #                           in full after every operation (40 seeds of 120
-#                           operations; double, int, bool): writes, compound
+#                           operations; double, int, bool, short, complex,
+#                           two classes): writes, compound
 #                           operations, sizes, swap, copies and moves,
 #                           compression, range operations, alloc_chunk,
 #                           export / import, parallel phases, rechunk_to at
 #                           dyn. A difference prints the seed and the last
 #                           operations.
+#   overaligned_validation  element types aligned on 32, 64 and 128 bytes: the
+#                           address of every buffer and the values.
 #   transform_ranges_validation transform_ranges_mt(), dst[i] = op(a[i], b[i],
 #                           ...) by chunks: sources on a pattern by whole
 #                           chunks (T{}, a constant, data) shifted from one
@@ -329,10 +344,11 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
-                        automatic_phases_validation compress_unqueued_validation)
+                        automatic_phases_validation compress_unqueued_validation
+                        late_rank_pass_validation contract_checks_validation overaligned_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
-                        transform_ranges_validation compress_unqueued_validation)
+                        transform_ranges_validation compress_unqueued_validation overaligned_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)
@@ -720,7 +736,7 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
       elseif (_h MATCHES "^(foreign_threads|nan_check|stale_proxy)_validation$")
-        # 77 = skipped: foreign_threads outside OpenMP builds, nan_check without
+        # 77 = skipped: foreign_threads in a serial build, nan_check without
         # CHUNK_DO_CHECK, stale_proxy outside check builds.
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
         set_property(TEST ${_base}_1thr PROPERTY SKIP_RETURN_CODE 77)
@@ -728,6 +744,15 @@ foreach(_geom IN LISTS _rt_geometries)
           set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
         endif()
       elseif (_h STREQUAL "alloc_failure_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "contract_checks_validation")
+        # One test: each misuse runs in a child with a team of its own. 77 = no check build.
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "late_rank_pass_validation")
+        # One test: the harness runs its scenario in a child, with OMP_NUM_THREADS=1.
+        # 77 = skipped outside OpenMP builds.
         validation_add_test(${_base} ${_exe} ${_h} "")
         set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "choice_guard_validation")
@@ -979,7 +1004,10 @@ endfunction()
 # alone (header only, no variant, no library): get/set against
 # std::vector<bool>, the word scans, and concurrent writes to neighbouring
 # bits of one word through the atomic read-modify-write.
-validation_standalone(bit_words_validation THREADS INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public)
+# fast_allocators/public: format_lib.h, which print.h includes.
+validation_standalone(bit_words_validation THREADS
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- chunk_index_sample_validation: the chunk sample of the compression-residual
 # messages (chunk_index_sample.h) alone, header only: the text, the "(+N more)",

@@ -49,11 +49,11 @@
 #include <cstdio>          // std::fputs, std::fwrite, std::fflush
 #include <cstdlib>         // std::abort, std::getenv
 #include <cstring>         // std::memcpy
-#include <format>          // std::format_to_n, std::format_string
 #include <source_location> // std::source_location
 #include <string_view>     // std::string_view
 #include <utility>         // std::forward
 
+#include "fast_allocators/internal/format_lib.h"     // fmtlib::format_to_n, fmtlib::format_string
 #include "fast_allocators/internal/log_core.h"       // format_message, emit_fatal, FmtArgT
 #include "fast_allocators/internal/os_diagnostics.h" // os::print_backtrace, os::debugger_attached, os::debug_break
 
@@ -144,8 +144,8 @@ fatal_report(std::string_view prefix, const std::source_location& loc, std::stri
     try
     {
         const auto res =
-            std::format_to_n(block, sizeof(block) - 1, "{0}In file '{1}' at line {2}\nInside function: {3}\n{0}{4}",
-                             prefix, loc.file_name(), loc.line(), loc.function_name(), msg);
+            fmtlib::format_to_n(block, sizeof(block) - 1, "{0}In file '{1}' at line {2}\nInside function: {3}\n{0}{4}",
+                                prefix, loc.file_name(), loc.line(), loc.function_name(), msg);
         len = static_cast<std::size_t>(res.size);
         if (len > sizeof(block) - 1)
         {
@@ -181,9 +181,9 @@ fatal_report(std::string_view prefix, const std::source_location& loc, std::stri
  *        spells them (fmt_arg) -- and fatal_report() it.
  */
 template <typename... Args>
-[[noreturn]] void fatal(std::string_view                             prefix,
-                        const std::source_location&                  loc,
-                        std::format_string<detail::FmtArgT<Args>...> fmt,
+[[noreturn]] void fatal(std::string_view                                prefix,
+                        const std::source_location&                     loc,
+                        fmtlib::format_string<detail::FmtArgT<Args>...> fmt,
                         Args&&... args) noexcept
 {
     char              msg[line_max];

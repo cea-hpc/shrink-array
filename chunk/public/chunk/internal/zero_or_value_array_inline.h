@@ -29,6 +29,7 @@
 
 
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep: no write may overlap (check builds)
 #include "chunk/internal/in_t.h"                        // InT<T>: the element snapshots
 #include "chunk/zero_or_value_array.h"                  // zero_or_value::Array, the class these bodies belong to
 #include "chunk/internal/type_name.h"                   // type_name<T>
@@ -252,6 +253,8 @@ int zero_or_value::Array<T, IntType>::find_or_register_second_value(const T& sec
         return known; // possibly registered by another array; the block covers every geometry
     }
 
+    // The writes look these tables up.
+    const internal::ExclusiveStep<Chunk<T>> exclusive_step("set_second_value() with a new value");
     create_missing_candidate_lists(sec_value);
 
     // Read-only for good, filled to const_buffer_size (widest chunk of any geometry).
@@ -502,6 +505,8 @@ void zero_or_value::Array<T, IntType>::clear_core()
     // point that frees chunks must not trust it (as rechunk, swap, zero_any).
     // Inside a region, a work array of this thread's: this rank's structures only.
     const bool own_rank = this->teardown_on_own_rank(Proxy<T>::array_registry->get_array_id(this->registry_key()));
+    const internal::ExclusiveStep<Chunk<T>> exclusive_step(
+        own_rank ? nullptr : "the destruction or clear() of an array several ranks have used");
     // rechunk=debug, tmp teardown only (armed by rechunk_to): the split's marks
     // (teardown_probe.h; as zero_any::ArrayImpl::clear_core()).
     auto& probe = internal::teardown_probe();

@@ -260,8 +260,9 @@ The program alternates **serial points** and **parallel phases**:
   `assign`, a rechunk, the range operations without `_mt`, the export and import of
   chunk states (`chunk/chunk_exchange.h`), `set_second_value`.
 
-Building and destroying an array is neither: a thread may do it inside a phase, for a work
-array of its own. That **cold path** writes state shared by every array of the element type
+Building an array is neither, nor is destroying one that a single thread has used: a thread may do
+both inside a phase, for a work array of its own. Destroying an array that several threads have
+written is a serial point, as `clear()`. That **cold path** writes state shared by every array of the element type
 (the identity registry, the next `array_id`, the outer per-array tables, the manager's totals),
 so it takes one lock for the whole library (`internal/cold_path_lock.h`). The hot path takes
 none: the tables it indexes by `array_id` never move their rows (`internal/stable_table.h`), the

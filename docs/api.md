@@ -56,7 +56,9 @@ alone ([getting started, §5](getting_started.md)); it invalidates the array's p
 | raw reference | `operator()(i)` (non-const) | a `T&` into the buffer: **only on a materialised chunk**, bypasses the library |
 | preallocate | `alloc_chunk(i)`, `alloc_chunk(i, rank)` | materialises the chunk holding element `i` if it is compressed, keeping what it reads (`T{}`, or the second value it was compressed to); the loop that follows can then store through `operator()(i)`. Without this call, `a(i) = v` on a compressed chunk is outside the contract: check builds (Debug, `CHUNK_CHECK_OPTIM`) stop there; in a release build it faults, except on a motif chunk of `pattern::Array`, where it silently changes every chunk with the same motif. Callable from a parallel region, each thread on chunks of its own (`rank`: the calling thread's, its buffer pool) |
 | grow, shrink **(S)** | `resize(n)`, `reserve(n)`, `clear()`, `shrink_to_fit()` | `shrink_to_fit()` also folds every chunk that became constant; a negative `n` (here and in the constructor) throws `std::length_error`, as `std::vector` |
+| capacity | `reserve(n)` then `push_back(v)` | the room lasts until the next `resize()`, `assign()` or `clear()`, which bring the storage to the size they are given (`std::vector` keeps its capacity): reserve after them |
 | append | `push_back(v)`, `emplace_back(...)`, `pop_back()` | **(S)** only past the capacity, which then doubles |
+| destroy | `~Array()` | **(S)** for an array several threads have written; a thread may destroy a work array of its own inside a region |
 | replace **(S)** | `assign(n, v)`, `assign(first, last)`, `swap(other)`, `operator=` | |
 | iterate | `begin()`, `end()`, `cbegin()`, `rbegin()`, `rend()` | const random-access iterators, by value |
 | compress **(S)** | `compress()` | a full compression pass now: the queued chunks, then a scan of the whole array for the constant chunks no write had queued. Inside a parallel region, `zero::Array` and `zero_any::Array` (each thread on its own array): no scan, the chunks that thread queued. `zero_or_value::Array`: the whole team calls it on the same array, shares the scan, and leaves the queued chunks to the next pass; no other thread may write the array until the whole team has returned. With `CHUNK_PHASES=between` it does nothing inside a region. `make_block_compression()` takes the queued chunks without the scan, and is refused inside a region. `compress_all()` ([phases.h](../chunk/public/chunk/phases.h)) takes the queued chunks of every array, without the scan |
@@ -259,7 +261,9 @@ values never come out wrong without a message.
 
 The application's own threads (`std::thread`, TBB) need the std backend (`CHUNK_THREADS=std`):
 every thread that writes calls `begin_parallel_phase()` before its first write, and one thread
-calls `finalize_parallel_phase()` once they have stopped. `shrink_array::tbb::parallel_for`
+calls `finalize_parallel_phase()` once they have stopped. Outside a phase one thread at a time
+writes: a second one, before a phase boundary or the first one's exit, stops the program, in every
+build. `shrink_array::tbb::parallel_for`
 makes both calls for a TBB loop; the header is installed with the others, and the program links
 TBB itself (the library does not). Its first call also gives the library's own teams (the flush
 and compression pass of `finalize_parallel_phase()`, a re-chunk, a parallel initialisation) to

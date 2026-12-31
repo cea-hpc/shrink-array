@@ -16,7 +16,8 @@ moins de mémoire, sans toucher aux boucles.
 
 - **Remplacement direct** : `a[i] = v`, `a[i] += x`, `resize`, `push_back`, range-for. Pas de
   nouvelle indexation, pas d'étape de reconstruction, aucune perte : un élément se relit avec
-  les bits écrits, `-0.0` et charges utiles des NaN compris.
+  les bits écrits, `-0.0` et charges utiles des NaN compris (une structure à vous garde le signe
+  d'un membre nul avec une ligne, [`CHUNK_VALUE_IDENTITY`](docs/getting_started_fr.md)).
 - **Compresse pendant que le programme tourne** : un chunk qui devient uniforme rend son
   tampon ; un chunk réécrit en reprend un.
 - **N'importe quelle valeur répétée**, pas seulement zéro (`zero_any`), pour tout type trivialement
@@ -370,14 +371,26 @@ peuvent mieux convenir : [docs/alternatives_fr.md](docs/alternatives_fr.md) les 
 
 Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++20** (GCC 13 ou 14 et Clang 18
 testés ; oneAPI, AOCC et NVHPC compilés), **CMake 3.20**, et en option **OpenMP**.
+GCC 12 compile la bibliothèque, pas les exemples : sa bibliothèque standard n'a pas `<format>`, et
+[{fmt}](https://fmt.dev) 8.1 ou plus récent (`libfmt-dev`, `fmt-devel`) le remplace, en en-têtes
+seuls. Votre programme a alors besoin de {fmt} pour compiler lui aussi ; `find_package(shrink_array)`
+le trouve.
 Le banc, construit par défaut avec les exemples, demande les en-têtes de **bzip2** (`libbz2-dev`,
 `bzip2-devel`) ; `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` ne construit que les bibliothèques, sans eux.
 
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
 cmake --build build
-ctest --test-dir build
+ctest --test-dir build          # exemples, banc, modèles des protocoles, contrôles des sources
 cmake --install build
+```
+
+Les [tests de validation](examples/validation) ne sont pas dans ce build : ils tournent dans un build
+avec les contrôles internes de la bibliothèque, plus lent, dans un répertoire à part :
+
+```shell
+cmake -S . -B build-check -DCHUNK_CHECK_OPTIM=ON -DCHUNK_OPENMP=ON -DCHUNK_STATIC_SIZES=256
+cmake --build build-check --target check      # les compile, puis les lance
 ```
 
 Un build du dépôt lui-même est optimisé pour la machine qui compile (`-march=native`) : sur un
@@ -504,13 +517,13 @@ aussi une version Spack (`spack install shrink-array@cpp23`).
 
 Exemples : [simple_array](examples/simple_array) (le même calcul sur un `std::vector` et sur un
 tableau), [multi_mat](examples/multi_mat) (champs multi-matériaux, boucles écrites une fois pour
-les deux), [validation](examples/validation) (un test par propriété, lancé par `ctest`).
+les deux), [validation](examples/validation) (un test par propriété, [lancés à part](#installer)).
 Chaque document existe en anglais et en français ([docs/README.md](docs/README.md)) ; ce qui a
 changé d'une version à l'autre : [CHANGELOG.md](CHANGELOG.md) (en anglais).
 
 ## État du projet et contributions
 
-shrink-array en est à la version 0.4 : avant la 1.0, une version mineure peut changer
+shrink-array en est à la version 0.5.0 : avant la 1.0, une version mineure peut changer
 l'interface ([politique de versions](CHANGELOG.md)). Chaque push lance les vérifications des
 sources, les builds GCC 14 (OpenMP, série et threads std avec oneTBB), les tests de validation, le backend std
 sous ThreadSanitizer, le build OpenMP sur x86-64 et sur AArch64, les modèles des protocoles compilés

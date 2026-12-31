@@ -56,7 +56,7 @@
 #include <cstddef>     // std::size_t
 #include <memory>      // std::make_unique_for_overwrite (a motif chunk's elements)
 #include <type_traits> // std::is_same_v
-#include <utility>     // std::move (import_array)
+#include <utility>     // std::move (import_array), std::cmp_greater_equal
 
 #include "chunk/range_ops.h"                  // copy_range, fill_range, assume_drained, internal::is_v*_v
 #include "chunk/bit.h"                        // is_packed_bit_v, is_bool_like_v
@@ -65,6 +65,7 @@
 #include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size
 #include "chunk/internal/chunk_state.h"       // ChunkKind, ChunkState, ArrayState, internal::motif_element
 #include "chunk/internal/const_slot.h"        // ConstSlot
+#include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED (import_chunk's arguments)
 #include "chunk/internal/relaxed_element.h"   // load_element_relaxed (a motif chunk's offset)
 #include "chunk/config.h"                     // build_config::chunk_dynamic
 #include "chunk/internal/same_value.h"        // same_value
@@ -169,6 +170,13 @@ template <ExchangeableArray Arr>
     using ChunkType = Arr::ChunkType;
     using ProxyType = Arr::ProxyType;
 
+    if constexpr (build_config::any_check)
+    {
+        if (std::cmp_greater_equal(index, arr.chunk_count())) [[unlikely]]
+        {
+            CHUNK_INVARIANT_FAILED("import_chunk: chunk {} of an array of {} chunks", index, arr.chunk_count());
+        }
+    }
     auto& chunk = arr.chunk_ref(index);
     if (!chunk.is_first_value())
     {
@@ -196,6 +204,15 @@ template <ExchangeableArray Arr>
         (state.kind == ChunkKind::second_value && same_value(state.value, static_cast<T>(ChunkType::first_value))))
     {
         return true; // the chunk's state already
+    }
+    if constexpr (build_config::any_check)
+    {
+        if ((state.kind == ChunkKind::materialised || state.kind == ChunkKind::motif) && state.data == nullptr)
+            [[unlikely]]
+        {
+            CHUNK_INVARIANT_FAILED("import_chunk: chunk {}: a {} state with no data (ChunkState::data is null)", index,
+                                   state.kind == ChunkKind::motif ? "motif" : "materialised");
+        }
     }
     if (state.kind == ChunkKind::materialised)
     {

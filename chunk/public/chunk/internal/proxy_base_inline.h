@@ -62,6 +62,7 @@
 #include "chunk/internal/test_hooks.h"                  // TEST KNOB: test_hooks::forced_deferral
 #include "chunk/internal/queue_flag.h"                  // queue_flag::try_queue: the writers' side
 #include "chunk/internal/same_value.h"                  // same_value
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep::check_write (check builds)
 #include "chunk/internal/array_users.h"                 // ArrayUsers: the ranks holding something of an array
 
 namespace shrink_array
@@ -160,6 +161,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
             {
                 inc_chunk_mark_ok<ChunkT>();
             }
+            chunk_host_write_claim(); // std backend: one writer at a time outside the phases
             internal::ArrayUsers<ChunkT>::note(array_id_, get_thr_rank_fast());
             push_candidate(vec_tuple, &chunk_, chunk_index_, array_id_, this->candidate_elems());
         }
@@ -235,6 +237,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
                     }
                 }
 
+                chunk_host_write_claim(); // std backend: one writer at a time outside the phases
                 internal::ArrayUsers<ChunkT>::note(array_id_, thr);
                 push_candidate(vec, &chunk_, chunk_index_, array_id_, this->candidate_elems());
                 if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
@@ -460,6 +463,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         if (!force_defer_1 && !gate_closed) [[likely]]
         {
             const int thr = get_thr_rank_fast();
+            internal::ExclusiveStep<ChunkT>::check_write(); // check builds
 
             // ─── Dekker handshake ───────────────────────────────────────────
             // (1)+(2) announce_write = our flag, ordered before the loads below: plain
@@ -691,6 +695,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
 
     // This rank now holds a write of that array: its teardown must drain it.
     internal::ArrayUsers<ChunkT>::note(ctx->array_id, thr_rank);
+    internal::ExclusiveStep<ChunkT>::check_write(); // check builds
 
     using OpType       = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
     auto* const op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);
@@ -1544,9 +1549,7 @@ template <typename Derived, typename T, typename ChunkT>
 template <typename U>
 [[nodiscard]] bool ProxyBase<Derived, T, ChunkT>::is_compound_identity(const U& operand) noexcept
 {
-    if constexpr (requires(const U& u) {
-                      { u == static_cast<BaseT<U>>(1) } -> std::convertible_to<bool>;
-                  })
+    if constexpr (std::is_arithmetic_v<BaseT<U>>)
     {
         return static_cast<bool>(operand == static_cast<BaseT<U>>(1));
     }

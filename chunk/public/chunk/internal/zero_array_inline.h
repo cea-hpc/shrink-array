@@ -16,18 +16,18 @@
 
 #pragma once
 
-#include <algorithm> // std::fill_n (resize: the tail past the new size)
+#include <algorithm> // std::fill_n, std::count_if (resize: the tail past the new size)
 #include <array>     // std::array (the residual's sample)
 #include <cstdint>   // std::int64_t
 #include <vector>    // std::vector
 #include <cstddef>   // std::size_t
 #include <ostream>   // std::ostream
 
-#include "chunk/internal/type_state_registry.h"         // ensure_manager, from create
+#include "chunk/internal/type_state_registry.h"         // ensure_manager's body (array_chunk_base calls it)
 #include "chunk/zero_array.h"                           // zero::Array, the class these bodies belong to
 #include "chunk/internal/chunk_stats.h"                 // inc_chunk_* (CHUNK_STATS)
 #include "chunk/internal/chunk_stats_printer.h"         // print_formatted_chunk_stats
-#include "chunk/internal/type_state.h"                  // per-size free lists, candidate filter
+#include "chunk/internal/type_state.h"                  // TypeState, through Manager: candidate lists, counts
 #include "chunk/phases.h"                               // compress_all
 #include "chunk/internal/pmp_chunk.h"                   // CHUNK_PMP_*, pmp::parallel_sum
 #include "chunk/internal/pool_ledger.h"                 // CHUNK_LEDGER_PARK / DISCARD
@@ -40,7 +40,7 @@
 #include "chunk/internal/concept_array_chunk_element.h" // ArrayChunkElement
 #include "chunk/internal/parallel_storage_init.h"       // for_each_chunk, resize_unfilled
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
-#include "chunk/internal/in_t.h"                        // InT<T>
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep: no write may overlap (check builds)
 #include "chunk/internal/teardown_probe.h"              // teardown_probe (rechunk=debug: the tmp teardown split)
 #include "chunk/internal/teardown_park.h"               // park_live_chunks (the park step)
 #include "chunk/internal/same_value.h"                  // same_value
@@ -173,8 +173,10 @@ void zero::Array<T, IntType>::clear_core()
     // counter can read 0 while ops are queued (array_chunk_parallel_common_inline.h),
     // so a point that frees chunks must not trust it.
     // Inside a region, a work array of this thread's: this rank's structures only.
-    const int  array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
-    const bool own_rank = this->teardown_on_own_rank(array_id);
+    const int                               array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
+    const bool                              own_rank = this->teardown_on_own_rank(array_id);
+    const internal::ExclusiveStep<Chunk<T>> exclusive_step(
+        own_rank ? nullptr : "the destruction or clear() of an array several ranks have used");
     // rechunk=debug, tmp teardown only (armed by rechunk_to): the split's marks
     // (teardown_probe.h; the same steps as zero_any::ArrayImpl::clear_core()).
     auto& probe = internal::teardown_probe();
@@ -474,7 +476,18 @@ void zero::Array<T, IntType>::resize(IntType newsz)
         const auto kept = static_cast<unsigned int>(newsz % csz);
         if (auto& last = chunk_list_[chunk_count_ - 1]; kept != 0 && last.written())
         {
-            std::fill_n(last.values_load() + kept, static_cast<unsigned int>(csz) - kept, T{});
+            T* const values = last.values_load();
+            std::fill_n(values + kept, static_cast<unsigned int>(csz) - kept, T{});
+            // Serial: the fill bypassed the zero count, and the write that brings it to the
+            // chunk's size is what compresses.
+            if constexpr (chunk_config::use_compression_with_counter)
+            {
+                const auto zeros = std::count_if(values, values + static_cast<unsigned int>(csz),
+                                                 [](const T& v) { return same_value(v, T{}); });
+                const auto proxy = this->element_proxy(static_cast<IntType>(newsz - 1));
+                proxy.resync_n_val_eq_zero(static_cast<CounterValueT>(zeros));
+                static_cast<void>(proxy.fold_if_full_zero());
+            }
         }
     }
 }
