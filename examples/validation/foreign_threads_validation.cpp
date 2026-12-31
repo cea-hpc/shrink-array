@@ -141,7 +141,7 @@ static long check(const Array<int>& arr, int pass)
 }
 
 /// C: uses of the std backend that must run on, right.
-static long allowed(Array<int>& arr)
+[[maybe_unused]] static long allowed(Array<int>& arr)
 {
     constexpr int     threads = 4;
     const long        count   = arr.size();
