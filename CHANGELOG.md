@@ -104,9 +104,16 @@ the tag's checksum to the recipe.
   inside a region, during such a destruction, `Runtime::force_compression()` or
   `zero_or_value`'s `set_second_value()` with a new value; two threads ending the phase at once;
   `import_chunk()` past the last chunk or without data (`contract_checks_validation`).
+- Std backend: two application threads that write outside any phase, without
+  `begin_parallel_phase()`, stop the program with a message, in every build, as with OpenMP. They
+  gave wrong values without one (`zero`) or a segfault. Threads that write there one after the
+  other hand over with `finalize_parallel_phase()`, or by exiting (`foreign_threads_validation`).
 
 ### Fixed
 
+- `CHUNK_STD_ALLOC=ON`: the chunks' buffers are aligned on the element type. They were on 32 bytes
+  whatever the type, too little for `alignas(64)` and above: undefined behaviour, and a stop in the
+  check builds. The default allocator was right (`overaligned_validation`).
 - `zero::Array`: a compression pass that rank 0 ran before another thread of its team had reached the
   library was not guarded, and could lose a write that thread made during the pass. It took
   `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded

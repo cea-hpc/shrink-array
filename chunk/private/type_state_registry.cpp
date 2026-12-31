@@ -316,6 +316,7 @@ void finalize_parallel_phase()
             type_registry.run_compress_pass(true);
         }
         type_registry.rehome_parked_buffers();
+        chunk_level0_release(); // the replays above may have claimed it (chunk_host_write_claim())
 #if !CHUNK_OPT_STD_ALLOC
         fast_alloc::report_all_arenas("finalize_phase");
 #endif

@@ -276,7 +276,8 @@ différée dans une région par un thread qui n'a pas appelé `begin_parallel_ph
 Les threads créés par l'application (`std::thread`, TBB) demandent le backend std
 (`CHUNK_THREADS=std`) : chaque thread qui écrit appelle `begin_parallel_phase()` avant sa
 première écriture, et un seul thread appelle `finalize_parallel_phase()` une fois qu'ils se sont
-arrêtés. `shrink_array::tbb::parallel_for` fait les deux appels pour une boucle TBB ; l'en-tête
+arrêtés. Hors d'une phase, un seul thread écrit à la fois : un second, avant une fin de phase ou la
+fin du premier, arrête le programme, dans tous les builds. `shrink_array::tbb::parallel_for` fait les deux appels pour une boucle TBB ; l'en-tête
 est installé avec les autres, et le programme lie TBB lui-même (la bibliothèque, non). Son premier
 appel confie aussi les équipes de la bibliothèque (le vidage et la passe de compression de
 `finalize_parallel_phase()`, un rechunk, une initialisation parallèle) aux threads de TBB plutôt

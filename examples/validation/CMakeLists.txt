@@ -144,6 +144,8 @@
 #                           export / import, parallel phases, rechunk_to at
 #                           dyn. A difference prints the seed and the last
 #                           operations.
+#   overaligned_validation  element types aligned on 32, 64 and 128 bytes: the
+#                           address of every buffer and the values.
 #   transform_ranges_validation transform_ranges_mt(), dst[i] = op(a[i], b[i],
 #                           ...) by chunks: sources on a pattern by whole
 #                           chunks (T{}, a constant, data) shifted from one
@@ -365,10 +367,10 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         signed_zero_validation no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
                         automatic_phases_validation compress_unqueued_validation
-                        late_rank_pass_validation contract_checks_validation)
+                        late_rank_pass_validation contract_checks_validation overaligned_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
-                        transform_ranges_validation compress_unqueued_validation)
+                        transform_ranges_validation compress_unqueued_validation overaligned_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)
@@ -756,7 +758,7 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
       elseif (_h MATCHES "^(foreign_threads|nan_check|stale_proxy)_validation$")
-        # 77 = skipped: foreign_threads outside OpenMP builds, nan_check without
+        # 77 = skipped: foreign_threads in a serial build, nan_check without
         # CHUNK_DO_CHECK, stale_proxy outside check builds.
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
         set_property(TEST ${_base}_1thr PROPERTY SKIP_RETURN_CODE 77)
