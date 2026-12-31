@@ -77,6 +77,11 @@
 #                           sized for it), and a team past the capacity stops
 #                           with an invariant failure (the executable re-runs
 #                           itself with --beyond to check it).
+#   late_rank_pass_validation a compression pass that rank 0 starts before
+#                           rank 1 has taken its rank (OMP_NUM_THREADS=1, a
+#                           team of 2, the first region) is guarded: the write
+#                           rank 1 makes during the scan is not folded away.
+#                           The interleaving is forced, in a child process.
 #   membarrier_init_validation the first arrays of eight element types,
 #                           built on eight threads at once, register
 #                           membarrier() once for the process (one body of
@@ -329,7 +334,8 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
-                        automatic_phases_validation compress_unqueued_validation)
+                        automatic_phases_validation compress_unqueued_validation
+                        late_rank_pass_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation compress_unqueued_validation)
@@ -728,6 +734,11 @@ foreach(_geom IN LISTS _rt_geometries)
           set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
         endif()
       elseif (_h STREQUAL "alloc_failure_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "late_rank_pass_validation")
+        # One test: the harness runs its scenario in a child, with OMP_NUM_THREADS=1.
+        # 77 = skipped outside OpenMP builds.
         validation_add_test(${_base} ${_exe} ${_h} "")
         set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "choice_guard_validation")
