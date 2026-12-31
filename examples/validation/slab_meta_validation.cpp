@@ -53,8 +53,10 @@
 #include <thread>    // std::thread
 #include <vector>    // std::vector
 
-#include <sys/resource.h> // setrlimit, RLIMIT_AS
-#include <unistd.h>       // getpid, _exit
+#ifndef _WIN32
+    #include <sys/resource.h> // setrlimit, RLIMIT_AS
+    #include <unistd.h>       // _exit
+#endif
 
 #include "fast_allocators/internal/slab_meta_heap.h" // allocate, deallocate, chunks_mapped
 #include "validation_process.h"                      // run_process
@@ -314,10 +316,26 @@ void check_free_only_threads()
 /// Nothing more can be mapped from here on, in this process.
 void cap_address_space()
 {
+#ifdef _WIN32
+    // The stack grows by committing pages, which the limit refuses too: commit what the fatal report needs.
+    volatile std::byte stack[128 * 1024];
+    for (std::size_t i = sizeof(stack); i > 0; i -= 1024)
+    {
+        stack[i - 1] = std::byte{0};
+    }
+    // A job of its own, whose memory limit is already spent.
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
+    limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+    limit.ProcessMemoryLimit               = fast_alloc::os::page_size();
+    HANDLE const job                       = ::CreateJobObjectA(nullptr, nullptr);
+    if (::SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)) == 0 ||
+        ::AssignProcessToJobObject(job, ::GetCurrentProcess()) == 0)
+#else
     const rlimit none{.rlim_cur = 0, .rlim_max = 0};
     if (::setrlimit(RLIMIT_AS, &none) != 0)
+#endif
     {
-        std::printf("setrlimit failed\n");
+        std::printf("limiting the memory failed\n");
         std::fflush(stdout);
         ::_exit(3);
     }
@@ -366,7 +384,7 @@ void check_out_of_memory(const char* self)
         return;
     }
     validation::ProcessOptions opt;
-    opt.output    = std::format("slab_meta_validation.{}.out", ::getpid());
+    opt.output    = std::format("slab_meta_validation.{}.out", fast_alloc::os::process_id());
     opt.timeout_s = 60;
     opt.no_core   = true;
 
@@ -390,6 +408,9 @@ void check_out_of_memory(const char* self)
 
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT); // the children abort: no dialog box
+#endif
     if (argc > 1 && std::string(argv[1]) == "--oom-allocate")
     {
         run_allocate_child();

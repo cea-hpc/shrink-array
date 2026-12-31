@@ -422,8 +422,8 @@ endif()
 
 # MSVC spells every one of these options its own way.
 if(MSVC)
-    if(NOT CHUNK_THREADS_BACKEND STREQUAL "serial")
-        message(FATAL_ERROR "Windows: the serial backend only for now (-DCHUNK_THREADS=serial)")
+    if(CHUNK_THREADS_BACKEND STREQUAL "openmp")
+        message(FATAL_ERROR "Windows: no OpenMP backend yet (-DCHUNK_THREADS=std or serial)")
     endif()
     set(_chunk_cxx_debug "/Od /Z7")
     set(_chunk_cxx_optimised "/O2 /Ob3 /Z7${_chunk_ndebug}")

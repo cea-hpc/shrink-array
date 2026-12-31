@@ -33,6 +33,7 @@
 
 #include <array>       // std::array
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::int64_t
 #include <string_view> // std::string_view
 #include <vector>      // std::vector
 
@@ -117,8 +118,8 @@ void check_buffer()
 void check_wide_index()
 {
     std::array<char, 64>   buf{};
-    const std::string_view got = chunk_index_sample(buf, {3000000}, static_cast<long>(1024));
-    check(got == "3000000@3072000000", "an element index past INT_MAX with a long index type", got);
+    const std::string_view got = chunk_index_sample(buf, {3000000}, std::int64_t{1024});
+    check(got == "3000000@3072000000", "an element index past INT_MAX with a 64-bit index type", got);
 }
 
 } // namespace

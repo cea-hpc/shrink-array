@@ -25,16 +25,17 @@
 // of the same touched mapping.
 // ============================================================================
 
-#include <chrono>     // std::chrono::steady_clock (--bench)
-#include <cstddef>    // std::size_t
-#include <cstdio>     // std::FILE, std::fopen, std::fgets, std::fscanf, std::sscanf
-#include <cstring>    // std::strcmp, std::memset
-#include <sys/mman.h> // mmap, munmap (--bench reference)
-#include <unistd.h>   // sysconf
+#include <chrono>  // std::chrono::steady_clock (--bench)
+#include <cstddef> // std::size_t
+#include <cstdio>  // std::FILE, std::fopen, std::fgets, std::fscanf, std::sscanf
+#include <cstring> // std::strcmp, std::memset
 
 #include "chunk/internal/parallel_storage_init.h" // NoInitVector, make_filled
 #include "chunk/internal/pmp_chunk.h"             // pmp::team
 #include "chunk/print.h"                          // shrink_array::println
+
+#include "fast_allocators/internal/os_diagnostics.h" // exact_resident_kib
+#include "fast_allocators/internal/os_memory.h"      // map_pages, unmap_pages, page_size
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 
@@ -61,6 +62,10 @@ struct Resident
 ///          a vector filled from a team. statm is only the fallback.
 Resident resident()
 {
+#ifdef _WIN32
+    const std::int64_t kib = ::fast_alloc::os::exact_resident_kib();
+    return {.bytes = kib > 0 ? static_cast<std::size_t>(kib) << 10U : 0, .exact = kib > 0};
+#else
     if (std::FILE* rollup = std::fopen("/proc/self/smaps_rollup", "r"))
     {
         char          line[256];
@@ -85,8 +90,8 @@ Resident resident()
     unsigned long pages = 0;
     const int     got   = std::fscanf(f, "%lu %lu", &size, &pages);
     std::fclose(f);
-    return {.bytes = got == 2 ? static_cast<std::size_t>(pages) * static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)) : 0,
-            .exact = false};
+    return {.bytes = got == 2 ? static_cast<std::size_t>(pages) * ::fast_alloc::os::page_size() : 0, .exact = false};
+#endif
 }
 
 /// @brief Build a vector of @p bytes, check it, release it (in a region when
@@ -138,15 +143,15 @@ int bench()
     delete vec; // NOLINT(cppcoreguidelines-owning-memory)
     const double team_ms = ms_since(t0);
 
-    void* raw = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (raw == MAP_FAILED)
+    void* raw = ::fast_alloc::os::map_pages(bytes);
+    if (raw == nullptr)
     {
         return 1;
     }
     pmp::parallel_for(0L, static_cast<long>(bytes / 4096), pmp::Options{},
                       [raw](long p) { static_cast<char*>(raw)[static_cast<std::size_t>(p) * 4096] = 1; });
     t0 = std::chrono::steady_clock::now();
-    ::munmap(raw, bytes);
+    (void)::fast_alloc::os::unmap_pages(raw, bytes);
     const double munmap_ms = ms_since(t0);
     println("[no-init-release] 512 MiB, {} threads: release from a team {:.1f} ms | plain munmap {:.1f} ms",
             CHUNK_PMP_MAX_THREADS, team_ms, munmap_ms);

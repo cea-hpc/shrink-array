@@ -45,12 +45,14 @@
 // OpenMP builds with the fast allocators only (CMakeLists.txt). Exit 0 = every
 // check holds, 1 otherwise.
 
-#include <unistd.h> // alarm (a deadlock ends the test)
-#include <array>    // std::array
-#include <cstddef>  // std::size_t
-#include <cstdint>  // std::uintptr_t
-#include <format>   // std::format
-#include <string>   // std::string
+#ifndef _WIN32
+    #include <unistd.h> // alarm (a deadlock ends the test; Windows: ctest's time limit)
+#endif
+#include <array>   // std::array
+#include <cstddef> // std::size_t
+#include <cstdint> // std::uintptr_t
+#include <format>  // std::format
+#include <string>  // std::string
 
 #include "fast_allocators/internal/log_core.h" // set_sink, Record
 #include "fast_allocators/slab_arena.h"        // SlabArena
@@ -163,7 +165,9 @@ int check_log_outside_lock()
     fast_alloc::SlabArena arena("test");
     void* const           freed    = arena.allocate(slab, slab);
     void* const           recycled = arena.allocate(slab, slab);
+#ifndef _WIN32
     ::alarm(60);
+#endif
     fast_alloc::logging::set_sink(arena_sink, &arena);
     arena.deallocate(freed, 2 * slab);              // the wrong size: warned, freed at its own
     arena.deallocate(freed, slab);                  // twice: warned, ignored
@@ -174,7 +178,9 @@ int check_log_outside_lock()
     const int warned = g_reported;
     arena.report("test");
     fast_alloc::logging::set_sink(nullptr);
+#ifndef _WIN32
     ::alarm(0);
+#endif
     const bool ok = warned >= 4 && g_reported == warned + 1;
     println("{}: a sink that uses the arena: {} messages", ok ? "OK" : "FAIL", g_reported);
     return ok ? 0 : 1;

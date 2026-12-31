@@ -33,12 +33,13 @@
 //
 // Exit status 0 when every check passes, 1 otherwise.
 
-#include <stdlib.h> // setenv, unsetenv (POSIX: <cstdlib> need not declare them)
-#include <string>   // std::string
+#include <string> // std::string
 
 #include "chunk/internal/env_parse.h" // parse_number, env_number, arg_number, env_flag
 #include "chunk/print.h"              // shrink_array::println
 #include "chunk/log.h"                // logging::set_sink, Record, Level, Channel
+
+#include "validation_env.h" // set_env, unset_env
 
 using shrink_array::println;
 
@@ -119,23 +120,23 @@ void check_env_number()
 {
     const char* const name = "CHUNK_ENV_PARSE_VALIDATION";
 
-    ::unsetenv(name);
+    validation::unset_env(name);
     g_env_warnings = 0;
     check(shrink_array::env_number(name, 64) == 64 && g_env_warnings == 0, "env: unset, the fallback, no warning");
 
-    ::setenv(name, "", 1);
+    validation::set_env(name, "");
     check(shrink_array::env_number(name, 64) == 64 && g_env_warnings == 0, "env: empty, the fallback, no warning");
 
-    ::setenv(name, "128", 1);
+    validation::set_env(name, "128");
     check(shrink_array::env_number(name, 64) == 128 && g_env_warnings == 0, "env: 128 taken");
 
-    ::setenv(name, "6o", 1);
+    validation::set_env(name, "6o");
     check(shrink_array::env_number(name, 64) == 64, "env: 6o, the fallback");
     check(g_env_warnings == 1, "env: 6o, one warning on the env channel");
 
-    ::setenv(name, "0.25", 1);
+    validation::set_env(name, "0.25");
     check(shrink_array::env_number(name, 1.0) == 0.25, "env: 0.25 as a double");
-    ::unsetenv(name);
+    validation::unset_env(name);
 }
 
 // --- 4 ----------------------------------------------------------------------
@@ -151,19 +152,19 @@ void check_arg_number()
 void check_env_flag()
 {
     const char* const name = "CHUNK_ENV_PARSE_VALIDATION_FLAG";
-    ::unsetenv(name);
+    validation::unset_env(name);
     check(!shrink_array::env_flag(name), "flag: unset is false");
     for (const char* off : {"", "0", "00"})
     {
-        ::setenv(name, off, 1);
+        validation::set_env(name, off);
         check(!shrink_array::env_flag(name), (std::string("flag: \"") + off + "\" is false").c_str());
     }
     for (const char* on : {"1", "yes", "2"})
     {
-        ::setenv(name, on, 1);
+        validation::set_env(name, on);
         check(shrink_array::env_flag(name), (std::string("flag: \"") + on + "\" is true").c_str());
     }
-    ::unsetenv(name);
+    validation::unset_env(name);
 }
 
 } // namespace
@@ -172,7 +173,7 @@ int main()
 {
     // The default level shows warnings; a CHUNK_LOG of the caller's environment
     // could hide them, and the counts below would be wrong.
-    ::setenv("CHUNK_LOG", "warn", 1);
+    validation::set_env("CHUNK_LOG", "warn");
     logging::set_sink(count_warnings);
 
     check_integers();

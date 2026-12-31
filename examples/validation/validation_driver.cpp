@@ -138,12 +138,26 @@ std::string validation::temp_path(const std::string& name)
 {
     if (g_temp_dir.empty())
     {
+#ifdef _WIN32
+        // No mkdtemp(): the process id makes the name ours, create_directory() says so.
+        const std::filesystem::path base = std::filesystem::temp_directory_path();
+        std::string                 dir;
+        for (int i = 0; dir.empty(); ++i)
+        {
+            const auto candidate = base / std::format("shrink_validation.{}.{}", ::GetCurrentProcessId(), i);
+            if (std::filesystem::create_directory(candidate))
+            {
+                dir = candidate.generic_string();
+            }
+        }
+#else
         std::string dir = (std::filesystem::temp_directory_path() / "shrink_validation.XXXXXX").string();
         if (::mkdtemp(dir.data()) == nullptr)
         {
             std::perror("validation: mkdtemp");
             std::abort();
         }
+#endif
         g_temp_dir = dir;
         std::atexit(
             []
@@ -166,6 +180,11 @@ int main(int argc, char** argv)
     {
         prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     }
+#endif
+#ifdef _WIN32
+    // The same children: no dialog box and no error report for an abort or a crash.
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+    ::SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
 #endif
     stress_hooks_from_env();
     if (argc > 1)

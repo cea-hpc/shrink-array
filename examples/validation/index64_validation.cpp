@@ -21,21 +21,21 @@
 // ============================================================================
 //
 // The arrays take their index type as a template parameter (IntType, `int`
-// by default). Guards what a `long` index needs, an `int` one near the top of its
+// by default). Guards what a 64-bit index needs, an `int` one near the top of its
 // range, and the re-chunk of every array of a type:
 //
-//   past-int-max  one Array<char, long> of more than INT_MAX elements,
+//   past-int-max  one Array<char, std::int64_t> of more than INT_MAX elements,
 //                 written on both sides of 2^31 (sequentially, then from a
 //                 parallel region), read back, zeroed and compressed. Almost
 //                 every chunk stays at the first constant, so the array costs
 //                 its chunk metadata (a few hundred MB), not the 2 GB of its
 //                 elements -- the reason this can run anywhere.
 //
-//   mixed         `<double, int>` and `<double, long>` arrays alive in one
+//   mixed         `<double, int>` and `<double, std::int64_t>` arrays alive in one
 //                 process, written in parallel, compressed, read back. The
 //                 per-T machinery (proxies, registries, per-array_id tables,
 //                 allocator keys) is shared by the two index types; it must
-//                 neither cast every array to `<T, int>` (a `long` array read
+//                 neither cast every array to `<T, int>` (a 64-bit array read
 //                 four bytes off) nor number the arrays of each index type
 //                 separately (two arrays sharing one array_id). Under
 //                 CHUNK_DYNAMIC, rechunk_all_to() is then run over the mixed
@@ -67,6 +67,7 @@
 // Exit 0 = every check holds. Any thread count (the tests run it at 1 and 8).
 
 #include <climits>     // INT_MAX
+#include <cstdint>     // std::int64_t
 #include <memory>      // std::unique_ptr (rechunk-all-16)
 #include <string_view> // --size
 #include <utility>     // std::as_const
@@ -115,19 +116,20 @@ void compress_in_region(Arr& arr)
 int check_past_int_max()
 {
     const char* label = "past-int-max";
-    using Big         = Array<char, long>;
+    using Big         = Array<char, std::int64_t>;
 
     // Three chunks' worth past INT_MAX at the largest geometry (4096), and an
     // odd tail so the last chunk is partial.
-    const long count = static_cast<long>(INT_MAX) + (3L * 4096) + 5;
-    Big        big(count);
+    const std::int64_t count = static_cast<std::int64_t>(INT_MAX) + (std::int64_t{3} * 4096) + 5;
+    Big                big(count);
     maybe_set_second_value(big, char(9));
-    const auto chunk_sz = static_cast<long>(big.chunk_size());
+    const auto chunk_sz = static_cast<std::int64_t>(big.chunk_size());
 
     int bad = 0;
     if (big.size() != count)
     {
-        println("[{}/{}] FAIL: size() = {}, expected {}", variant_name(), label, static_cast<long>(big.size()), count);
+        println("[{}/{}] FAIL: size() = {}, expected {}", variant_name(), label, static_cast<std::int64_t>(big.size()),
+                count);
         ++bad;
     }
     if (big.capacity() < static_cast<std::size_t>(count))
@@ -137,23 +139,23 @@ int check_past_int_max()
     }
 
     // Both sides of 2^31, and the chunk boundaries around it.
-    const long              huge = INT_MAX;
-    const std::vector<long> pos{0,
-                                1,
-                                chunk_sz - 1,
-                                chunk_sz,
-                                huge - chunk_sz,
-                                huge - 1,
-                                huge,
-                                huge + 1,
-                                huge + 2,
-                                huge + chunk_sz - 1,
-                                huge + chunk_sz,
-                                huge + (2 * chunk_sz),
-                                count - chunk_sz - 1,
-                                count - 2,
-                                count - 1};
-    const auto              value_at = [](std::size_t k) { return static_cast<char>(1 + (k % 7)); };
+    const std::int64_t              huge = INT_MAX;
+    const std::vector<std::int64_t> pos{0,
+                                        1,
+                                        chunk_sz - 1,
+                                        chunk_sz,
+                                        huge - chunk_sz,
+                                        huge - 1,
+                                        huge,
+                                        huge + 1,
+                                        huge + 2,
+                                        huge + chunk_sz - 1,
+                                        huge + chunk_sz,
+                                        huge + (2 * chunk_sz),
+                                        count - chunk_sz - 1,
+                                        count - 2,
+                                        count - 1};
+    const auto                      value_at = [](std::size_t k) { return static_cast<char>(1 + (k % 7)); };
 
     // (1) sequential writes
     for (std::size_t k = 0; k < pos.size(); ++k)
@@ -179,14 +181,14 @@ int check_past_int_max()
                 ++nbad;
             }
             // The neighbours nobody wrote are still the first constant.
-            for (const long probe_pos : {pos[k] - 2, pos[k] + 2})
+            for (const std::int64_t probe_pos : {pos[k] - 2, pos[k] + 2})
             {
                 if (probe_pos < 0 || probe_pos >= count)
                 {
                     continue;
                 }
                 bool written = false;
-                for (const long position : pos)
+                for (const std::int64_t position : pos)
                 {
                     written = written || position == probe_pos;
                 }
@@ -207,12 +209,12 @@ int check_past_int_max()
 
     // (2) the same positions rewritten from a parallel region, one per
     //     iteration: each thread writes on both sides of 2^31
-    const auto npos = static_cast<long>(pos.size());
+    const auto npos = static_cast<std::int64_t>(pos.size());
 #pragma omp parallel
     {
         begin_phase();
 #pragma omp for schedule(static, 1)
-        for (long k = 0; k < npos; ++k)
+        for (std::int64_t k = 0; k < npos; ++k)
         {
             big[pos[static_cast<std::size_t>(k)]] = value_at(static_cast<std::size_t>(k) + 3);
         }
@@ -221,7 +223,7 @@ int check_past_int_max()
     bad += verify("parallel", [&](std::size_t k) { return value_at(k + 3); });
 
     // (3) back to the first constant, then a compression pass
-    for (const long position : pos)
+    for (const std::int64_t position : pos)
     {
         big[position] = char(0);
     }
@@ -277,7 +279,7 @@ int check_int_top_rechunk()
             if (ctop.chunk_size() != want_size || ctop.size() != count)
             {
                 println("[{}/{}] FAIL {}: chunk_size {} size {}, expected {} and {}", variant_name(), label, step,
-                        ctop.chunk_size(), static_cast<long>(ctop.size()), want_size, count);
+                        ctop.chunk_size(), static_cast<std::int64_t>(ctop.size()), want_size, count);
                 ++nbad;
             }
             for (std::size_t k = 0; k < pos.size(); ++k)
@@ -328,9 +330,9 @@ int check_int_top_rechunk()
 
 /// Whole chunks of one value, so that the compression pass has constant
 /// chunks to fold (to the first value, and to the second where one exists).
-double pattern(int which, long index, long chunk_sz)
+double pattern(int which, std::int64_t index, std::int64_t chunk_sz)
 {
-    const long chunk_index = index / chunk_sz;
+    const std::int64_t chunk_index = index / chunk_sz;
     switch (which)
     {
         case 0:
@@ -345,10 +347,15 @@ double pattern(int which, long index, long chunk_sz)
 }
 
 template <typename Arr>
-int verify_mixed(const char* label, const char* step, const Arr& arr, int which, long count, long chunk_sz)
+int verify_mixed(const char*  label,
+                 const char*  step,
+                 const Arr&   arr,
+                 int          which,
+                 std::int64_t count,
+                 std::int64_t chunk_sz)
 {
     int nbad = 0;
-    for (long i = 0; i < count; ++i)
+    for (std::int64_t i = 0; i < count; ++i)
     {
         const double want = pattern(which, i, chunk_sz);
         const double got  = arr[static_cast<Arr::IndexType>(i)];
@@ -369,12 +376,12 @@ int check_mixed()
 {
     const char* label = "mixed";
 
-    // Built alternately, so the per-T numbering is shared: <int>, <long>, <int>.
-    Array<double, int>  int_arr;
-    Array<double, long> long_arr;
-    Array<double, int>  int_arr2;
-    const auto          chunk_sz = static_cast<long>(int_arr.chunk_size());
-    const long          count    = (50 * chunk_sz) + 7;
+    // Built alternately, so the per-T numbering is shared: <int>, <int64>, <int>.
+    Array<double, int>          int_arr;
+    Array<double, std::int64_t> long_arr;
+    Array<double, int>          int_arr2;
+    const auto                  chunk_sz = static_cast<std::int64_t>(int_arr.chunk_size());
+    const std::int64_t          count    = (50 * chunk_sz) + 7;
     int_arr.resize(static_cast<int>(count));
     long_arr.resize(count);
     int_arr2.resize(static_cast<int>(count));
@@ -382,13 +389,13 @@ int check_mixed()
     maybe_set_second_value(long_arr, 100.0);
     maybe_set_second_value(int_arr2, 7.0);
 
-    const auto fill = [&](long round)
+    const auto fill = [&](std::int64_t round)
     {
 #pragma omp parallel
         {
             begin_phase();
 #pragma omp for schedule(static, 1)
-            for (long i = 0; i < count; ++i)
+            for (std::int64_t i = 0; i < count; ++i)
             {
                 int_arr[static_cast<int>(i)]  = pattern(0, i, chunk_sz) + static_cast<double>(round);
                 long_arr[i]                   = pattern(1, i, chunk_sz) + static_cast<double>(round);
@@ -448,7 +455,7 @@ int check_mixed()
 
     if (!bad)
     {
-        println("[{}/{}] OK: <double,int> x2 and <double,long> x1, M={}, written in parallel, compressed{}",
+        println("[{}/{}] OK: <double,int> x2 and <double,int64> x1, M={}, written in parallel, compressed{}",
                 variant_name(), label, count, build_config::chunk_dynamic ? ", rechunked together" : "");
     }
     return bad ? 1 : 0;
@@ -456,7 +463,7 @@ int check_mixed()
 
 /// @brief Element @p i of array @p k in rechunk-all-16: even chunks at 2 (a second
 ///        value where the variant has one), the others varied; exact in a float.
-float growing_value(int k, long i, long chunk_sz)
+float growing_value(int k, std::int64_t i, std::int64_t chunk_sz)
 {
     return ((i / chunk_sz) % 2 == 0) ? 2.0F : static_cast<float>((k * 1000) + (i % 97));
 }
@@ -477,14 +484,14 @@ int check_rechunk_all_growing_registry()
     {
         arrs.push_back(std::make_unique<A>());
     }
-    const auto chunk_sz = static_cast<long>(arrs[0]->chunk_size());
-    const long count    = (3 * chunk_sz) + (chunk_sz / 2);
+    const auto         chunk_sz = static_cast<std::int64_t>(arrs[0]->chunk_size());
+    const std::int64_t count    = (3 * chunk_sz) + (chunk_sz / 2);
     for (int k = 0; k < n_arr; ++k)
     {
         A& arr = *arrs[static_cast<std::size_t>(k)];
         arr.resize(static_cast<int>(count));
         maybe_set_second_value(arr, 2.0F);
-        for (long i = 0; i < count; ++i)
+        for (std::int64_t i = 0; i < count; ++i)
         {
             arr[static_cast<int>(i)] = growing_value(k, i, chunk_sz);
         }
@@ -504,7 +511,7 @@ int check_rechunk_all_growing_registry()
                     tgt);
             ++bad;
         }
-        for (long i = 0; i < count; ++i)
+        for (std::int64_t i = 0; i < count; ++i)
         {
             const float want = growing_value(k, i, chunk_sz);
             if (const float got = arr[static_cast<int>(i)]; got != want)

@@ -21,7 +21,7 @@
 // Several harnesses check a failure that ends the process (an invariant that
 // aborts, a refused team): they run themselves again as a child and read its
 // exit status and output. run_process() takes the argument vector as is and
-// starts it with posix_spawn(). Not std::system(): a shell would read a quote,
+// starts it with posix_spawn() (Windows: CreateProcess()). Not std::system(): a shell would read a quote,
 // a `$` or a space of a temporary directory or an executable path as syntax.
 //
 // Header-only: log_validation and slab_meta_validation, built on their own (not
@@ -31,22 +31,29 @@
 
 #pragma once
 
-#include <cerrno>         // EINTR
-#include <chrono>         // std::chrono::steady_clock, milliseconds (the timeout)
-#include <csignal>        // SIGKILL, kill
-#include <cstdio>         // std::fopen, std::fread, std::fclose, std::remove
-#include <cstring>        // std::strerror
-#include <string>         // std::string
-#include <string_view>    // std::string_view
-#include <thread>         // std::this_thread::sleep_for (the timeout's poll)
-#include <vector>         // std::vector (argv, envp)
-#include <fcntl.h>        // O_WRONLY, O_CREAT, O_TRUNC
-#include <spawn.h>        // posix_spawn, posix_spawnp, file actions, attributes
-#include <sys/resource.h> // getrlimit, setrlimit, RLIMIT_CORE
-#include <sys/wait.h>     // waitpid, WIFEXITED, WEXITSTATUS, WIFSIGNALED, WTERMSIG, WNOHANG
-#include <unistd.h>       // environ, pid_t
+#include <cerrno>      // EINTR
+#include <chrono>      // std::chrono::steady_clock, milliseconds (the timeout)
+#include <csignal>     // SIGKILL, kill
+#include <cstdio>      // std::fopen, std::fread, std::fclose, std::remove
+#include <cstring>     // std::strerror
+#include <string>      // std::string
+#include <string_view> // std::string_view
+#include <thread>      // std::this_thread::sleep_for (the timeout's poll)
+#include <vector>      // std::vector (argv, envp)
+#ifdef _WIN32
+    #ifndef NOMINMAX
+        #define NOMINMAX
+    #endif
+    #include <windows.h> // CreateProcess, the job object
+#else
+    #include <fcntl.h>        // O_WRONLY, O_CREAT, O_TRUNC
+    #include <spawn.h>        // posix_spawn, posix_spawnp, file actions, attributes
+    #include <sys/resource.h> // getrlimit, setrlimit, RLIMIT_CORE
+    #include <sys/wait.h>     // waitpid, WIFEXITED, WEXITSTATUS, WIFSIGNALED, WTERMSIG, WNOHANG
+    #include <unistd.h>       // environ, pid_t
 
 extern char** environ; // POSIX: the process environment (unistd.h declares it under _GNU_SOURCE only)
+#endif
 
 namespace validation
 {
@@ -117,7 +124,12 @@ inline std::vector<std::string> merged_environment(const std::vector<std::string
         std::erase_if(env, [name](const std::string& e) { return env_name(e) == name; });
         env.emplace_back(entry);
     };
-    for (char** e = environ; e != nullptr && *e != nullptr; ++e)
+#ifdef _WIN32
+    char** const environ_now = _environ;
+#else
+    char** const environ_now = environ;
+#endif
+    for (char** e = environ_now; e != nullptr && *e != nullptr; ++e)
     {
         put(*e);
     }
@@ -157,6 +169,7 @@ inline std::string read_file(const std::string& path)
     return out;
 }
 
+#ifndef _WIN32
 /// @brief waitpid() through EINTR.
 inline pid_t wait_for(pid_t pid, int* status, int flags) noexcept
 {
@@ -167,9 +180,138 @@ inline pid_t wait_for(pid_t pid, int* status, int flags) noexcept
     } while (r == -1 && errno == EINTR);
     return r;
 }
+#else
+/// @brief @p arg quoted as the C runtime of the child takes it apart again
+///        (backslashes count only before a quote).
+inline std::string quoted(const std::string& arg)
+{
+    std::string out     = "\"";
+    std::size_t slashes = 0;
+    for (const char c : arg)
+    {
+        if (c == '\\')
+        {
+            ++slashes;
+            continue;
+        }
+        out.append(c == '"' ? (2 * slashes) + 1 : slashes, '\\');
+        slashes = 0;
+        out.push_back(c);
+    }
+    out.append(2 * slashes, '\\');
+    out.push_back('"');
+    return out;
+}
+
+/// @brief The signal a POSIX system would report for the exit code @p code of a
+///        crash; 0 for an ordinary exit. abort() exits with 3, or as a fail-fast
+///        exception when the error reports are on.
+inline int signal_of(DWORD code) noexcept
+{
+    constexpr DWORD aborted          = 3;
+    constexpr DWORD fail_fast        = 0xC0000409;
+    constexpr DWORD access_violation = 0xC0000005;
+    constexpr DWORD first_error      = 0xC0000000;
+    if (code == aborted || code == fail_fast)
+    {
+        return SIGABRT;
+    }
+    if (code == access_violation)
+    {
+        return SIGSEGV;
+    }
+    return code >= first_error ? SIGILL : 0;
+}
+#endif
 
 } // namespace process_detail
 
+#ifdef _WIN32
+/// @brief Run @p argv (argv[0] is the program: looked up in PATH when it holds
+///        no separator) and wait for it. No shell.
+inline ProcessResult run_process(std::vector<std::string> argv, const ProcessOptions& opt = {})
+{
+    ProcessResult res;
+    if (argv.empty())
+    {
+        res.output = "run_process: empty argv";
+        return res;
+    }
+    std::string command;
+    for (const std::string& arg : argv)
+    {
+        command += (command.empty() ? "" : " ") + process_detail::quoted(arg);
+    }
+    std::string environment; // NUL-separated, ended by an empty entry
+    for (const std::string& entry : process_detail::merged_environment(opt.env))
+    {
+        environment.append(entry).push_back('\0');
+    }
+    environment.push_back('\0');
+
+    STARTUPINFOA start{};
+    start.cb    = sizeof(start);
+    HANDLE file = INVALID_HANDLE_VALUE;
+    if (!opt.output.empty())
+    {
+        SECURITY_ATTRIBUTES inherited{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
+        file             = ::CreateFileA(opt.output.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &inherited, CREATE_ALWAYS,
+                                         FILE_ATTRIBUTE_NORMAL, nullptr);
+        start.dwFlags    = STARTF_USESTDHANDLES;
+        start.hStdInput  = ::GetStdHandle(STD_INPUT_HANDLE);
+        start.hStdOutput = file;
+        start.hStdError  = file;
+    }
+    // The job: the child's own children go with it at the timeout.
+    HANDLE const        job = ::CreateJobObjectA(nullptr, nullptr);
+    PROCESS_INFORMATION process{};
+    const BOOL          created = ::CreateProcessA(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_SUSPENDED,
+                                                   environment.data(), nullptr, &start, &process);
+    const DWORD         error   = ::GetLastError();
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        ::CloseHandle(file);
+    }
+    if (created == 0)
+    {
+        ::CloseHandle(job);
+        res.output = "run_process: cannot start " + argv[0] + ": error " + std::to_string(error) + "\n";
+        if (!opt.output.empty())
+        {
+            std::remove(opt.output.c_str());
+        }
+        return res;
+    }
+    res.started = true;
+    ::AssignProcessToJobObject(job, process.hProcess);
+    ::ResumeThread(process.hThread);
+
+    const DWORD limit_ms = opt.timeout_s > 0 ? static_cast<DWORD>(opt.timeout_s) * 1000 : INFINITE;
+    if (::WaitForSingleObject(process.hProcess, limit_ms) == WAIT_TIMEOUT)
+    {
+        ::TerminateJobObject(job, 1);
+        ::WaitForSingleObject(process.hProcess, INFINITE);
+        res.timed_out = true;
+    }
+    DWORD code = 0;
+    ::GetExitCodeProcess(process.hProcess, &code);
+    ::CloseHandle(process.hThread);
+    ::CloseHandle(process.hProcess);
+    ::CloseHandle(job);
+    res.signal = process_detail::signal_of(code);
+    res.exited = !res.timed_out && res.signal == 0;
+    if (res.exited)
+    {
+        res.code = static_cast<int>(code);
+    }
+    if (!opt.output.empty())
+    {
+        res.output = process_detail::read_file(opt.output);
+        std::remove(opt.output.c_str());
+    }
+    return res;
+}
+#else
 /// @brief Run @p argv (argv[0] is the program: looked up in PATH when it holds
 ///        no '/') and wait for it. No shell: every element reaches the child
 ///        as one argument, verbatim.
@@ -269,5 +411,6 @@ inline ProcessResult run_process(std::vector<std::string> argv, const ProcessOpt
     }
     return res;
 }
+#endif
 
 } // namespace validation

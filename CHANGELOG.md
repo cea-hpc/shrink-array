@@ -66,8 +66,10 @@ the tag's checksum to the recipe.
 
 ### Added
 
-- Windows, first step: the library builds with MSVC 2026 (`-DCHUNK_THREADS=serial`, the only backend
-  accepted there), with the examples; `shrink_bench` and the validation harnesses do not yet.
+- Windows: the library builds with MSVC 2026, with the std backend (`-DCHUNK_THREADS=std`) or serial,
+  the examples and the validation harnesses too, but for `log_validation`; OpenMP is refused there,
+  and `shrink_bench` does not build yet. A `thread_local` object's destructor must not open a region
+  there: Windows starts no thread while another one exits.
   fast_allocators: `os_memory_windows.h`, `os_process_windows.h` and `wide_arithmetic.h` (internal).
 - `shrink_gui`: a "Memory per core" field (`-M`), by default all of the node's memory as
   `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the

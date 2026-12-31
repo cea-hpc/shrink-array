@@ -1021,6 +1021,7 @@ validation_standalone(slab_meta_validation THREADS SKIP77 INCLUDES ${PROJECT_SOU
 # and CHUNK_CHECK_FAILED, each case in a child (the executable re-runs
 # itself with --fatal K). Header-only: no library, no variant.
 # build_options.h asks for the library's OpenMP and backend.
+if (NOT WIN32) # not ported yet: its children, its log path and its debuggers are POSIX
 validation_standalone(log_validation THREADS OPENMP PMP_STD
                       INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
                                ${PROJECT_BINARY_DIR}/chunk/generated
@@ -1043,6 +1044,7 @@ endif()
 add_test(NAME log_break_on_failure COMMAND log_validation --debugger "${_gdb}" "${_strace}")
 set_property(TEST log_break_on_failure PROPERTY LABELS validation)
 set_property(TEST log_break_on_failure PROPERTY SKIP_RETURN_CODE 77)
+endif()
 
 # --- team_loops_validation: pmp::Team's static loops (for_static,
 # for_static_chunks and their _simd forms, fast_allocators/internal/

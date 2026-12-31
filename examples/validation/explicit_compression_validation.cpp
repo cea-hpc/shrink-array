@@ -46,7 +46,6 @@
 
 #include <atomic>  // std::atomic
 #include <chrono>  // std::chrono::milliseconds
-#include <cstdlib> // setenv
 #include <cstring> // std::strcmp
 #include <thread>  // std::thread, std::this_thread::sleep_for
 #include <utility> // std::as_const
@@ -61,6 +60,7 @@
 #include "chunk/runtime.h" // Runtime::init
 #include "chunk/print.h"   // shrink_array::println
 
+#include "validation_env.h"     // set_env
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 
@@ -370,7 +370,8 @@ int run(int argc, char** argv)
     const bool automatic = argc > 1 && std::strcmp(argv[1], "auto") == 0;
     if (!automatic)
     {
-        ::setenv("CHUNK_COMPRESS_AT_REGION_END", "0", 1); // before the first region's end: only the calls compress
+        validation::set_env("CHUNK_COMPRESS_AT_REGION_END",
+                            "0"); // before the first region's end: only the calls compress
     }
     Runtime::init(true);
     if (automatic)

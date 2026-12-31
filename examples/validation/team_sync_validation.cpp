@@ -56,8 +56,10 @@
 #include <cstring> // std::strcmp
 #include <vector>  // std::vector
 
-#include <sys/resource.h> // setrlimit (6)
-#include <unistd.h>       // geteuid
+#ifndef _WIN32
+    #include <sys/resource.h> // setrlimit (6)
+    #include <unistd.h>       // geteuid
+#endif
 
 #include "fast_allocators/internal/pmp_loops.h"   // fast_alloc::pmp::team, Team, Options, WaitMode
 #include "fast_allocators/internal/pmp_runtime.h" // fast_alloc::pmp::max_threads
@@ -325,6 +327,7 @@ int bench(int nt)
 /// @brief 6. Before any other team: the pool has no worker yet.
 void check_no_worker()
 {
+#ifndef _WIN32 // no limit on the threads there
     if constexpr (pmp::backend == pmp::BackendKind::std_threads)
     {
         const auto ranks_run = []
@@ -346,6 +349,7 @@ void check_no_worker()
         check(alone == 1, "no worker can start: a team of one", 4);
         check(ranks_run() == 4, "workers can start again: the full team", 4);
     }
+#endif
 }
 
 int main(int argc, char** argv)
