@@ -231,7 +231,7 @@ void finalize_parallel_phase_after_flush()
     const PhaseEndOwnership ownership("finalize_parallel_phase_after_flush()");
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
     churn::note_program_phase_end();
-    if constexpr (phase_guard::tracked)
+    if constexpr (build_config::threaded)
     {
         phase_guard::next_phase();
     }
@@ -279,7 +279,7 @@ void finalize_parallel_phase()
     // first, so the flush and compression run on teams of the std backend.
     pmp::leave_application_phase();
 
-    if constexpr (phase_guard::tracked)
+    if constexpr (build_config::threaded)
     {
         phase_guard::next_phase();
     }

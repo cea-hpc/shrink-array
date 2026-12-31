@@ -309,8 +309,10 @@ shrink_array::parallel_phase([&] {            // or parallel_phase(n_threads, [&
 ```
 
 With OMPT, if the runtime did not load the library's tool (`OMP_TOOL=disabled`, another tool
-found first), the phases never happen. The library prints a warning on stderr;
-`CHUNK_REQUIRE_OMPT=1` makes it stop the program instead.
+found first), the phases never happen. The library prints a warning on stderr, and the program
+stops at the first write it would have had to replay at a phase end, rather than read wrong
+values; `CHUNK_REQUIRE_OMPT=1` stops it at its first array. A program that makes the two calls
+itself around every region runs without the tool.
 
 With OMPT you may also write no phase at all: plain `#pragma omp parallel for` loops, the same
 code as on a `std::vector`.

@@ -51,7 +51,9 @@
  *    needs the brackets is a write left queued in a rank's queue.
  *
  * Only in a threaded build whose phases run by call (`tracked`: OpenMP without
- * OMPT, and the std backend): under OMPT the runtime callbacks end the phases.
+ * OMPT, and the std backend): under OMPT the runtime callbacks end the phases --
+ * unless the runtime did not load the tool (`ompt_tool_missing`), where the
+ * checks run too.
  * Both checks run in every such build, release included, except the finalize
  * check with automatic_phases, where the library makes the calls and the program
  * may make them too. The finalize check costs one level query and one
@@ -111,6 +113,23 @@ inline void next_phase() noexcept
 ///        run, in every build type.
 inline constexpr bool tracked = build_config::threaded && build_config::phases_by_call;
 
+/// @brief An OMPT build whose tool the OpenMP runtime did not load, or refused a callback of
+///        (check_ompt_tool_loaded()): no callback ends the phases, so the checks run as in a
+///        build without OMPT, and a program that makes the phase calls itself still runs.
+inline std::atomic<bool> ompt_tool_missing{false};
+
+/// @brief The phases must be made by call: the checks below run.
+[[nodiscard]] inline bool checks_run() noexcept
+{
+    if constexpr (build_config::has_ompt)
+    {
+        return ompt_tool_missing.load(std::memory_order_relaxed);
+    }
+    else
+    {
+        return tracked;
+    }
+}
 
 /// @brief begin_parallel_phase(): fail if the calling thread already began in
 ///        this phase (finalize forgotten), then stamp it.
@@ -125,7 +144,9 @@ inline constexpr bool tracked = build_config::threaded && build_config::phases_b
 ///          the std backend opened during an application phase, nested in it.
 inline void check_begin() noexcept
 {
-    if constexpr (tracked)
+    // OMPT builds stamp too: a begin made before the first array, which is what finds
+    // the tool missing, counts.
+    if constexpr (build_config::threaded)
     {
         const int  level  = CHUNK_PMP_LEVEL;
         const bool in_app = pmp::in_application_phase();
@@ -134,7 +155,7 @@ inline void check_begin() noexcept
             return;
         }
         // With automatic_phases the region has begun it already: the program may still make the call.
-        if (!build_config::automatic_phases && level == 1 && !in_app && armed()) [[unlikely]]
+        if (!build_config::automatic_phases && level == 1 && !in_app && checks_run() && armed()) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED(
                 "[PHASE PROTOCOL] begin_parallel_phase() twice in the same phase on thread {}: the region before "
@@ -154,10 +175,22 @@ inline void check_begin() noexcept
 template <typename ChunkT>
 void check_write(const ChunkT* chunk, std::int64_t elem_offset) noexcept
 {
-    if constexpr (tracked)
+    if constexpr (build_config::threaded)
     {
-        if (CHUNK_PMP_IN_PARALLEL_REGION && !armed()) [[unlikely]]
+        if (checks_run() && CHUNK_PMP_IN_PARALLEL_REGION && !armed()) [[unlikely]]
         {
+            if constexpr (build_config::has_ompt)
+            {
+                CHUNK_INVARIANT_FAILED(
+                    "[PHASE PROTOCOL] deferred write in a parallel region by thread {}, in an OMPT build whose tool "
+                    "the OpenMP runtime did not load, or not entirely: nothing would replay this write at the end of "
+                    "the region "
+                    "(wrong values). Usual causes: OMP_TOOL=disabled, or another tool found first through "
+                    "OMP_TOOL_LIBRARIES (OMP_TOOL_VERBOSE_INIT=stderr shows the search). Let the tool load, build "
+                    "with CHUNK_PHASES=between, which defers no write, or call begin_parallel_phase() and "
+                    "finalize_parallel_phase() around each region. chunk={} elem_offset={}",
+                    chunk_pmp_team_rank(), chunk, elem_offset);
+            }
             CHUNK_INVARIANT_FAILED(
                 "[PHASE PROTOCOL] deferred write in a parallel region by thread {}, which did not call "
                 "begin_parallel_phase() since the last finalize_parallel_phase(): without OMPT every thread of a "

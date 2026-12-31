@@ -44,8 +44,14 @@
 //     thread's rank, as a team that changed would leave it): check builds stop
 //     on the stale cache, release builds at the first deferred write.
 //
-// Needs OpenMP, a manual protocol (neither OMPT nor CHUNK_PHASES=auto), passes
-// inside the regions (not CHUNK_PHASES=between) and the test hooks; 77 = skipped.
+// An OMPT build has cases of its own: with the library's tool loaded, a bare
+// region reads back right; without it (OMP_TOOL=disabled in the child), the
+// program that makes the calls by hand does too, and the one that relies on the
+// tool stops at its first deferred write.
+//
+// Needs OpenMP, the phases made by the program or by OMPT (not CHUNK_PHASES=auto),
+// passes inside the regions (not CHUNK_PHASES=between) and the test hooks;
+// 77 = skipped.
 // ============================================================================
 
 #include <chrono>   // std::chrono::milliseconds
@@ -284,9 +290,47 @@ const Case case_table[] = {
 };
 constexpr int n_cases = static_cast<int>(std::size(case_table));
 
+constexpr const char* msg_no_tool = "an OMPT build whose tool the OpenMP runtime did not load";
+
+/// One case of an OMPT build.
+struct OmptCase
+{
+    const char* name;
+    Bracket     how;
+    bool        tool;       ///< the runtime may load the library's tool
+    const char* must_print; ///< nullptr: must run to the end, values right
+};
+
+const OmptCase ompt_table[] = {
+    {"tool, bare region", Bracket::neither, true, nullptr},
+    {"tool, parallel_phase()", Bracket::helper, true, nullptr},
+    {"no tool, brackets by hand", Bracket::by_hand, false, nullptr},
+    {"no tool, begin outside any region", Bracket::begin_serial, false, nullptr},
+    {"no tool, begin in a nested region", Bracket::nested_begin, false, nullptr},
+    {"no tool, bare region", Bracket::neither, false, msg_no_tool},
+    {"no tool, parallel_phase()", Bracket::helper, false, msg_no_tool},
+    {"no tool, finalize forgotten", Bracket::no_finalize, false, msg_twice},
+};
+constexpr int n_ompt_cases = static_cast<int>(std::size(ompt_table));
+
+/// The child's end: 0 when every element read back right.
+int report_values(Bracket how)
+{
+    const long bad = regions(how);
+    if (bad != 0)
+    {
+        println("  {} wrong element(s)", bad);
+    }
+    return bad == 0 ? 0 : 1;
+}
+
 /// The child: run case @p case_idx; 0 when every element read back right.
 int child(int case_idx)
 {
+    if constexpr (build_config::has_ompt)
+    {
+        return report_values(ompt_table[case_idx].how);
+    }
     const Case& test_case = case_table[case_idx];
     if (test_case.in_region == InRegion::release_pools)
     {
@@ -301,20 +345,16 @@ int child(int case_idx)
         arr.make_block_compression();
         return 0;
     }
-    const long bad = regions(test_case.how);
-    if (bad != 0)
-    {
-        println("  {} wrong element(s)", bad);
-    }
-    return bad == 0 ? 0 : 1;
+    return report_values(test_case.how);
 }
 
-/// The parent: run case @p case_idx in a child, check what happened.
-int check_case(const char* self, int case_idx)
+/// The parent: run case @p case_idx, @p test_case of its table, in a child started with
+/// @p options, check what happened.
+template <typename CaseT>
+int check_case(const char* self, int case_idx, const CaseT& test_case, const validation::ProcessOptions& options = {})
 {
-    const Case& test_case = case_table[case_idx];
     // The child: this harness again, no shell (validation_process.h).
-    const validation::ProcessResult child = validation::run_self(self, {"--case", std::to_string(case_idx)});
+    const validation::ProcessResult child = validation::run_self(self, {"--case", std::to_string(case_idx)}, options);
     const std::string&              out   = child.output;
 
     const bool ran_ok   = child.ok();
@@ -335,10 +375,9 @@ int check_case(const char* self, int case_idx)
 
 int run(int argc, char** argv)
 {
-    if constexpr (!build_config::use_openmp || !build_config::needs_explicit_phases ||
-                  !test_hooks::force_defer_compiled)
+    if constexpr (!build_config::use_openmp || build_config::automatic_phases || !test_hooks::force_defer_compiled)
     {
-        println("phase_protocol_validation: skipped (OpenMP without OMPT, with the test hooks, only)");
+        println("phase_protocol_validation: skipped (OpenMP, phases not automatic, with the test hooks, only)");
         return 77;
     }
     Runtime::init(true);
@@ -351,6 +390,17 @@ int run(int argc, char** argv)
     println("=== phase_protocol_validation [variant = {}]  check build: {} ===", variant_name(),
             build_config::any_check ? "yes" : "no");
     int fails = 0;
+    if constexpr (build_config::has_ompt)
+    {
+        for (int k = 0; k < n_ompt_cases; ++k)
+        {
+            validation::ProcessOptions options;
+            options.env = {ompt_table[k].tool ? "OMP_TOOL=enabled" : "OMP_TOOL=disabled", "CHUNK_REQUIRE_OMPT=0"};
+            fails += check_case(argv[0], k, ompt_table[k], options);
+        }
+        println("{}", fails ? "phase_protocol_validation: FAILED" : "phase_protocol_validation: OK");
+        return fails ? 1 : 0;
+    }
     for (int k = 0; k < n_cases; ++k)
     {
         const Builds builds = case_table[k].builds;
@@ -364,7 +414,7 @@ int run(int argc, char** argv)
             println("[{}/phase-protocol] {:<36} skipped (release builds only)", variant_name(), case_table[k].name);
             continue;
         }
-        fails += check_case(argv[0], k);
+        fails += check_case(argv[0], k, case_table[k]);
     }
     println("{}", fails ? "phase_protocol_validation: FAILED" : "phase_protocol_validation: OK");
     return fails ? 1 : 0;
