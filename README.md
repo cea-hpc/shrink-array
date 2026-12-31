@@ -15,7 +15,8 @@ On the reference benchmark, a billion-element workload that needs **125.9 GB** w
 
 - **Drop-in**: `a[i] = v`, `a[i] += x`, `resize`, `push_back`, range-for. No new indexing, no
   rebuild step, no loss: an element reads back the bits written, `-0.0` and NaN payloads
-  included.
+  included (a structure of your own keeps the sign of a zero member with one line,
+  [`CHUNK_VALUE_IDENTITY`](docs/getting_started.md)).
 - **Compresses while the program runs**: a chunk that becomes uniform gives its buffer back;
   one that is written again gets a new one.
 - **Any repeated value**, not only zero (`zero_any`), for any trivially copyable type: `double`,
@@ -366,8 +367,16 @@ The benchmark, built by default with the examples, needs the **bzip2** headers (
 ```shell
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCHUNK_OPENMP=ON -DCMAKE_INSTALL_PREFIX=$HOME/opt/shrink-array
 cmake --build build
-ctest --test-dir build
+ctest --test-dir build          # examples, benchmark, protocol models, source checks
 cmake --install build
+```
+
+The [validation harnesses](examples/validation) are not in that build: they run in a build with the
+library's internal checks, slower, in a directory of its own:
+
+```shell
+cmake -S . -B build-check -DCHUNK_CHECK_OPTIM=ON -DCHUNK_OPENMP=ON -DCHUNK_STATIC_SIZES=256
+cmake --build build-check --target check      # builds them, then runs them
 ```
 
 A build of the repository itself is tuned for the machine that compiles it (`-march=native`): on an
@@ -483,13 +492,13 @@ Spack version (`spack install shrink-array@cpp23`).
 
 Examples: [simple_array](examples/simple_array) (the same computation on a `std::vector` and on
 an array), [multi_mat](examples/multi_mat) (multi-material fields, loops written once for both),
-[validation](examples/validation) (one harness per property, run by `ctest`). Every document
+[validation](examples/validation) (one harness per property, [run apart](#install)). Every document
 exists in French ([docs/README.md](docs/README.md)); the changes from one version to the next:
 [CHANGELOG.md](CHANGELOG.md).
 
 ## Status and contributing
 
-shrink-array is at version 0.5.0 : before 1.0, a minor release may change the interface
+shrink-array is at version 0.5.0: before 1.0, a minor release may change the interface
 ([versioning policy](CHANGELOG.md)). Every push runs the source checks, the GCC 14 builds
 (OpenMP, serial and std threads with oneTBB), the validation harnesses, the std backend under
 ThreadSanitizer, the OpenMP build on x86-64 and on AArch64, the models of the handshakes as native
