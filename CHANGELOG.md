@@ -105,6 +105,11 @@ the tag's checksum to the recipe.
   equalled `T{}`, as if every `T{}` absorbed a product (a gain whose default is 1 does not), nor when
   `v` equalled `T(1)`, which is `{1, 0, 0}` for an aggregate `{x, y, z}`. Both are now computed.
   Integers, floating point and `std::complex` were right.
+- `pattern::Array` no longer fills memory with motifs no chunk uses. Data that repeats nothing had
+  one chunk in 256 registered as a motif by a hash collision, and the motif stayed after the chunk
+  was written again, until `reclaim_second_values()`: a 64 MiB array rewritten with random data held
+  49 MiB of them after 200 phases. The probation table compares 24 bits of the hash, not 8. The
+  values were never wrong.
 - `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
   memory next to the cores, dropped the compiler's pages and read them again from Lustre without end:
   the OpenMP GCC builds take 641 s, and had not finished after 38 minutes with the compiler on Lustre
