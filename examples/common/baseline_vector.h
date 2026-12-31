@@ -134,7 +134,10 @@ class BaselineVector : public std::vector<T, DefaultInitAllocator<T>>
     BaselineVector() = default;
 
     /// @brief @p count elements reading T{}, zeroed in parallel.
-    explicit BaselineVector(size_type count) : Base(count)
+    /// @details The parameters of std::vector's constructor, to hide the inherited one:
+    ///          with the count alone MSVC finds the two ambiguous.
+    explicit BaselineVector(size_type count, const DefaultInitAllocator<T>& alloc = DefaultInitAllocator<T>())
+        : Base(count, alloc)
     {
         zero_from(0);
     }

@@ -37,19 +37,39 @@
 #include <limits>       // std::numeric_limits (the statm bound)
 #include <string_view>  // std::string_view
 #include <system_error> // std::errc
-#include <cxxabi.h>     // abi::__cxa_demangle
-#include <execinfo.h>   // backtrace, backtrace_symbols
-#include <fcntl.h>      // open, O_RDONLY, O_CLOEXEC (read_small_file)
-#include <unistd.h>     // pause, read, write, close
+#ifndef _WIN32
+    #include <cxxabi.h>   // abi::__cxa_demangle
+    #include <execinfo.h> // backtrace, backtrace_symbols
+    #include <fcntl.h>    // open, O_RDONLY, O_CLOEXEC (read_small_file)
+    #include <unistd.h>   // pause, read, write, close
+#endif
 
 #include "fast_allocators/internal/append_text.h" // append_text, append_int (debugger_attached)
 #include "fast_allocators/internal/os_memory.h"   // page_size (exact_resident_kib)
+#ifdef _WIN32
+    #include "fast_allocators/internal/os_windows.h" // CaptureStackBackTrace, IsDebuggerPresent, Sleep
+
+    #include <io.h>    // _write
+    #include <psapi.h> // GetProcessMemoryInfo
+#endif
 
 namespace fast_alloc::os
 {
 
 /// @brief Print the calling thread's backtrace (up to 100 frames) on stderr,
 ///        demangling names when possible.
+#ifdef _WIN32
+inline void print_backtrace() noexcept
+{
+    // Addresses only: the names need dbghelp.dll and the .pdb files.
+    std::array<void*, 100> frames{};
+    const auto count = ::CaptureStackBackTrace(0, static_cast<DWORD>(frames.size()), frames.data(), nullptr);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        std::fprintf(stderr, "%p\n", frames[i]);
+    }
+}
+#else
 inline void print_backtrace() noexcept
 {
     constexpr int                 max_frames = 100;
@@ -110,6 +130,7 @@ inline void print_backtrace() noexcept
 
     std::free(static_cast<void*>(symbols));
 }
+#endif
 
 namespace detail
 {
@@ -166,6 +187,7 @@ namespace detail
     return comm == "gdb" || comm == "cuda-gdb" || comm == "gdbserver" || comm == "lldb" || comm == "lldb-server";
 }
 
+#ifndef _WIN32
 /// @brief Read up to @p cap bytes of file @p path into @p buf, with the
 ///        system calls alone (no allocation, no stdio); the bytes read, 0
 ///        when it cannot be opened.
@@ -189,6 +211,7 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
     ::close(fd);
     return used;
 }
+#endif
 } // namespace detail
 
 /**
@@ -217,6 +240,8 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
     *cursor                  = '\0';
     char comm[64];
     return detail::is_debugger_name(std::string_view{comm, detail::read_small_file(path, comm, sizeof(comm))});
+#elif defined(_WIN32)
+    return ::IsDebuggerPresent() != 0;
 #else
     return false;
 #endif
@@ -226,14 +251,23 @@ inline std::size_t read_small_file(const char* path, char* buf, std::size_t cap)
 ///        unless it handles it.
 inline void debug_break() noexcept
 {
+#ifdef _WIN32
+    ::DebugBreak();
+#else
     std::raise(SIGTRAP);
+#endif
 }
 
 /// @brief Write @p text on the standard error, without stdio nor allocation.
 ///        What cannot be written is lost.
 inline void write_stderr(std::string_view text) noexcept
 {
-    if (::write(STDERR_FILENO, text.data(), text.size()) < 0)
+#ifdef _WIN32
+    const auto written = ::_write(2, text.data(), static_cast<unsigned int>(text.size()));
+#else
+    const auto written = ::write(STDERR_FILENO, text.data(), text.size());
+#endif
+    if (written < 0)
     {
         // Nothing to do: the caller goes on without the line.
     }
@@ -244,13 +278,28 @@ inline void write_stderr(std::string_view text) noexcept
 {
     while (true)
     {
+#ifdef _WIN32
+        ::Sleep(INFINITE);
+#else
         ::pause();
+#endif
     }
 }
 
 /// @brief Exact resident size in KiB (smaps_rollup "Rss:"); statm as a
 ///        fallback when smaps_rollup is missing; -1 if neither is readable.
 ///        The cost grows with the resident size (chunk's exact_rss.h).
+#ifdef _WIN32
+[[nodiscard]] inline std::int64_t exact_resident_kib() noexcept
+{
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (::GetProcessMemoryInfo(::GetCurrentProcess(), &counters, sizeof(counters)) == 0)
+    {
+        return -1;
+    }
+    return static_cast<std::int64_t>(counters.WorkingSetSize / 1024);
+}
+#else
 [[nodiscard]] inline std::int64_t exact_resident_kib() noexcept
 {
     if (std::FILE* file = std::fopen("/proc/self/smaps_rollup", "r"))
@@ -299,5 +348,6 @@ inline void write_stderr(std::string_view text) noexcept
     }
     return -1;
 }
+#endif
 
 } // namespace fast_alloc::os

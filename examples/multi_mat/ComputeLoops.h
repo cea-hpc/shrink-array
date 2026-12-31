@@ -37,6 +37,8 @@
 #include <functional>  // std::function
 #include <type_traits> // std::is_same_v, std::remove_reference_t
 
+#include "chunk/internal/def_force_inline.h" // CHUNK_ALWAYS_INLINE_DECL
+
 #include "config.h"       // multi_mat::begin_parallel_phase, barrier_phase, embedded_compression
 #include "Containers.h"   // MatZeroArray, dispatch
 #include "Dispatch.h"     // Dispatch::is_chunk
@@ -67,7 +69,7 @@ void Simu::compute_loops(MultiMatAlgo<LoopsVec, LoopsChunk>& mm_algo,
                      auto& frac_idx = get_mat_vec(frac);
 
                      loops.omp_for_nowait_simd(0, mesh_size,
-                                               [&](int nn) __attribute__((always_inline))
+                                               [&](int nn) CHUNK_ALWAYS_INLINE_DECL
                                                {
                                                    arr0_idx[nn] = 0;
                                                    arr1_idx[nn] = 0;

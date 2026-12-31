@@ -22,8 +22,8 @@
  *        the only file that calls mmap, mprotect, madvise, munmap, msync and
  *        mincore.
  *
- * Another system needs its own version of this file. What it has to keep, and
- * what is not obvious there:
+ * Windows has its own version of the functions (os_memory_windows.h). What another
+ * system has to keep, and what is not obvious there:
  *
  * - discard_pages() gives the memory back but KEEPS the addresses: a concurrent
  *   read of the range never faults (it gets the old bytes or zeros), and the
@@ -40,12 +40,14 @@
  * installs it (chunk/CMakeLists.txt).
  */
 
-#include <algorithm>  // std::min
-#include <array>      // std::array (resident_bytes)
-#include <cstddef>    // std::size_t, std::byte
-#include <cstdint>    // std::uint8_t
-#include <sys/mman.h> // mmap, mprotect, madvise, munmap, msync, mincore
-#include <unistd.h>   // sysconf(_SC_PAGESIZE)
+#include <algorithm> // std::min
+#include <array>     // std::array (resident_bytes)
+#include <cstddef>   // std::size_t, std::byte
+#include <cstdint>   // std::uint8_t
+#ifndef _WIN32
+    #include <sys/mman.h> // mmap, mprotect, madvise, munmap, msync, mincore
+    #include <unistd.h>   // sysconf(_SC_PAGESIZE)
+#endif
 
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 
@@ -60,6 +62,14 @@ enum class Access : std::uint8_t
     read_write ///< both
 };
 
+} // namespace fast_alloc::os
+
+#ifdef _WIN32
+    #include "fast_allocators/internal/os_memory_windows.h" // the functions, on Windows
+#else
+namespace fast_alloc::os
+{
+
 /// @brief The system page size, read once; never 0.
 [[nodiscard]] inline std::size_t page_size() noexcept
 {
@@ -69,13 +79,6 @@ enum class Access : std::uint8_t
         return size > 0 ? static_cast<std::size_t>(size) : std::size_t{4096};
     }();
     return page;
-}
-
-/// @brief @p bytes rounded up to whole pages.
-[[nodiscard]] inline std::size_t round_up_to_pages(std::size_t bytes) noexcept
-{
-    const std::size_t page = page_size();
-    return (bytes + page - 1) / page * page;
 }
 
 namespace detail
@@ -95,12 +98,12 @@ namespace detail
     return PROT_READ | PROT_WRITE;
 }
 
-/// @brief The flag of a mapping without a file, whose pages are zeros (mmap(2)).
-#ifdef MAP_ANONYMOUS
+    /// @brief The flag of a mapping without a file, whose pages are zeros (mmap(2)).
+    #ifdef MAP_ANONYMOUS
 inline constexpr int anonymous = MAP_ANONYMOUS;
-#else
+    #else
 inline constexpr int anonymous = MAP_ANON; // the older BSD spelling
-#endif
+    #endif
 
 /// @brief A private anonymous mapping; null, with errno set, on a failure.
 [[nodiscard]] inline void* map(std::size_t bytes, Access access, int more_flags) noexcept
@@ -184,6 +187,19 @@ inline bool unmap_pages(void* ptr, std::size_t bytes) noexcept
         }
     }
     return res;
+}
+
+} // namespace fast_alloc::os
+#endif
+
+namespace fast_alloc::os
+{
+
+/// @brief @p bytes rounded up to whole pages.
+[[nodiscard]] inline std::size_t round_up_to_pages(std::size_t bytes) noexcept
+{
+    const std::size_t page = page_size();
+    return (bytes + page - 1) / page * page;
 }
 
 } // namespace fast_alloc::os

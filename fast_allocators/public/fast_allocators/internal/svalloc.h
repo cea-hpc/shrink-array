@@ -41,7 +41,11 @@
 #include <cstdlib> // std::malloc, std::calloc, std::free
 #include <cstring> // std::memset, std::strerror
 
-#include <stdlib.h> // posix_memalign (POSIX: <cstdlib> need not declare it)
+#ifdef _WIN32
+    #include <malloc.h> // _aligned_malloc, _aligned_free
+#else
+    #include <stdlib.h> // posix_memalign (POSIX: <cstdlib> need not declare it)
+#endif
 
 #include "fast_allocators/internal/abi_settings.h" // FAST_ALLOC_SIMD_SZ
 #include "fast_allocators/internal/fatal.h"        // FAST_ALLOC_FATAL (out_of_memory)
@@ -84,13 +88,71 @@ out_of_memory(const char* what, std::size_t count, std::size_t elem, int err) no
 
 namespace detail
 {
+// Windows frees an aligned block with its own function, and the library frees every
+// block with one: all of them are "aligned" blocks there.
+#ifdef _WIN32
+/// @brief malloc(), for release().
+[[nodiscard]] inline void* acquire(std::size_t bytes) noexcept
+{
+    return ::_aligned_malloc(bytes, alignof(std::max_align_t));
+}
+
+/// @brief calloc(), for release(). @p count * @p elem must not overflow.
+[[nodiscard]] inline void* acquire_zeroed(std::size_t count, std::size_t elem) noexcept
+{
+    void* const ptr = acquire(count * elem);
+    if (ptr != nullptr)
+    {
+        std::memset(ptr, 0, count * elem);
+    }
+    return ptr;
+}
+
+/// @brief posix_memalign(), for release().
+[[nodiscard]] inline int acquire_aligned(void** out, std::size_t align, std::size_t bytes) noexcept
+{
+    *out = ::_aligned_malloc(bytes, align);
+    return *out == nullptr && bytes != 0 ? ENOMEM : 0;
+}
+
+/// @brief free().
+inline void release(void* ptr) noexcept
+{
+    ::_aligned_free(ptr);
+}
+#else
+/// @brief malloc(), for release().
+[[nodiscard]] inline void* acquire(std::size_t bytes) noexcept
+{
+    return std::malloc(bytes);
+}
+
+/// @brief calloc(), for release(). @p count * @p elem must not overflow.
+[[nodiscard]] inline void* acquire_zeroed(std::size_t count, std::size_t elem) noexcept
+{
+    return std::calloc(count, elem);
+}
+
+/// @brief posix_memalign(), for release().
+[[nodiscard]] inline int acquire_aligned(void** out, std::size_t align, std::size_t bytes) noexcept
+{
+    return ::posix_memalign(out, align, bytes);
+}
+
+/// @brief free().
+inline void release(void* ptr) noexcept
+{
+    std::free(ptr);
+}
+#endif
+
 /// @brief @p count elements of @p elem bytes aligned on #alignment; never null
 ///        for a non-zero size (out_of_memory() otherwise).
 [[nodiscard]] inline void* aligned_or_die(const char* what, std::size_t count, std::size_t elem) noexcept
 {
     const std::size_t bytes = checked_bytes(what, count, elem);
     void*             ptr   = nullptr; // the only object posix_memalign may legally write
-    if (const int rc = posix_memalign(&ptr, alignment, bytes); rc != 0 || (ptr == nullptr && bytes != 0)) [[unlikely]]
+    if (const int rc = acquire_aligned(&ptr, alignment, bytes); rc != 0 || (ptr == nullptr && bytes != 0)) [[unlikely]]
     {
         out_of_memory(what, count, elem, rc != 0 ? rc : ENOMEM);
     }
@@ -132,7 +194,7 @@ template <typename T>
 inline void svfree_align(const void* ptr) noexcept
 {
     assert(ptr != nullptr);
-    std::free(const_cast<void*>(ptr)); // NOSONAR(cpp:S859)
+    detail::release(const_cast<void*>(ptr)); // NOSONAR(cpp:S859)
 }
 
 /// @brief @p count elements of T, uninitialised (malloc). Release with svfree().
@@ -141,7 +203,7 @@ template <typename T>
 [[nodiscard]] T* svalloc(std::size_t count) noexcept
 {
     assert(count != 0);
-    void* const ptr = std::malloc(fast_alloc::checked_bytes("svalloc", count, sizeof(T)));
+    void* const ptr = fast_alloc::detail::acquire(fast_alloc::checked_bytes("svalloc", count, sizeof(T)));
     fast_alloc::detail::check_malloc(ptr, "svalloc", count, sizeof(T));
     return static_cast<T*>(ptr);
 }
@@ -153,7 +215,7 @@ template <typename T>
 {
     assert(count != 0);
     (void)fast_alloc::checked_bytes("svcalloc", count, sizeof(T)); // the overflow message, before calloc's null
-    void* const ptr = std::calloc(count, sizeof(T));
+    void* const ptr = fast_alloc::detail::acquire_zeroed(count, sizeof(T));
     fast_alloc::detail::check_malloc(ptr, "svcalloc", count, sizeof(T));
     return static_cast<T*>(ptr);
 }
@@ -162,7 +224,7 @@ template <typename T>
 inline void svfree(const void* ptr) noexcept
 {
     assert(ptr != nullptr);
-    std::free(const_cast<void*>(ptr)); // NOSONAR(cpp:S859)
+    detail::release(const_cast<void*>(ptr)); // NOSONAR(cpp:S859)
 }
 
 } // namespace fast_alloc

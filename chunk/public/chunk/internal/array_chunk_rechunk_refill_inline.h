@@ -572,8 +572,8 @@ bool RechunkSupport<Derived, true>::Refill::install_second_value([[maybe_unused]
 
 template <typename Derived>
 void RechunkSupport<Derived, true>::Refill::read_span([[maybe_unused]] int new_chunk,
-                                                      const Span&          span,
-                                                      std::vector<T>&      buf) const
+                                                      const typename RechunkSupport<Derived, true>::Refill::Span& span,
+                                                      std::vector<T>& buf) const
 {
     // Bulk read, one values_load() per SOURCE chunk instead of the full read protocol per
     // element (const operator[]: index split, sync_chunk, a ReadSection, acquire load,
@@ -649,10 +649,11 @@ void RechunkSupport<Derived, true>::Refill::read_span([[maybe_unused]] int new_c
 }
 
 template <typename Derived>
-void RechunkSupport<Derived, true>::Refill::check_read([[maybe_unused]] int                   new_chunk,
-                                                       [[maybe_unused]] const Span&           span,
-                                                       [[maybe_unused]] std::size_t           copied,
-                                                       [[maybe_unused]] const std::vector<T>& buf) const
+void RechunkSupport<Derived, true>::Refill::check_read(
+    [[maybe_unused]] int                                                         new_chunk,
+    [[maybe_unused]] const typename RechunkSupport<Derived, true>::Refill::Span& span,
+    [[maybe_unused]] std::size_t                                                 copied,
+    [[maybe_unused]] const std::vector<T>&                                       buf) const
 {
     // Sampled (first, last, every 64th): a check, not a second copy. Bytewise, so only
     // where bytes ARE the value: scalars (floats included: both paths copy the same
@@ -685,7 +686,8 @@ void RechunkSupport<Derived, true>::Refill::check_read([[maybe_unused]] int     
 }
 
 template <typename Derived>
-void RechunkSupport<Derived, true>::Refill::release_sources([[maybe_unused]] const Span& span)
+void RechunkSupport<Derived, true>::Refill::release_sources(
+    [[maybe_unused]] const typename RechunkSupport<Derived, true>::Refill::Span& span)
 {
     // Release the source chunks this span has consumed, NOW rather than at tmp's
     // destruction, or the peak is close to the sum of tmp and src.
@@ -825,7 +827,8 @@ void RechunkSupport<Derived, true>::Refill::fold_back([[maybe_unused]] int      
 }
 
 template <typename Derived>
-void RechunkSupport<Derived, true>::Refill::merge(const Tally& tally) noexcept
+void RechunkSupport<Derived, true>::Refill::merge(
+    const typename RechunkSupport<Derived, true>::Refill::Tally& tally) noexcept
 {
     n_folded_.fetch_add(tally.folded, std::memory_order_relaxed);
     n_refused_.fetch_add(tally.refused, std::memory_order_relaxed);

@@ -23,6 +23,8 @@
 #include "chunk/internal/def_force_inline.h"  // CHUNK_FORCE_INLINE (ChunkElems::at)
 #include "chunk/internal/chunk_size_policy.h" // the class these bodies belong to
 
+#include "fast_allocators/internal/wide_arithmetic.h" // mul_high, div_high
+
 namespace shrink_array
 {
 
@@ -42,12 +44,12 @@ template <typename I>
     if constexpr (sizeof(I) <= 4)
     {
         const auto idx64 = static_cast<std::uint64_t>(static_cast<std::make_unsigned_t<I>>(index));
-        return static_cast<I>((static_cast<unsigned __int128>(m32_) * idx64) >> 64);
+        return static_cast<I>(::fast_alloc::mul_high(m32_, idx64));
     }
     else
     {
         const auto idx64    = static_cast<std::uint64_t>(static_cast<std::make_unsigned_t<I>>(index));
-        const auto quotient = static_cast<std::uint64_t>((static_cast<unsigned __int128>(magic_) * idx64) >> 64);
+        const auto quotient = ::fast_alloc::mul_high(magic_, idx64);
         return static_cast<I>((quotient + ((idx64 - quotient) >> 1)) >> magic_shift_);
     }
 }
@@ -64,7 +66,7 @@ template <typename I>
         // Lemire's direct remainder: the fraction left by the quotient's
         // multiplication, scaled by the divisor.
         const std::uint64_t frac = m32_ * static_cast<std::uint64_t>(static_cast<std::make_unsigned_t<I>>(index));
-        return static_cast<I>((static_cast<unsigned __int128>(frac) * size_) >> 64);
+        return static_cast<I>(::fast_alloc::mul_high(frac, size_));
     }
     else
     {
@@ -106,7 +108,7 @@ inline void DynamicChunkSize::set_divider(unsigned int size) noexcept
     {
         ++log2;
     }
-    magic_ = static_cast<std::uint64_t>((static_cast<unsigned __int128>((1ULL << log2) - size) << 64) / size) + 1U;
+    magic_       = ::fast_alloc::div_high((1ULL << log2) - size, size) + 1U;
     magic_shift_ = log2 - 1u;
 }
 

@@ -420,24 +420,42 @@ else()
     set(_chunk_ndebug " -DNDEBUG")
 endif()
 
+# MSVC spells every one of these options its own way.
+if(MSVC)
+    if(NOT CHUNK_THREADS_BACKEND STREQUAL "serial")
+        message(FATAL_ERROR "Windows: the serial backend only for now (-DCHUNK_THREADS=serial)")
+    endif()
+    set(_chunk_cxx_debug "/Od /Z7")
+    set(_chunk_cxx_optimised "/O2 /Ob3 /Z7${_chunk_ndebug}")
+    # __cplusplus and the preprocessor of the standard, the sources in UTF-8, large objects.
+    add_compile_options(/Zc:__cplusplus /Zc:preprocessor /utf-8 /bigobj)
+    add_link_options(/DEBUG)
+    # Debug: without the checked iterators of the Debug runtime, whose containers
+    # allocate in their constructor -- the library's are constinit.
+    add_compile_definitions($<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>)
+else()
+    set(_chunk_cxx_debug "-O0 -g")
+    set(_chunk_cxx_optimised "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
+endif()
+
 # Top level: in the cache, as before. Consumed by another project: plain
 # variables of this subtree -- the cache is the consumer's.
 if(SHRINK_ARRAY_IS_TOP_LEVEL)
     set(CMAKE_CXX_FLAGS_DEBUG
-        "-O0 -g"
+        "${_chunk_cxx_debug}"
         CACHE STRING "Debug flags" FORCE)
 
     set(CMAKE_CXX_FLAGS_RELEASE
-        "-O3 ${_chunk_opt_g}${_chunk_ndebug}"
+        "${_chunk_cxx_optimised}"
         CACHE STRING "Release flags" FORCE)
 
     set(CMAKE_CXX_FLAGS_RELWITHDEBINFO
-        "-O3 ${_chunk_opt_g}${_chunk_ndebug}"
+        "${_chunk_cxx_optimised}"
         CACHE STRING "RelWithDebInfo flags" FORCE)
 else()
-    set(CMAKE_CXX_FLAGS_DEBUG "-O0 -g")
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
+    set(CMAKE_CXX_FLAGS_DEBUG "${_chunk_cxx_debug}")
+    set(CMAKE_CXX_FLAGS_RELEASE "${_chunk_cxx_optimised}")
+    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${_chunk_cxx_optimised}")
 endif()
 
 # ── Runtime RPATH: embed the compiler's own runtime libraries ─────────────────
@@ -545,7 +563,9 @@ if(NOT CHUNK_NATIVE_TUNING)
         add_link_options($<$<LINK_LANGUAGE:CXX>:-no-intel-lib>)
     endif()
 elseif(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
+    if(MSVC)
+        add_compile_options(/arch:AVX2) # no "build host" spelling
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
         add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-tp=host>)
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
         if(CHUNK_ONEAPI_XHOST)
@@ -596,7 +616,7 @@ if (_rt_rpath_dirs)
     foreach (_dir IN LISTS _rt_rpath_dirs)
         add_link_options("LINKER:-rpath,${_dir}")
     endforeach ()
-else ()
+elseif (NOT MSVC)
     message(WARNING
         "Could not resolve any compiler runtime lib dir for RPATH. Binaries may "
         "need the toolchain module loaded at runtime (LD_LIBRARY_PATH).")
@@ -1183,7 +1203,7 @@ endif()
 
 # The reduced models of the lock-free handshakes (formal/, docs/formal_models.md):
 # run natively by ctest, and under GenMC when it is installed. Tests only.
-if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING)
+if(SHRINK_ARRAY_BUILD_TESTS AND BUILD_TESTING AND NOT WIN32) # pthread models
     add_subdirectory(formal)
 endif()
 

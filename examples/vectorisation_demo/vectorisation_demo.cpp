@@ -15,6 +15,7 @@
  */
 
 #include <chrono>    // std::chrono::steady_clock
+#include <cstdint>   // std::int64_t
 #include <cmath>     // std::cos, std::sin, std::sqrt
 #include <exception> // std::exception (main's catch)
 #include <ctime>     // std::time
@@ -24,7 +25,6 @@
 #include <algorithm> // For std::shuffle
 #include <string>    // std::string, std::to_string
 
-#include <sys/resource.h> // getrusage
 
 #include <type_traits> // std::is_same_v (simd on the std::vector loops)
 
@@ -38,6 +38,7 @@
 #include "chunk/phases.h"     // begin_parallel_phase, finalize_parallel_phase (without OMPT)
 
 #include "example_utils.h" // initialize_rng, report_memory_mib
+#include "peak_memory.h"   // peak_resident_kib
 
 using namespace shrink_array;
 
@@ -374,10 +375,8 @@ try
         Runtime::chunk_stats();
     }
 
-    struct rusage usage{};
-    if (getrusage(RUSAGE_SELF, &usage) == 0)
+    if (const std::int64_t rss = example_utils::peak_resident_kib(); rss >= 0)
     {
-        const long rss = usage.ru_maxrss; // Resident Set Size in kilobytes
         std::cout << "\nMemory consumption : " << example_utils::report_memory_mib(static_cast<double>(rss * 1024))
                   << " Mo \n\n";
     }

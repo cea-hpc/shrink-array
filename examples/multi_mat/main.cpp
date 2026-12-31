@@ -33,6 +33,7 @@
  * manage_ompt.cpp drive the library.
  */
 
+#include <cstdint>     // std::int64_t
 #include <cstdlib>     // std::abort
 #include <exception>   // std::exception (main's catch)
 #include <format>      // std::format (the filling rates)
@@ -42,7 +43,6 @@
 #include <type_traits> // std::is_same_v, std::remove_reference_t
 #include <chrono>      // std::chrono::steady_clock
 
-#include <sys/resource.h> // getrusage
 
 #include "chunk/runtime.h"                    // Runtime
 #include "chunk/internal/chunk_size_config.h" // static_chunk_size
@@ -55,6 +55,7 @@
 #include "Simu.h"         // Simu
 
 #include "example_utils.h" // report_memory_mib
+#include "peak_memory.h"   // peak_resident_kib
 
 using namespace shrink_array;
 
@@ -252,10 +253,8 @@ try
 
     std::cout << "\n\nElapsed time  : " << elapsed_seconds.count() << "s\n\n";
 
-    rusage usage{};
-    if (getrusage(RUSAGE_SELF, &usage) == 0)
+    if (const std::int64_t rss = example_utils::peak_resident_kib(); rss >= 0)
     {
-        const long rss = usage.ru_maxrss; // Resident Set Size in kilobytes
         std::cout << "Memory consumption : " << example_utils::report_memory_mib(static_cast<double>(rss * 1024))
                   << " Mo\n\n";
     }

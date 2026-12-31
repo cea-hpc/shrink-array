@@ -104,7 +104,7 @@ zero_or_value::ProxySpec<T, Derived>::ArrayInfo zero_or_value::ProxySpec<T, Deri
 
 template <typename T, typename Derived>
     requires is_bool_like_v<T>
-const zero_or_value::ProxySpec<T, Derived>::ArrayInfo* zero_or_value::ProxySpec<T, Derived>::armed_array_info() const
+auto zero_or_value::ProxySpec<T, Derived>::armed_array_info() const -> const ArrayInfo*
 {
     if constexpr (build_config::any_check)
     {
@@ -118,7 +118,7 @@ const zero_or_value::ProxySpec<T, Derived>::ArrayInfo* zero_or_value::ProxySpec<
 
 template <typename T, typename Derived>
     requires is_bool_like_v<T>
-zero_or_value::ProxySpec<T, Derived>::ArrayInfo zero_or_value::ProxySpec<T, Derived>::load_array_info() const
+auto zero_or_value::ProxySpec<T, Derived>::load_array_info() const -> ArrayInfo
 {
     if (const ArrayInfo* src = armed_array_info()) [[likely]]
     {

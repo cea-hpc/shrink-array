@@ -23,7 +23,9 @@
 #include <optional> // SerialFlushOwnership
 #include <utility>  // std::move
 #include <vector>   // for vector
-#include <malloc.h> // malloc_trim, mallopt
+#ifdef __GLIBC__
+    #include <malloc.h> // malloc_trim, mallopt
+#endif
 
 #include "chunk/config.h"                       // build_config::threaded / use_openmp, chunk_config
 #include "chunk/internal/singleton.h"           // Singleton
@@ -51,11 +53,13 @@ namespace shrink_array
 ///        not loaded (check_ompt_tool_loaded).
 TypeStateRegistry::TypeStateRegistry()
 {
+#ifndef _MSC_VER // no weak symbol, and no OMPT tool either
     // Weak: absent from a NO_OMPT_TOOL library (phases.h).
     if (&check_ompt_tool_loaded != nullptr)
     {
         check_ompt_tool_loaded();
     }
+#endif
     // Defined in gomp_region_end.cpp only. The call also makes the linker take that object
     // from a static library, before a libgomp that would come first on the command line.
     if constexpr (chunk_config::compress_at_region_end || build_config::automatic_phases)

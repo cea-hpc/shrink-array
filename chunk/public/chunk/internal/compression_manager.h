@@ -27,6 +27,7 @@
 
 #include "chunk/config.h"                            // build_config::any_check, chunk_config::ring_log_debug
 #include "chunk/internal/pmp_chunk.h"                // get_thr_rank_fast
+#include "chunk/internal/def_force_inline.h"         // CHUNK_ALWAYS_INLINE_DECL
 #include "chunk/internal/in_t.h"                     // InT<T>
 #include "chunk/internal/ring_log_debug.h"           // ring_log, get_tid, EV_*_THREAD_HAS_OPS
 #include "chunk/internal/invariant_check.h"          // CHUNK_INVARIANT_FAILED
@@ -384,7 +385,7 @@ class CompressionManagerThreadPolicy : public FlushReplayState<T, ChunkT>
      *       the write, whether this thread drives a compression
      *       (write_with_optional_lock_impl).
      */
-    [[nodiscard]] static bool must_defer_write(const ChunkT& chunk) noexcept __attribute__((always_inline));
+    [[nodiscard]] static bool must_defer_write(const ChunkT& chunk) noexcept CHUNK_ALWAYS_INLINE_DECL;
 
     /**
      * @brief Run @p fn as the slow-path compression driver.

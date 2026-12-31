@@ -65,9 +65,17 @@ extern \"C\" const char* shrink_build_stamp()
 
 // Before main() and before the default-priority static initialisers (65535),
 // some of which print: the first line of every stamped executable's output.
-__attribute__((constructor(101))) static void print_build_stamp_at_startup()
+#ifndef _MSC_VER
+__attribute__((constructor(101)))
+#endif
+static void print_build_stamp_at_startup()
 {
     std::printf(\"[build] %s\\n\", shrink_build_stamp());
     std::fflush(stdout);
 }
+#ifdef _MSC_VER
+#pragma warning(disable : 4073) // init_seg(lib): before the other static initialisers, on purpose
+#pragma init_seg(lib)
+static const bool build_stamp_printed = (print_build_stamp_at_startup(), true);
+#endif
 ")

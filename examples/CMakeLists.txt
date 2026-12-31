@@ -37,7 +37,8 @@ option(CHUNK_VEC_REPORT "Fast-math targets: report the loops the compiler did no
 function(chunk_enable_fast_math target)
     # NVHPC (nvc++) : skip entirely. It's a validation compiler here, its
     # fast-math flags differ, and applying gcc/clang switches breaks the build.
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
+    # MSVC: neither these switches nor a separate libm.
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC" OR MSVC)
         return()
     endif()
 
@@ -154,7 +155,11 @@ if ("zero" IN_LIST CHUNK_VARIANTS)
 endif()
 
 # Simple example chunk : double value compression
-add_subdirectory(shrink_bench)
+if (WIN32)
+    message(STATUS "shrink_bench: not built on Windows yet (BZip2, POSIX calls)")
+else()
+    add_subdirectory(shrink_bench)
+endif()
 
 # Validation harnesses (ctest): built where the top-level CMakeLists decided
 # (_build_validation: Debug, CHECK_OPTIM, sanitizers, or forced by

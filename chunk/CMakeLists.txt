@@ -883,6 +883,9 @@ if (CHUNK_STD_ALLOC)
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_diagnostics.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_memory.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_memory_windows.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_process_windows.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_windows.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_process.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_loops_inline.h
@@ -891,6 +894,7 @@ if (CHUNK_STD_ALLOC)
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_std_inline.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/pmp_std_state.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/raw_memory.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/wide_arithmetic.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/singleton.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/svalloc.h
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/fast_allocators/internal

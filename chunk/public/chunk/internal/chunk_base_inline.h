@@ -29,6 +29,7 @@
 
 #include "chunk/internal/chunk_base.h"           // the declarations these bodies belong to
 #include "chunk/config.h"                        // build_config::use_fast_alloc, chunk_config::
+#include "chunk/internal/def_force_inline.h"     // CHUNK_OPAQUE_VALUE
 #include "chunk/internal/chunk_stats.h"          // inc_chunk_read_sync / _cross (CHUNK_STATS)
 #include "chunk/internal/pool_ledger.h"          // CHUNK_LEDGER_PARK / CHUNK_LEDGER_RELEASE
 #include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_IN_PARALLEL_REGION
@@ -637,7 +638,7 @@ ChunkBase<T, Derived>::values_load_for_read([[maybe_unused]] std::uintptr_t dep)
         // likewise. The asm keeps the value opaque, as below.
         const auto* slot = reinterpret_cast<const std::atomic<T*>*>(reinterpret_cast<std::uintptr_t>(&values_) + dep);
         const T*    vals = slot->load(std::memory_order_relaxed);
-        __asm__("" : "+r"(vals));
+        CHUNK_OPAQUE_VALUE(vals);
         return vals;
     }
     else if constexpr (build_config::threaded && chunk_config::read_dep_order)
@@ -649,7 +650,7 @@ ChunkBase<T, Derived>::values_load_for_read([[maybe_unused]] std::uintptr_t dep)
         // its output is used, so it stays; a volatile asm is, for clang, a possible
         // write that keeps the caller's escaped locals in memory.
         const T* vals = values_.load(std::memory_order_relaxed);
-        __asm__("" : "+r"(vals));
+        CHUNK_OPAQUE_VALUE(vals);
         return vals;
     }
     else

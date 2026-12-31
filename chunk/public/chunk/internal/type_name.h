@@ -17,9 +17,11 @@
 #pragma once
 #include <typeinfo> // typeid
 
-#include <cxxabi.h> // abi::__cxa_demangle
-#include <cstdlib>  // std::free
-#include <string>   // std::string
+#ifndef _MSC_VER
+    #include <cxxabi.h> // abi::__cxa_demangle
+#endif
+#include <cstdlib> // std::free
+#include <string>  // std::string
 
 namespace shrink_array
 {
@@ -29,11 +31,15 @@ namespace shrink_array
 template <typename T>
 std::string type_name()
 {
+#ifdef _MSC_VER
+    return typeid(T).name(); // already readable
+#else
     int         status    = -1;
     char* const demangled = abi::__cxa_demangle(typeid(T).name(), nullptr, nullptr, &status);
     std::string result    = (status == 0) ? demangled : typeid(T).name();
     std::free(demangled);
     return result;
+#endif
 }
 
 } // namespace shrink_array

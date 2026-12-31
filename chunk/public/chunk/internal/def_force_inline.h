@@ -36,8 +36,28 @@
         // itself without a duplicate-specifier error in DEBUG.
         #define CHUNK_FORCE_INLINE inline __attribute__((always_inline))
     #endif
+#elif defined(_MSC_VER) && !CHUNK_OPT_DEBUG
+    #define CHUNK_FORCE_INLINE __forceinline
 #else
     #define CHUNK_FORCE_INLINE inline
+#endif
+
+// ---------------------------------------------------------------------------
+// CHUNK_ALWAYS_INLINE_DECL — always_inline on a declaration whose body comes
+// later (GNU attribute, after the declarator); empty for MSVC, whose
+// __forceinline goes on the definition.
+// CHUNK_OPAQUE_VALUE(var) — the compiler may not reason about var's value from
+// there on. MSVC x64 has no inline assembly: a compiler barrier, which keeps the
+// order of the memory accesses, all that x86's strong ordering asks for.
+// ---------------------------------------------------------------------------
+#if defined(_MSC_VER) && !defined(__clang__)
+    #include <intrin.h> // _ReadWriteBarrier
+
+    #define CHUNK_ALWAYS_INLINE_DECL
+    #define CHUNK_OPAQUE_VALUE(var) _ReadWriteBarrier()
+#else
+    #define CHUNK_ALWAYS_INLINE_DECL __attribute__((always_inline))
+    #define CHUNK_OPAQUE_VALUE(var) __asm__("" : "+r"(var))
 #endif
 
 // ---------------------------------------------------------------------------

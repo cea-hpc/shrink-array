@@ -192,7 +192,11 @@ extern bool finalize_barrier_phase();
  * Weak: a library built NO_OMPT_TOOL (the program ships its own tool, e.g.
  * examples/multi_mat/manage_ompt.cpp) has no definition, and the call is skipped.
  */
+#ifdef _MSC_VER
+extern void check_ompt_tool_loaded(); // no weak symbol, and no OMPT tool either
+#else
 __attribute__((weak)) extern void check_ompt_tool_loaded();
+#endif
 
 /// @brief Called by the TypeStateRegistry constructor: is the end of the program's regions seen,
 ///        or does another object's GOMP_parallel come first?

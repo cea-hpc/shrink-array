@@ -25,9 +25,8 @@
 #include <array>     // std::array
 #include <string>    // std::string, std::to_string
 
-#include <iomanip>        // std::setprecision, std::fixed
-#include <type_traits>    // std::conditional_t (Array)
-#include <sys/resource.h> // getrusage
+#include <iomanip>     // std::setprecision, std::fixed
+#include <type_traits> // std::conditional_t (Array)
 
 // Both executables have the chunk headers: simple_array_vector links
 // chunk_vector, simple_array_chunk chunk_zero.
@@ -39,6 +38,7 @@
 
 #include "baseline_vector.h" // BaselineVector
 #include "example_utils.h"   // initialize_rng, report_memory_mib
+#include "peak_memory.h"     // peak_resident_kib
 
 /// @brief splitmix64's finaliser: a bijection on 64 bits that spreads every
 ///        input bit over the whole output.
@@ -333,9 +333,8 @@ int main()
         },
         arr1, arr2, arr3);
 
-    if (struct rusage usage{}; getrusage(RUSAGE_SELF, &usage) == 0)
+    if (const std::int64_t rss = example_utils::peak_resident_kib(); rss >= 0)
     {
-        const long rss = usage.ru_maxrss; // Resident Set Size in kilobytes
         std::cout << "\nMemory consumption : " << example_utils::report_memory_mib(static_cast<double>(rss * 1024))
                   << " Mo \n\n";
     }

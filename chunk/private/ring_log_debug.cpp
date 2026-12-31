@@ -75,6 +75,28 @@ inline uint64_t rdtsc_end()
     return now_cycles();
 }
 
+    #elif defined(_MSC_VER)
+inline uint64_t now_cycles()
+{
+    int regs[4];
+    __cpuid(regs, 0); // Serialize to avoid out-of-order execution
+    return __rdtsc();
+}
+
+inline uint64_t rdtsc_start()
+{
+    return now_cycles();
+}
+
+inline uint64_t rdtsc_end()
+{
+    unsigned int   aux    = 0;
+    const uint64_t cycles = __rdtscp(&aux);
+    int            regs[4];
+    __cpuid(regs, 0);
+    return cycles;
+}
+
     #else
 inline uint64_t now_cycles()
 {

@@ -31,6 +31,7 @@
 
 #include "fast_allocators/internal/os_memory.h"  // os::discard_pages, os::unmap_pages, os::page_size
 #include "fast_allocators/internal/raw_memory.h" // store_to_bytes
+#include "fast_allocators/internal/svalloc.h"    // detail::acquire_aligned, detail::release
 #include "fast_allocators/tc_allocator.h"        // the declarations these bodies belong to
 #include "fast_allocators/slab_arena.h"          // disjoint op/ctx/value slab arenas
 #include "fast_allocators/internal/fatal.h"      // FAST_ALLOC_FATAL
@@ -747,7 +748,7 @@ FixedGeometrySlab<ElementBytes, BlockBytes>::~FixedGeometrySlab()
     }
     else
     {
-        free(static_cast<void*>(data));
+        detail::release(static_cast<void*>(data));
     }
 }
 
@@ -818,7 +819,7 @@ int FixedGeometrySlab<ElementBytes, BlockBytes>::alloc_block()
         use_mmap_   = false;
         void* datal = nullptr;
 
-        if (const int result = posix_memalign(&datal, block_size_pot, block_size); result != 0)
+        if (const int result = detail::acquire_aligned(&datal, block_size_pot, block_size); result != 0)
         {
             CHUNK_LOG(error, alloc, "posix_memalign failed: error {} ({})", result, std::strerror(result));
             return 1;

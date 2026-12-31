@@ -68,13 +68,14 @@
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/
 
-#include "fast_allocators/internal/os_memory.h"      // os::map_pages
-#include "fast_allocators/internal/raw_memory.h"     // address_bits, load_from_bytes, store_to_bytes
-#include "fast_allocators/internal/slab_meta_heap.h" // slab_meta: slab headers and side links
-#include "fast_allocators/internal/alloc_config.h"   // alloc_config::use_std_alloc / is_debug / threaded
-#include "fast_allocators/slab_arena.h"              // ArenaKind for op/ctx/value slab routing
-#include "fast_allocators/internal/fatal.h"          // FAST_ALLOC_FATAL
-#include "fast_allocators/internal/log_core.h"       // CHUNK_LOG, logging::enabled (the eviction trace)
+#include "fast_allocators/internal/os_memory.h"       // os::map_pages
+#include "fast_allocators/internal/raw_memory.h"      // address_bits, load_from_bytes, store_to_bytes
+#include "fast_allocators/internal/wide_arithmetic.h" // mul_high (num_block)
+#include "fast_allocators/internal/slab_meta_heap.h"  // slab_meta: slab headers and side links
+#include "fast_allocators/internal/alloc_config.h"    // alloc_config::use_std_alloc / is_debug / threaded
+#include "fast_allocators/slab_arena.h"               // ArenaKind for op/ctx/value slab routing
+#include "fast_allocators/internal/fatal.h"           // FAST_ALLOC_FATAL
+#include "fast_allocators/internal/log_core.h"        // CHUNK_LOG, logging::enabled (the eviction trace)
 
 namespace fast_alloc
 {
@@ -279,9 +280,9 @@ class alignas(64) TCSlab
     {
         const auto off = static_cast<std::uint64_t>(static_cast<const std::byte*>(ptr) - data);
         FAST_ALLOC_DBG_ASSERT(element_size >= 2 && off <= UINT32_MAX);
-        FAST_ALLOC_DBG_ASSERT(static_cast<int>((static_cast<unsigned __int128>(element_magic_) * off) >> 64) ==
+        FAST_ALLOC_DBG_ASSERT(static_cast<int>(mul_high(element_magic_, off)) ==
                               static_cast<int>(off / static_cast<std::uint64_t>(element_size)));
-        return static_cast<int>((static_cast<unsigned __int128>(element_magic_) * off) >> 64);
+        return static_cast<int>(mul_high(element_magic_, off));
     }
 
     /// @brief num_block() by shift. Valid only if #element_size is a power of two.

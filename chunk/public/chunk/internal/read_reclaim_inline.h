@@ -17,9 +17,10 @@
 #pragma once
 #include <atomic> // std::memory_order_relaxed, std::memory_order_release, std::memory_order_seq_cst
 
-#include "chunk/config.h"                   // build_config::any_check
-#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/read_reclaim.h"    // the class these bodies belong to
+#include "chunk/config.h"                    // build_config::any_check
+#include "chunk/internal/def_force_inline.h" // CHUNK_FORCE_INLINE, CHUNK_OPAQUE_VALUE
+#include "chunk/internal/invariant_check.h"  // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/read_reclaim.h"     // the class these bodies belong to
 
 namespace shrink_array
 {
@@ -108,7 +109,7 @@ namespace read_reclaim
     return zero;
 #else
     std::uintptr_t opaque = raw;
-    __asm__("" : "+r"(opaque));
+    CHUNK_OPAQUE_VALUE(opaque);
     return opaque ^ raw;
 #endif
 }

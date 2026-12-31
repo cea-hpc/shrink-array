@@ -39,7 +39,10 @@ set(ALLOCATORS_INTERNAL_HEADERS
   public/fast_allocators/internal/log_core.h
   public/fast_allocators/internal/os_diagnostics.h
   public/fast_allocators/internal/os_memory.h
+  public/fast_allocators/internal/os_memory_windows.h
   public/fast_allocators/internal/os_process.h
+  public/fast_allocators/internal/os_process_windows.h
+  public/fast_allocators/internal/os_windows.h
   public/fast_allocators/internal/pmp_loops.h
   public/fast_allocators/internal/pmp_std.h
   public/fast_allocators/internal/pmp_std_state.h
@@ -49,6 +52,7 @@ set(ALLOCATORS_INTERNAL_HEADERS
   public/fast_allocators/internal/static_const_array.h
   public/fast_allocators/internal/static_const_array_inline.h
   public/fast_allocators/internal/svalloc.h
+  public/fast_allocators/internal/wide_arithmetic.h
   public/fast_allocators/internal/tc_allocator_inline.h
   public/fast_allocators/internal/pmp_loops_inline.h
   public/fast_allocators/internal/pmp_std_inline.h

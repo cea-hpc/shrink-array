@@ -29,15 +29,19 @@
  * (chunk/CMakeLists.txt).
  */
 
-#include <cerrno>      // errno, ENOSYS (process_barrier without membarrier)
-#include <cstdint>     // std::int64_t
-#include <type_traits> // std::is_trivially_destructible_v (StaticMutex)
-#include <pthread.h>   // pthread_mutex_t, pthread_key_create, pthread_setspecific
-#include <sched.h>     // sched_yield
-#include <unistd.h>    // getpid, isatty, syscall
-#ifdef __linux__
-    #include <sys/syscall.h> // SYS_gettid, SYS_membarrier
-#endif
+#ifdef _WIN32
+    #include "fast_allocators/internal/os_process_windows.h" // the same, on Windows
+#else
+
+    #include <cerrno>      // errno, ENOSYS (process_barrier without membarrier)
+    #include <cstdint>     // std::int64_t
+    #include <type_traits> // std::is_trivially_destructible_v (StaticMutex)
+    #include <pthread.h>   // pthread_mutex_t, pthread_key_create, pthread_setspecific
+    #include <sched.h>     // sched_yield
+    #include <unistd.h>    // getpid, isatty, syscall
+    #ifdef __linux__
+        #include <sys/syscall.h> // SYS_gettid, SYS_membarrier
+    #endif
 
 namespace fast_alloc::os
 {
@@ -82,11 +86,11 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
 ///         Linux): process_barrier() must not be relied on then.
 [[nodiscard]] inline bool register_process_barrier() noexcept
 {
-#if defined(__linux__) && defined(SYS_membarrier)
+    #if defined(__linux__) && defined(SYS_membarrier)
     return ::syscall(SYS_membarrier, detail::membarrier_cmd_register_private_expedited, 0, 0) == 0;
-#else
+    #else
     return false;
-#endif
+    #endif
 }
 
 /// @brief A full memory barrier on every running thread of the process,
@@ -95,12 +99,12 @@ inline constexpr int membarrier_cmd_register_private_expedited = 1 << 4; // MEMB
 ///         fail (membarrier(2)), unless a seccomp filter came later.
 [[nodiscard]] inline bool process_barrier() noexcept
 {
-#if defined(__linux__) && defined(SYS_membarrier)
+    #if defined(__linux__) && defined(SYS_membarrier)
     return ::syscall(SYS_membarrier, detail::membarrier_cmd_private_expedited, 0, 0) == 0;
-#else
+    #else
     errno = ENOSYS;
     return false;
-#endif
+    #endif
 }
 
 /**
@@ -164,3 +168,5 @@ class ThreadExitHook
 };
 
 } // namespace fast_alloc::os
+
+#endif
