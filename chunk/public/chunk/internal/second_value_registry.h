@@ -683,6 +683,15 @@ class GlobalVecHolder
         return (id_limit + 1u) * sizeof(T);
     }
 
+    /// @brief Open the memory of the first @p count values of @p table, by steps
+    ///        (a system that counts reserved memory would count the whole table).
+    /// @return false when the system has none left.
+    /// @pre Under #insert_mutex, or in region_init(): one writer at a time.
+    [[nodiscard]] static bool commit_values(std::size_t count, T* table = value_by_id) noexcept;
+
+    /// @brief Bytes of the value table commit_values() has opened. Only grows.
+    static inline std::size_t values_committed = 0;
+
     /// @brief Reserve the region and map the value table. Idempotent; called
     ///        by init().
     static void region_init();

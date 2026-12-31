@@ -134,6 +134,22 @@ template <typename Body>
     return ptr;
 }
 
+/// @brief Reserve the addresses of a range that grows: commit_pages() opens each part
+///        before its first use, and only the parts opened count against the system's memory.
+/// @return The page-aligned range, no page of it usable yet; null, with errno set, on a failure.
+[[nodiscard]] inline void* reserve_growing_pages(std::size_t bytes, Access /*access*/) noexcept
+{
+    return reserve_pages(bytes, Access::none);
+}
+
+/// @brief Open the pages of [@p ptr, @p ptr + @p bytes), a part of a
+///        reserve_growing_pages() range, for @p access. Pages already open keep their contents.
+/// @return false, with errno set, when the system has no memory for them.
+[[nodiscard]] inline bool commit_pages(void* ptr, std::size_t bytes, Access access) noexcept
+{
+    return detail::checked(::VirtualAlloc(ptr, bytes, MEM_COMMIT, detail::protection(access)) != nullptr);
+}
+
 /// @brief Change what the whole pages [@p ptr, @p ptr + @p bytes) allow, committing those only reserved.
 /// @return false, with errno set, on a failure.
 [[nodiscard]] inline bool protect_pages(void* ptr, std::size_t bytes, Access access) noexcept

@@ -32,8 +32,10 @@
 #include <mutex>   // std::mutex, std::scoped_lock (the registrations, the reclaim)
 #include <vector>  // std::vector (free identifiers, live flags, entries, size classes, generations)
 
+#include "fast_allocators/internal/os_memory.h"  // os::Access
 #include "fast_allocators/internal/raw_memory.h" // address_bits
 #include "chunk/internal/abi_settings.h"         // CHUNK_MOTIF_REGION_BYTES, CHUNK_MOTIF_SEGMENT_BYTES
+#include "chunk/config.h"                        // build_config::any_check
 #include "chunk/internal/immortal.h"             // Immortal: statics safe for global arrays
 
 namespace shrink_array::pattern
@@ -123,6 +125,12 @@ class MotifRegion
 
     /// @brief How many segments the reservation holds.
     static constexpr std::size_t segment_count = region_bytes / segment_bytes;
+
+    /// @brief What the region's pages allow outside of a registration: check
+    ///        builds keep them read-only (protect()).
+    static constexpr ::fast_alloc::os::Access idle_access =
+        build_config::any_check ? ::fast_alloc::os::Access::read : ::fast_alloc::os::Access::read_write;
+
     static_assert(segment_count >= 1 && region_bytes % segment_bytes == 0,
                   "CHUNK_MOTIF_REGION_BYTES must be a multiple of CHUNK_MOTIF_SEGMENT_BYTES");
 

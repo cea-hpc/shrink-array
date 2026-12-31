@@ -31,7 +31,9 @@
  *   on the first point. On Windows MEM_DECOMMIT breaks it (a read faults), and
  *   MEM_RESET or DiscardVirtualMemory give no zeros.
  * - reserve_pages(Access::read_write) can be written at once, page by page,
- *   without a separate commit, and only the pages written take memory.
+ *   without a separate commit, and only the pages written take memory. On Windows
+ *   all of it counts at once: a large range that fills up slowly goes through
+ *   reserve_growing_pages() and commit_pages().
  * - unmap_pages() takes any whole pages of a mapping, not only all of it:
  *   FixedGeometrySlab trims a mapping to an aligned block.
  *
@@ -128,6 +130,24 @@ inline constexpr int anonymous = MAP_ANON; // the older BSD spelling
 [[nodiscard]] inline void* reserve_pages(std::size_t bytes, Access access) noexcept
 {
     return detail::map(bytes, access, MAP_NORESERVE);
+}
+
+/// @brief reserve_pages() for a range that grows: commit_pages() opens each part
+///        before its first use, so that Windows counts the parts opened alone.
+/// @return As reserve_pages().
+[[nodiscard]] inline void* reserve_growing_pages(std::size_t bytes, Access access) noexcept
+{
+    return reserve_pages(bytes, access);
+}
+
+/// @brief Open the pages of [@p ptr, @p ptr + @p bytes), a part of a
+///        reserve_growing_pages() range, for @p access (the one of the
+///        reservation). Pages already open keep their contents.
+/// @return false, with errno set, when the system has no memory for them. Here
+///         always true: the pages take memory at their first write.
+[[nodiscard]] inline bool commit_pages(void* /*ptr*/, std::size_t /*bytes*/, Access /*access*/) noexcept
+{
+    return true;
 }
 
 /// @brief Change what the whole pages [@p ptr, @p ptr + @p bytes) allow.

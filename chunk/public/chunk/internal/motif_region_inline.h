@@ -26,9 +26,9 @@
 #include <type_traits> // std::make_unsigned_t
 #include <vector>      // std::vector
 
-#include "chunk/internal/motif_region.h"        // the class these bodies belong to
-#include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED (reserve)
-#include "fast_allocators/internal/os_memory.h" // os::reserve_pages, os::protect_pages, os::discard_pages, os::page_size
+#include "chunk/internal/motif_region.h"    // the class these bodies belong to
+#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (reserve)
+#include "fast_allocators/internal/os_memory.h" // os::reserve_growing_pages, os::commit_pages, os::protect_pages, os::discard_pages, os::page_size
 
 namespace shrink_array
 {
@@ -239,9 +239,7 @@ void pattern::MotifRegion<T>::release_segment(std::size_t s)
 template <typename T>
 void pattern::MotifRegion<T>::reserve()
 {
-    using ::fast_alloc::os::Access;
-    constexpr Access access = build_config::any_check ? Access::read : Access::read_write; // protect()
-    void* const      raw    = ::fast_alloc::os::reserve_pages(region_bytes, access);
+    void* const raw = ::fast_alloc::os::reserve_growing_pages(region_bytes, idle_access);
     if (raw == nullptr)
     {
         CHUNK_INVARIANT_FAILED("pattern::MotifRegion: cannot reserve {} bytes of address space", region_bytes);
@@ -314,7 +312,11 @@ T* pattern::MotifRegion<T>::take_slot(std::size_t count)
     }
     Segment&         seg = segments_[cls.open];
     std::byte* const at  = begin_.load(std::memory_order_relaxed) + cls.open * segment_bytes + seg.carved * bytes;
-    std::uint32_t    id  = 0;
+    if (!::fast_alloc::os::commit_pages(at, bytes, idle_access))
+    {
+        return nullptr; // no memory for it
+    }
+    std::uint32_t id = 0;
     if (!retired_ids().empty()) // a released segment's: the identifiers stay dense
     {
         id = retired_ids().back();

@@ -15,7 +15,8 @@
  */
 
 #pragma once
-#include <iostream> // std::cout
+#include <iostream>  // std::cout
+#include <algorithm> // std::min
 #include <atomic> // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release, std::memory_order_seq_cst
 #include <cstddef> // std::byte, std::size_t
 #include <cstdint> // std::uint32_t, std::uint8_t
@@ -28,7 +29,7 @@
 #include "chunk/internal/second_value_registry.h" // the class these bodies belong to
 #include "chunk/internal/same_value.h"            // same_value
 #include "chunk/internal/test_hooks.h"            // forced_alloc_failure (reclaim_unmarked)
-#include "fast_allocators/internal/os_memory.h"   // os::reserve_pages, os::discard_pages
+#include "fast_allocators/internal/os_memory.h"   // os::reserve_pages, os::commit_pages, os::discard_pages
 
 namespace shrink_array
 {
@@ -341,8 +342,31 @@ std::byte* GlobalVecHolder<T>::region_alloc(std::size_t bytes)
         note_exhausted();
         return nullptr;
     }
+    if (!commit_values(((off + bytes) / region_stride) + 1u)) [[unlikely]]
+    {
+        note_exhausted(); // no memory for the value: the chunk stays materialised
+        return nullptr;
+    }
     region_used.store(off + bytes, std::memory_order_relaxed);
     return region_begin.load(std::memory_order_relaxed) + off;
+}
+
+template <typename T>
+bool GlobalVecHolder<T>::commit_values(std::size_t count, T* table) noexcept
+{
+    const std::size_t needed = count * sizeof(T);
+    if (needed <= values_committed) [[likely]]
+    {
+        return true;
+    }
+    constexpr std::size_t step   = std::size_t{1} << 20U; // a system call for many identifiers
+    const std::size_t     target = std::min((needed + step - 1) / step * step, value_table_bytes());
+    if (!::fast_alloc::os::commit_pages(table, target, ::fast_alloc::os::Access::read_write))
+    {
+        return false;
+    }
+    values_committed = target;
+    return true;
 }
 
 template <typename T>
@@ -597,9 +621,10 @@ void GlobalVecHolder<T>::region_init()
 
     // The value table: one T per identifier this run can hand out, plus [0].
     // Reserved the same way, so only the pages of identifiers actually handed
-    // out are backed; alloc_chunk() constructs each value.
-    void* const vals = ::fast_alloc::os::reserve_pages(value_table_bytes(), ::fast_alloc::os::Access::read_write);
-    if (vals == nullptr) [[unlikely]]
+    // out are backed (commit_values()); alloc_chunk() constructs each value.
+    void* const vals =
+        ::fast_alloc::os::reserve_growing_pages(value_table_bytes(), ::fast_alloc::os::Access::read_write);
+    if (vals == nullptr || !commit_values(1, static_cast<T*>(vals))) [[unlikely]]
     {
         CHUNK_INVARIANT_FAILED("[second_value] cannot reserve the second-value table ({} MiB): {}",
                                value_table_bytes() >> 20U, std::strerror(errno));
