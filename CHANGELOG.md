@@ -115,6 +115,16 @@ the tag's checksum to the recipe.
   of a zero, or an infinity, that `std::complex` arithmetic changes. Found by
   `differential_validation`, which now also draws `short`, `std::complex` and two classes, the
   other compound operations, and compound operations by a team.
+- `zero_or_value`: two second values could share one block, and an array read back the other's value.
+  It took a structure without `CHUNK_VALUE_IDENTITY` with a NaN member (any other second value of the
+  type then matched it), or a `std::array` of structures with it, two values differing in the sign of a
+  zero. A `std::array` of a type whose `ValueIdentity` has no `less()` is now refused at compile time.
+  The other element types were right.
+- Serial `zero::Array`: after a `resize()` that ended inside a chunk, writing zeros to all its elements
+  did not compress it; it waited for `compress()`.
+- A `std::bad_alloc` thrown by a compression pass or by the replay of the deferred writes no longer
+  stops the automatic passes for the rest of the program.
+- Documentation: `resize()`, `assign()` and `clear()` give back the room `reserve()` made.
 - `pattern::Array` no longer fills memory with motifs no chunk uses. Data that repeats nothing had
   one chunk in 256 registered as a motif by a hash collision, and the motif stayed after the chunk
   was written again, until `reclaim_second_values()`: a 64 MiB array rewritten with random data held

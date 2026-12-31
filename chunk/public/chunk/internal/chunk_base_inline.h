@@ -1217,7 +1217,7 @@ template <typename T, typename Derived>
 template <typename InRegion, typename Sweep>
 void ChunkBase<T, Derived>::sweep_every_rank(InRegion&& in_region, Sweep&& sweep, bool mop_up)
 {
-    chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
+    const chunk_config::ObservationPause<chunk_config::observes_regions> pause;
 
     if (CHUNK_PMP_IN_PARALLEL_REGION)
     {
@@ -1244,8 +1244,6 @@ void ChunkBase<T, Derived>::sweep_every_rank(InRegion&& in_region, Sweep&& sweep
             }
         }
     }
-
-    chunk_config::OMPTcc<chunk_config::observes_regions>::update(true);
 }
 
 template <typename T, typename Derived>

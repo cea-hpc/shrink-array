@@ -16,7 +16,7 @@
 
 #pragma once
 
-#include <algorithm> // std::fill_n (resize: the tail past the new size)
+#include <algorithm> // std::fill_n, std::count_if (resize: the tail past the new size)
 #include <array>     // std::array (the residual's sample)
 #include <cstdint>   // std::int64_t
 #include <vector>    // std::vector
@@ -477,7 +477,18 @@ void zero::Array<T, IntType>::resize(IntType newsz)
         const auto kept = static_cast<unsigned int>(newsz % csz);
         if (auto& last = chunk_list_[chunk_count_ - 1]; kept != 0 && last.written())
         {
-            std::fill_n(last.values_load() + kept, static_cast<unsigned int>(csz) - kept, T{});
+            T* const values = last.values_load();
+            std::fill_n(values + kept, static_cast<unsigned int>(csz) - kept, T{});
+            // Serial: the fill bypassed the zero count, and the write that brings it to the
+            // chunk's size is what compresses.
+            if constexpr (chunk_config::use_compression_with_counter)
+            {
+                const auto zeros = std::count_if(values, values + static_cast<unsigned int>(csz),
+                                                 [](const T& v) { return same_value(v, T{}); });
+                const auto proxy = this->element_proxy(static_cast<IntType>(newsz - 1));
+                proxy.resync_n_val_eq_zero(static_cast<CounterValueT>(zeros));
+                static_cast<void>(proxy.fold_if_full_zero());
+            }
         }
     }
 }

@@ -527,9 +527,28 @@ concept has_identity_less = requires(const T& a, const T& b) {
     { ValueIdentity<T>::less(a, b) } -> std::convertible_to<bool>;
 };
 
+/// @brief The order of two values their operator== does not find equal to themselves (a
+///        floating-point member is NaN): their bytes, padding left out where the compiler can.
+template <typename T>
+[[nodiscard]] inline bool bytes_less(const T& a, const T& b) noexcept
+{
+#if CHUNK_HAS_CLEAR_PADDING
+    T lhs = a;
+    T rhs = b;
+    __builtin_clear_padding(&lhs);
+    __builtin_clear_padding(&rhs);
+    return std::memcmp(&lhs, &rhs, sizeof(T)) < 0;
+#else
+    return std::memcmp(&a, &b, sizeof(T)) < 0;
+#endif
+}
+
 /// @brief A strict weak order on T whose equivalence is same_value(): the
 ///        specialisation's less(), identity_less() for the types same_value()
-///        treats specially, operator< otherwise (where same_value() is ==).
+///        treats specially, a std::array of the others element by element,
+///        operator< otherwise (where same_value() is ==).
+/// @details A class with a NaN member is not equal to itself, and operator< makes it
+///          equivalent to every other value: such values come last, ordered by their bytes.
 template <typename T>
 [[nodiscard]] inline bool identity_order(const T& a, const T& b) noexcept
 {
@@ -541,11 +560,34 @@ template <typename T>
     {
         return identity_less(a, b);
     }
+    else if constexpr (is_std_array<T>::value)
+    {
+        // Not the array's operator<: it merges elements their ValueIdentity keeps apart.
+        for (std::size_t i = 0; i < part_count<T>(); ++i)
+        {
+            if (identity_order(part(a, i), part(b, i)))
+            {
+                return true;
+            }
+            if (identity_order(part(b, i), part(a, i)))
+            {
+                return false;
+            }
+        }
+        return false;
+    }
     else
     {
         static_assert(!specialised_identity<T>,
-                      "CHUNK_VALUE_IDENTITY: a member's ValueIdentity specialisation has no less() "
-                      "(write it with CHUNK_VALUE_IDENTITY too)");
+                      "CHUNK_VALUE_IDENTITY: the ValueIdentity specialisation of a member, or of a std::array's "
+                      "element, has no less() (write it with CHUNK_VALUE_IDENTITY too)");
+        if constexpr (std::is_class_v<T>)
+        {
+            if (const bool a_nan = !same_value(a, a), b_nan = !same_value(b, b); a_nan || b_nan)
+            {
+                return b_nan && (!a_nan || bytes_less(a, b));
+            }
+        }
         return a < b;
     }
 }
