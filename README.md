@@ -357,6 +357,9 @@ formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
 
 Requirements: **Linux** (x86-64 or aarch64), a **C++20** compiler (GCC 13 or 14 and Clang 18
 tested; oneAPI, AOCC and NVHPC built), **CMake 3.20**, and optionally **OpenMP**.
+GCC 12 builds the library, not the examples: its standard library has no `<format>`, and
+[{fmt}](https://fmt.dev) 8.1 or later (`libfmt-dev`, `fmt-devel`) replaces it, header-only. Your
+program then needs {fmt} to compile too; `find_package(shrink_array)` finds it.
 The benchmark, built by default with the examples, needs the **bzip2** headers (`libbz2-dev`,
 `bzip2-devel`); `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF` builds the libraries alone, without them.
 

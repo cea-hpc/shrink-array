@@ -61,16 +61,16 @@
 #include <cmath>       // std::llround (the extrapolated materialised count)
 #include <cstddef>     // std::size_t
 #include <cstdint>     // int64_t, uint32_t
-#include <format>      // std::format (write_table's lines)
 #include <string_view> // std::string_view (write_table's sink)
 #include <vector>      // std::vector
 
-#include "chunk/internal/chunk_size_scan.h"    // internal::ChunkSizeScan: analyze()'s counting passes
-#include "chunk/internal/pmp_chunk.h"          // CHUNK_PMP_MAX_THREADS (write_table's re-chunk cost)
-#include "chunk/internal/rechunk_cost_model.h" // rechunk_cost_ms, rechunk_is_worth_it
-#include "chunk/print.h"                       // shrink_array::println
-#include "chunk/log.h"                         // CHUNK_LOG (log(): channel advisor)
-#include "chunk/internal/chunk_traits.h"       // has_motif_state_v (pattern::Array: the motif rows)
+#include "fast_allocators/internal/format_lib.h" // fmtlib::format (write_table's lines)
+#include "chunk/internal/chunk_size_scan.h"      // internal::ChunkSizeScan: analyze()'s counting passes
+#include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_MAX_THREADS (write_table's re-chunk cost)
+#include "chunk/internal/rechunk_cost_model.h"   // rechunk_cost_ms, rechunk_is_worth_it
+#include "chunk/print.h"                         // shrink_array::println
+#include "chunk/log.h"                           // CHUNK_LOG (log(): channel advisor)
+#include "chunk/internal/chunk_traits.h"         // has_motif_state_v (pattern::Array: the motif rows)
 
 namespace shrink_array
 {
@@ -265,21 +265,22 @@ struct ChunkSizeAdvisor
     template <typename Out>
     static void write_table(const ChunkSizeReport& rep, const char* name, Out&& out)
     {
-        out(std::format("── ChunkSizeAdvisor [{}] current S={}, meta={:.1f} B/chunk ──", name, rep.current_size,
-                        rep.meta_bytes));
+        out(fast_alloc::fmtlib::format("── ChunkSizeAdvisor [{}] current S={}, meta={:.1f} B/chunk ──", name,
+                                       rep.current_size, rep.meta_bytes));
         for (std::size_t i = 0; i < rep.table.size(); ++i)
         {
             const auto& row = rep.table[i];
-            out(std::format("   S={:5} : chunks={:9}  mat={:9} ({:5.1f}%)  mem={:9.2f} Mo {}{}{}{}", row.size,
-                            static_cast<long long>(row.n_chunks), static_cast<long long>(row.mat),
-                            row.n_chunks != 0 ? 100. * static_cast<double>(row.mat) / static_cast<double>(row.n_chunks)
-                                              : 0.,
-                            row.mem_bytes / (1024. * 1024.), row.exact ? "" : "~",
-                            row.motif != 0 ? std::format("  motif={}", static_cast<long long>(row.motif)) : "",
-                            static_cast<int>(i) == rep.cur ? " <- current" : "",
-                            static_cast<int>(i) == rep.best ? "  ** BEST **" : ""));
+            out(fast_alloc::fmtlib::format(
+                "   S={:5} : chunks={:9}  mat={:9} ({:5.1f}%)  mem={:9.2f} Mo {}{}{}{}", row.size,
+                static_cast<long long>(row.n_chunks), static_cast<long long>(row.mat),
+                row.n_chunks != 0 ? 100. * static_cast<double>(row.mat) / static_cast<double>(row.n_chunks) : 0.,
+                row.mem_bytes / (1024. * 1024.), row.exact ? "" : "~",
+                row.motif != 0 ? fast_alloc::fmtlib::format("  motif={}", static_cast<long long>(row.motif)) : "",
+                static_cast<int>(i) == rep.cur ? " <- current" : "",
+                static_cast<int>(i) == rep.best ? "  ** BEST **" : ""));
         }
-        out(std::format("   estimated gain best vs current : {:.2f} Mo", rep.best_gain_bytes() / (1024. * 1024.)));
+        out(fast_alloc::fmtlib::format("   estimated gain best vs current : {:.2f} Mo",
+                                       rep.best_gain_bytes() / (1024. * 1024.)));
 
         // Re-chunk cost, when best != current: gain (bytes) and cost (ms) are
         // shown side by side. The constants are hardware specific
@@ -293,8 +294,8 @@ struct ChunkSizeAdvisor
             // Thresholds of the printed hint only, not of a decision:
             // >= 1 Mo gained and <= 50 ms spent reads as clearly worth it.
             const bool worth = rechunk_is_worth_it(gain_bytes, cost_ms, std::size_t{1} << 20U, 50.0);
-            out(std::format("   estimated re-chunk cost       : {:.3f} ms  ({})", cost_ms,
-                            worth ? "worth it" : "marginal"));
+            out(fast_alloc::fmtlib::format("   estimated re-chunk cost       : {:.3f} ms  ({})", cost_ms,
+                                           worth ? "worth it" : "marginal"));
         }
     }
 };

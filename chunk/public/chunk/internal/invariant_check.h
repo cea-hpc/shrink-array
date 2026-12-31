@@ -18,15 +18,15 @@
 
 
 #include <cstddef>         // std::size_t
-#include <format>          // std::format, std::format_string
 #include <string>          // std::string (value_repr)
 #include <string_view>     // std::string_view
 #include <utility>         // std::forward
 #include <source_location> // std::source_location
 
-#include "chunk/config.h"                   // build_config
-#include "chunk/log.h"                      // logging: fmt_arg, format_message; CHUNK_LOG
-#include "fast_allocators/internal/fatal.h" // logging::fatal_report: the report itself
+#include "fast_allocators/internal/format_lib.h" // fmtlib::format, fmtlib::format_string
+#include "chunk/config.h"                        // build_config
+#include "chunk/log.h"                           // logging: fmt_arg, format_message; CHUNK_LOG
+#include "fast_allocators/internal/fatal.h"      // logging::fatal_report: the report itself
 
 namespace shrink_array
 {
@@ -39,7 +39,7 @@ namespace shrink_array
 template <typename V>
 std::string value_repr(const V& value)
 {
-    return std::format("{}", logging::detail::fmt_arg(value));
+    return fast_alloc::fmtlib::format("{}", logging::detail::fmt_arg(value));
 }
 
 namespace internal
@@ -69,8 +69,8 @@ namespace internal
  * still says what it is.
  */
 template <typename... Args>
-[[noreturn]] void invariant_failed(const std::source_location&                           loc,
-                                   std::format_string<logging::detail::FmtArgT<Args>...> fmt,
+[[noreturn]] void invariant_failed(const std::source_location&                                          loc,
+                                   fast_alloc::fmtlib::format_string<logging::detail::FmtArgT<Args>...> fmt,
                                    Args&&... args) noexcept
 {
     char              msg[logging::line_max];

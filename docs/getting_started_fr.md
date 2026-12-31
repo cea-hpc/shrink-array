@@ -40,7 +40,7 @@ cas réel.
 
 Avec Spack, la recette est dans le dépôt : voir [le README](../README_fr.md#installer)
 (`spack install shrink-array`). Depuis les sources, avec un compilateur C++20 (essayé avec
-GCC 13 et 14 et Clang 18 ; les scripts de compilation couvrent aussi oneAPI, AOCC et NVHPC ;
+GCC 13 et 14 et Clang 18 ; GCC 12 pour la bibliothèque seule, avec {fmt}, voir le README ; les scripts de compilation couvrent aussi oneAPI, AOCC et NVHPC ;
 la branche `cpp23` demande le C++23, GCC 14 ou Clang 18, ou plus récents) et CMake ≥ 3.20 (et les
 en-têtes de bzip2, `libbz2-dev` ou `bzip2-devel`, pour le banc, sauf avec
 `-DSHRINK_ARRAY_BUILD_EXAMPLES=OFF`) :

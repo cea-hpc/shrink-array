@@ -29,6 +29,8 @@ if (CHUNK_OMP)
 endif ()
 # Threads::Threads, linked PUBLIC by every variant (see chunk_add_variant).
 find_package(Threads REQUIRED)
+# SHRINK_NEEDS_FMT: {fmt} where the standard library has no <format> (GCC 12).
+include(${PROJECT_SOURCE_DIR}/cmake/shrink_format.cmake)
 
 # CHUNK_STD_ALLOC: declared in the top-level CMakeLists.txt.
 # Pure reads re-checked against the reclaim epoch instead of announced (read_reclaim.h).
@@ -691,6 +693,11 @@ function(chunk_add_variant target_name variant_define size is_dyn)
   # shrink_bench failed to link. PUBLIC, so every consumer links it.
   target_link_libraries(${target_name} PUBLIC Threads::Threads)
 
+  # PUBLIC: the headers include it (fast_allocators/internal/format_lib.h).
+  if (SHRINK_NEEDS_FMT)
+    target_link_libraries(${target_name} PUBLIC fmt::fmt-header-only)
+  endif()
+
   target_include_directories(${target_name}
           PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
           $<BUILD_INTERFACE:${CHUNK_GENERATED_INCLUDE_DIR}>
@@ -880,6 +887,7 @@ if (CHUNK_STD_ALLOC)
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/append_text.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/env_parse.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/fatal.h
+                ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/format_lib.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/log_core.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_diagnostics.h
                 ${PROJECT_SOURCE_DIR}/fast_allocators/public/fast_allocators/internal/os_memory.h

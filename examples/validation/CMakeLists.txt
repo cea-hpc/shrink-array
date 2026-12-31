@@ -990,7 +990,10 @@ endfunction()
 # alone (header only, no variant, no library): get/set against
 # std::vector<bool>, the word scans, and concurrent writes to neighbouring
 # bits of one word through the atomic read-modify-write.
-validation_standalone(bit_words_validation THREADS INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public)
+# fast_allocators/public: format_lib.h, which print.h includes.
+validation_standalone(bit_words_validation THREADS
+                      INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
+                               ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- chunk_index_sample_validation: the chunk sample of the compression-residual
 # messages (chunk_index_sample.h) alone, header only: the text, the "(+N more)",

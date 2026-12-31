@@ -71,6 +71,11 @@ the tag's checksum to the recipe.
   site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
 - `check_int64`, a source check: the library's 64-bit integers are `std::int64_t`, not `long`, which
   has 32 bits on Windows. The CI also compiles the library as where the two types differ.
+- GCC 12 builds the library (not the examples nor the harnesses, which need GCC 13). Its standard
+  library has no `<format>`: {fmt} 8.1 or later replaces it, header-only, there and only there
+  (`fast_allocators/internal/format_lib.h`); an installed package asks for it (`find_dependency`).
+  The CI builds and installs the library with GCC 12. GCC 11 stays out: its `std::vector` cannot be
+  constant-initialised, which the library's static objects rely on.
 
 ### Changed
 

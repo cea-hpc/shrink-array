@@ -295,9 +295,8 @@ jobs:
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
 
-  # The oldest compilers the library says it builds with (README, the Spack
-  # recipe's conflicts): GCC 13 and Clang 18, both in ubuntu-24.04's own
-  # archive. Every other job is gcc 14 or newer and clang 23: a C++20 construct
+  # The oldest compilers the harnesses build with: GCC 13 and Clang 18, both in
+  # ubuntu-24.04's own archive (GCC 12 builds the library alone: ci.yml). Every other job is gcc 14 or newer and clang 23: a C++20 construct
   # the old front ends lack would only be seen by a user.
   oldest-compilers:
     name: x86-64, ${{ matrix.name }}, OpenMP

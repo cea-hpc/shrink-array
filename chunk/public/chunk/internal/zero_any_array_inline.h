@@ -22,7 +22,6 @@
 #include <memory>        // std::make_shared (set_compress_only)
 #include <span>          // std::span (compress_only_values)
 #include <array>         // std::array (the residual's sample)
-#include <format>        // std::format (print_type_name)
 #include <iostream>      // std::cout (print_type_name)
 #include <string_view>   // std::string_view (the residual's kind)
 #include <string>        // the type name in print_type_name
@@ -34,6 +33,7 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
+#include "fast_allocators/internal/format_lib.h"        // fmtlib::format (print_type_name)
 #include "chunk/phases.h"                               // compress_all
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
