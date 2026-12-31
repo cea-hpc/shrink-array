@@ -140,6 +140,28 @@ struct TeamCtx
     DynSlot& enter_dynamic(int rank, std::uint64_t& seq) noexcept;
 };
 
+/// @brief Say which exception left a region's body, then std::terminate(). Called from its handler.
+[[noreturn]] void exception_left_region() noexcept;
+
+/**
+ * @brief Run @p body, a thread's share of a region; an exception that leaves it ends the program.
+ * @details As OpenMP: the other threads of the team may wait for this one at a barrier, and
+ *          their exceptions could not be merged. The same for a team of one, so that a program does
+ *          not catch at one thread, or on a short loop, what ends it at eight.
+ */
+template <typename Body>
+void run_region_body(Body&& body) noexcept
+{
+    try
+    {
+        body();
+    }
+    catch (...)
+    {
+        exception_left_region();
+    }
+}
+
 /**
  * @brief The process-wide workers: worker k runs rank k + 1 of every team
  *        of more than k + 1 threads.
@@ -251,6 +273,8 @@ inline void static_block(long long n, int nt, int rank, long long& b, long long&
  *          thread holding the library's cold-path lock (an array built or
  *          re-chunked outside a region) would otherwise wait for the pool while
  *          a member of the team holding it waits for that lock.
+ *          An exception that leaves @p body ends the program at any team size,
+ *          one included (run_region_body()).
  *          With a TeamLauncher set (set_team_launcher(), the TBB adaptor),
  *          the workers are that runtime's tasks: the team may be smaller
  *          than @p nt, down to one (Pool::try_run_launched()).
@@ -261,9 +285,13 @@ void open_team(bool on, int nt, Body& body)
     const auto& s      = tls();
     const auto  serial = [&body]
     {
-        const FrameGuard frame(nullptr, 0, 1);
-        TeamT            t(nullptr, 0);
-        body(t);
+        run_region_body(
+            [&body]
+            {
+                const FrameGuard frame(nullptr, 0, 1);
+                TeamT            t(nullptr, 0);
+                body(t);
+            });
     };
     // In a team already: the pool runs it, and its mutex may be this thread's
     // own (rank 0), which must not try to lock it again.

@@ -156,7 +156,10 @@ the elements are then unchanged. `reclaim_second_values()` throws it, with nothi
 own per-chunk tables cannot be allocated; the array then keeps its elements, its size and its
 capacity. Shrinking does not throw. `rechunk_to()` throws it too, the array keeping its elements,
 its size and its chunk size (an empty array may lose its reserved capacity); a re-chunk decided by
-`RechunkDecider` is given up instead, with a warning.
+`RechunkDecider` is given up instead, with a warning. **An exception must not leave the body of a
+parallel region**, `parallel_phase()` included: the program stops, with any number of threads, one
+included, as OpenMP does; catch it inside the body. In a serial build it reaches the caller. The
+body of `shrink_array::tbb::parallel_for()` may throw: oneTBB hands the exception to the caller.
 
 ## 4. The write proxy
 

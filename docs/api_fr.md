@@ -162,7 +162,11 @@ rien libéré. `resize()`, `reserve()`, `push_back()` et les constructeurs lève
 les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
 et sa capacité. Réduire un tableau ne lève pas d'exception. `rechunk_to()` la lève aussi, le tableau
 gardant ses éléments, sa taille et sa taille de chunk (un tableau vide peut perdre la capacité
-réservée) ; un rechunk décidé par `RechunkDecider` est abandonné, avec un avertissement.
+réservée) ; un rechunk décidé par `RechunkDecider` est abandonné, avec un avertissement. **Une
+exception ne doit pas sortir du corps d'une région parallèle**, `parallel_phase()` comprise : le
+programme s'arrête, quel que soit le nombre de threads, un seul compris, comme avec OpenMP ; il faut
+l'attraper dans le corps. Dans un build série elle arrive à l'appelant. Le corps de
+`shrink_array::tbb::parallel_for()` peut lever une exception : oneTBB la transmet à l'appelant.
 
 ## 4. Le proxy d'écriture
 

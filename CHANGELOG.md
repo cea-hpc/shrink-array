@@ -105,6 +105,11 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()`, stop the program with a message, in every build, as with OpenMP. They
   gave wrong values without one (`zero`) or a segfault. Threads that write there one after the
   other hand over with `finalize_parallel_phase()`, or by exiting (`foreign_threads_validation`).
+- Std backend: an exception that leaves the body of a parallel region or loop stops the program at any
+  team size, with a message that gives its text. With one thread, or on a loop too short for a team,
+  it reached the caller: a program could catch at one thread what ended it at eight. OpenMP already
+  stopped in both cases; a serial build still hands the exception to the caller
+  (`exceptions_validation`).
 
 ### Fixed
 
