@@ -46,7 +46,8 @@
 // process's first: the highest rank seen never goes down).
 //
 // OpenMP builds only (the std backend's application phase guards its passes
-// whatever the bound; a serial build has no second thread): 77 elsewhere, and
+// whatever the bound; a serial build has no second thread), and not with
+// CHUNK_PHASES=between, where no pass runs inside a region: 77 elsewhere, and
 // when the runtime gives the region one thread.
 //
 // Exit 0 = the write survived, 1 = it was lost or the scenario was not
@@ -63,7 +64,7 @@
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
-#include "chunk/config.h"                // build_config::use_openmp
+#include "chunk/config.h"                // build_config::use_openmp, chunk_config::embedded_compression
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
 #include "chunk/print.h"                 // shrink_array::println
 
@@ -241,6 +242,13 @@ int run_body(int argc, char** argv)
     if constexpr (!build_config::use_openmp)
     {
         println("=== late_rank_pass_validation [variant = {}]: OpenMP builds only, skipped ===", variant_name());
+        return 77;
+    }
+    else if constexpr (!chunk_config::embedded_compression)
+    {
+        println(
+            "=== late_rank_pass_validation [variant = {}]: no pass inside a region (CHUNK_PHASES=between), skipped ===",
+            variant_name());
         return 77;
     }
     else

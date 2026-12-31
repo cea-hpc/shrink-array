@@ -107,6 +107,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `CHUNK_PHASES=between`, check builds: a write that overlaps the destruction of a shared array or a new
+  second value inside a region stops the program, as in the other modes. The direct write path of
+  that mode did not test it.
 - `CHUNK_STD_ALLOC=ON`: the chunks' buffers are aligned on the element type. They were on 32 bytes
   whatever the type, too little for `alignas(64)` and above: undefined behaviour, and a stop in the
   check builds. The default allocator was right (`overaligned_validation`).
