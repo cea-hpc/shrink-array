@@ -100,6 +100,10 @@ the tag's checksum to the recipe.
   inside a region, during such a destruction, `Runtime::force_compression()` or
   `zero_or_value`'s `set_second_value()` with a new value; two threads ending the phase at once;
   `import_chunk()` past the last chunk or without data (`contract_checks_validation`).
+- Std backend: two application threads that write outside any phase, without
+  `begin_parallel_phase()`, stop the program with a message, in every build, as with OpenMP. They
+  gave wrong values without one (`zero`) or a segfault. Threads that write there one after the
+  other hand over with `finalize_parallel_phase()`, or by exiting (`foreign_threads_validation`).
 
 ### Fixed
 

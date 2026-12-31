@@ -297,7 +297,7 @@ inline void chunk_pmp_set_max_active_levels(int levels) noexcept
     ::fast_alloc::pmp::set_max_active_levels(levels);
 }
 
-// ── One host thread outside the regions (OpenMP builds) ──────────────────────
+// ── One host thread outside the regions and phases ───────────────────────────
 // Outside a parallel region omp_get_thread_num() is 0 on EVERY thread, so the
 // driving thread and an application std::thread both index rank 0's structures
 // (allocator pools, deferred queue, candidate list), which nothing locks. Four
@@ -312,6 +312,15 @@ inline void chunk_pmp_set_max_active_levels(int levels) noexcept
 // level 0 meanwhile stops the program, in every build. Not seen: a thread whose
 // cache was filled inside a region and which then writes at level 0 (the master),
 // while one other thread writes at level 0 -- the second of such a pair is seen.
+//
+// Std backend: the same outside a phase. An application thread has a rank of its own
+// there, but without begin_parallel_phase() the library takes itself for serial: a
+// compression pass reads the lists of every rank, and the workers of its teams take
+// ranks application threads hold. Three std::threads writing an array each gave
+// wrong values without a message (zero), a segfault (the two others). A thread keeps
+// its cached rank from one phase to the next, so the claim is not at the cache's fill but
+// where a write takes a buffer or queues its chunk (chunk_host_write_claim()). Not seen: a
+// thread that writes without begin_parallel_phase() while a phase is open.
 namespace internal
 {
 /// The thread holding level 0 (an address of its own), or null.
@@ -346,6 +355,50 @@ inline void chunk_level0_release() noexcept
     internal::g_level0_holder.store(nullptr, std::memory_order_release);
 }
 
+namespace internal
+{
+/// @brief The calling thread takes level 0 until a phase boundary or its exit.
+/// @return false when another live thread holds it.
+[[nodiscard]] inline bool level0_take() noexcept
+{
+    thread_local const Level0Release release; // gives level 0 back at the thread's exit
+    (void)&release;
+    const void* const me  = level0_thread_id();
+    const void*       cur = g_level0_holder.load(std::memory_order_acquire);
+    return cur == me || (cur == nullptr && g_level0_holder.compare_exchange_strong(cur, me, std::memory_order_acq_rel));
+}
+
+/// @brief chunk_host_write_claim()'s slow path: level 0 is not the calling thread's yet.
+[[gnu::noinline, gnu::cold]] inline void claim_host_write() noexcept
+{
+    if (!level0_take())
+    {
+        CHUNK_INVARIANT_FAILED(
+            "[PHASE PROTOCOL] two host threads use the arrays at once outside any phase: this thread writes "
+            "while another live thread has written since the last phase boundary, and no phase is open. The "
+            "library is serial there: its compression passes and its teams would use the structures of both. "
+            "Every thread that writes calls begin_parallel_phase() before its first write, and one thread "
+            "calls finalize_parallel_phase() once they have stopped (chunk/phases.h, docs/api.md). Threads "
+            "that write one after the other hand over at a phase boundary: finalize_parallel_phase().");
+    }
+}
+} // namespace internal
+
+/// @brief Std backend: a write takes a buffer or queues its chunk. Outside any phase, the
+///        calling thread must be the only one to write since the last phase boundary: stops
+///        the program otherwise. Nothing with the other backends (chunk_level0_claim()).
+inline void chunk_host_write_claim() noexcept
+{
+    if constexpr (::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads)
+    {
+        if (!::fast_alloc::pmp::in_parallel() &&
+            internal::g_level0_holder.load(std::memory_order_relaxed) != internal::level0_thread_id()) [[unlikely]]
+        {
+            internal::claim_host_write();
+        }
+    }
+}
+
 /// @brief The calling thread takes a rank outside any region: it takes level 0,
 ///        or stops the program if another live thread holds it (OpenMP builds).
 inline void chunk_level0_claim() noexcept
@@ -356,16 +409,7 @@ inline void chunk_level0_claim() noexcept
         {
             return;
         }
-        thread_local internal::Level0Release release; // gives level 0 back at the thread's exit
-        (void)&release;
-        const void* const me  = internal::level0_thread_id();
-        const void*       cur = internal::g_level0_holder.load(std::memory_order_acquire);
-        if (cur == me ||
-            (cur == nullptr && internal::g_level0_holder.compare_exchange_strong(cur, me, std::memory_order_acq_rel)))
-        {
-            return;
-        }
-        if (cur != me) [[unlikely]]
+        if (!internal::level0_take()) [[unlikely]]
         {
             CHUNK_INVARIANT_FAILED(
                 "[PHASE PROTOCOL] two host threads use the arrays at once outside any parallel region: this "
@@ -527,6 +571,9 @@ inline void chunk_pmp_set_max_active_levels(int) noexcept {}
 
 /// @copydoc chunk_level0_release -- serial build: no host threads to tell apart.
 inline void chunk_level0_release() noexcept {}
+
+/// @copydoc chunk_host_write_claim -- serial build: no host threads to tell apart.
+inline void chunk_host_write_claim() noexcept {}
 
 /// @brief Serial build: the calling thread's rank, always 0.
 inline int get_thr_rank_fast() noexcept

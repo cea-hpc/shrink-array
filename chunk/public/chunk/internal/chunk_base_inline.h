@@ -336,6 +336,8 @@ T* ChunkAllocPolicy<T, Derived, true>::allocate_chunk_internal(int        thr_ra
     const auto& self = static_cast<const Derived&>(*this);
     T*          values_loc;
 
+    chunk_host_write_claim(); // std backend: one writer at a time outside the phases
+
     // Do not index the reuse list directly: it is not always sized (fast-alloc
     // builds, a geometry born from a re-chunk); find_reuse_list() answers nullptr.
     //

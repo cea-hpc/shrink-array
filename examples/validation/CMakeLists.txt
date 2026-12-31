@@ -734,7 +734,7 @@ foreach(_geom IN LISTS _rt_geometries)
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
       elseif (_h MATCHES "^(foreign_threads|nan_check|stale_proxy)_validation$")
-        # 77 = skipped: foreign_threads outside OpenMP builds, nan_check without
+        # 77 = skipped: foreign_threads in a serial build, nan_check without
         # CHUNK_DO_CHECK, stale_proxy outside check builds.
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
         set_property(TEST ${_base}_1thr PROPERTY SKIP_RETURN_CODE 77)

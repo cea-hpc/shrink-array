@@ -260,7 +260,9 @@ values never come out wrong without a message.
 
 The application's own threads (`std::thread`, TBB) need the std backend (`CHUNK_THREADS=std`):
 every thread that writes calls `begin_parallel_phase()` before its first write, and one thread
-calls `finalize_parallel_phase()` once they have stopped. `shrink_array::tbb::parallel_for`
+calls `finalize_parallel_phase()` once they have stopped. Outside a phase one thread at a time
+writes: a second one, before a phase boundary or the first one's exit, stops the program, in every
+build. `shrink_array::tbb::parallel_for`
 makes both calls for a TBB loop; the header is installed with the others, and the program links
 TBB itself (the library does not). Its first call also gives the library's own teams (the flush
 and compression pass of `finalize_parallel_phase()`, a re-chunk, a parallel initialisation) to

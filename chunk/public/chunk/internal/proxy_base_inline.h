@@ -161,6 +161,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate([[maybe_unused]] auto& ve
             {
                 inc_chunk_mark_ok<ChunkT>();
             }
+            chunk_host_write_claim(); // std backend: one writer at a time outside the phases
             internal::ArrayUsers<ChunkT>::note(array_id_, get_thr_rank_fast());
             push_candidate(vec_tuple, &chunk_, chunk_index_, array_id_, this->candidate_elems());
         }
@@ -236,6 +237,7 @@ void ProxyBase<Derived, T, ChunkT>::queue_as_candidate() const
                     }
                 }
 
+                chunk_host_write_claim(); // std backend: one writer at a time outside the phases
                 internal::ArrayUsers<ChunkT>::note(array_id_, thr);
                 push_candidate(vec, &chunk_, chunk_index_, array_id_, this->candidate_elems());
                 if constexpr (IsZeroOrValue<ChunkTemplateOf<ChunkT>::template type, T>)
