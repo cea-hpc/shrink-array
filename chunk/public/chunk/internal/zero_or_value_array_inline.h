@@ -135,7 +135,7 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
             }
             if (known || !CHUNK_PMP_IN_PARALLEL_REGION)
             {
-                this->size_policy_.set_own_size(birth);
+                this->size_policy_.set_size(birth);
             }
         }
     }

@@ -114,6 +114,8 @@ the tag's checksum to the recipe.
   a stop in the check builds. It took a write deferred at that moment, by a compression pass on the
   same chunk. The thread now replays its own only (`array_id_reuse_validation`). Found by the stress
   tests.
+- `a.set_chunk_size(n)` on an empty array no longer changes the size the arrays built after it are born
+  at, `set_active_chunk_size()`'s, as `docs/api.md` said.
 - `CHUNK_THREAD_CAPACITY`: a value that is not entirely a number (`300abc`) is refused by the std
   backend's rank registry too, which took the 300; a negative one is warned about. The variable is
   read once, with one warning.

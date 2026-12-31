@@ -57,8 +57,8 @@ namespace shrink_array
 //   * t_active_chunk_size : per-thread, set by the write/resize paths from the
 //     owning array before an allocation, which picks the allocator of that size.
 // Frees need neither: a slab block stores a back-pointer to its allocator.
-// Atomic: an array built by a thread of a region reads it while set_chunk_size() on
-// another thread's empty array writes it.
+// Atomic: an array built by one thread reads it while another one may write it
+// (set_active_chunk_size()).
 inline std::atomic<unsigned int> g_active_chunk_size = static_chunk_size;
 inline thread_local unsigned int t_active_chunk_size = 0; // 0 = "unset, use global"
 // Set around rechunk_to()'s temporary, which the refill needs born at exactly
@@ -349,7 +349,7 @@ class DynamicChunkSize
     /// @brief Starts at the process-wide active size, read once.
     DynamicChunkSize() noexcept
     {
-        set_own_size(g_active_chunk_size.load(std::memory_order_relaxed));
+        set_size(g_active_chunk_size.load(std::memory_order_relaxed));
     }
 
     /// @brief Elements per chunk.
@@ -378,12 +378,10 @@ class DynamicChunkSize
     template <typename I>
     [[nodiscard]] I offset_of(I index) const noexcept;
 
-    /// @brief Set a new geometry at run time, and make it the process-wide
-    ///        active size. @p size: a power of two or a multiple of 64.
+    /// @brief Set this geometry, and no other: the process-wide active size, which the
+    ///        next arrays are born at, is set_active_chunk_size()'s alone.
+    ///        @p size: a power of two or a multiple of 64.
     void set_size(unsigned int size) noexcept;
-    /// @brief Set this geometry only: the process-wide active size is left alone
-    ///        (an array of packed bits born larger). @p size: as set_size().
-    void set_own_size(unsigned int size) noexcept;
 
   private:
     unsigned int  size_        = 0;
