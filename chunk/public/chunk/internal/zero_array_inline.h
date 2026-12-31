@@ -23,11 +23,11 @@
 #include <cstddef>   // std::size_t
 #include <ostream>   // std::ostream
 
-#include "chunk/internal/type_state_registry.h"         // ensure_manager, from create
+#include "chunk/internal/type_state_registry.h"         // ensure_manager's body (array_chunk_base calls it)
 #include "chunk/zero_array.h"                           // zero::Array, the class these bodies belong to
 #include "chunk/internal/chunk_stats.h"                 // inc_chunk_* (CHUNK_STATS)
 #include "chunk/internal/chunk_stats_printer.h"         // print_formatted_chunk_stats
-#include "chunk/internal/type_state.h"                  // per-size free lists, candidate filter
+#include "chunk/internal/type_state.h"                  // TypeState, through Manager: candidate lists, counts
 #include "chunk/phases.h"                               // compress_all
 #include "chunk/internal/pmp_chunk.h"                   // CHUNK_PMP_*, pmp::parallel_sum
 #include "chunk/internal/pool_ledger.h"                 // CHUNK_LEDGER_PARK / DISCARD
