@@ -50,9 +50,20 @@
  *          would keep pointers into the chunk list it reallocates, and flags in
  *          the row it replaces.
  *
+ *          The same array DESTROYED under `omp single`, and another built in its
+ *          place: the lists of every rank must lose its chunks before they are
+ *          freed, and keep those of a second array, which the team goes on
+ *          writing. And the misuse, in a child process: a rank that writes
+ *          while another tears a shared array down stops a check build
+ *          (internal::ExclusiveStep).
+ *
  *          Each case checks every element. A hang shows as the ctest timeout.
  */
 
+#include <atomic>      // std::atomic
+#include <memory>      // std::unique_ptr, std::make_unique
+#include <string>      // std::string
+#include <thread>      // std::this_thread::yield
 #include <type_traits> // std::conditional_t
 #include <utility>     // std::as_const
 
@@ -66,8 +77,9 @@
 #include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS, CHUNK_PMP_THREAD_RANK
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "validation_harness.h" // run() is called by validation_driver.cpp
-#include "validation_variant.h" // Array, variant_name
+#include "chunk/internal/exclusive_step.h" // ExclusiveStep (the misuse case)
+#include "validation_harness.h"            // run_self; run() is called by validation_driver.cpp
+#include "validation_variant.h"            // Array, variant_name
 
 namespace validation::region_storage_validation
 {
@@ -272,6 +284,133 @@ long shared_resized_under_single(int count, int new_count)
     return bad + mismatches(shared, 0, new_count, 0.0);
 }
 
+/// @brief Two shared arrays of @p count elements, each written then zeroed by the
+///        team (every rank has queued chunks of both). One is destroyed under
+///        `omp single`, and a third one built there, which may take its memory
+///        and its array_id; the team then writes the two that are left.
+/// @return the wrong elements.
+long shared_destroyed_under_single(int count)
+{
+    Arr  kept(count);
+    auto doomed = std::make_unique<Arr>(count);
+    auto fresh  = std::unique_ptr<Arr>();
+#pragma omp parallel
+    {
+        if constexpr (build_config::needs_explicit_phases)
+        {
+            begin_parallel_phase();
+        }
+        for (const double v : {1.0, 0.0})
+        {
+#pragma omp for schedule(static)
+            for (int i = 0; i < count; ++i)
+            {
+                kept[i]      = v;
+                (*doomed)[i] = v;
+            }
+        }
+#pragma omp single
+        {
+            doomed.reset(); // a sequential point: the team is at this single's barrier
+            fresh = std::make_unique<Arr>(count);
+        }
+#pragma omp for schedule(static)
+        for (int i = 0; i < count; ++i)
+        {
+            kept[i]     = work_value(0, 0, i);
+            (*fresh)[i] = work_value(0, 1, i);
+        }
+    }
+    if constexpr (build_config::needs_explicit_phases)
+    {
+        finalize_parallel_phase();
+    }
+    long bad = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        bad += static_cast<double>(std::as_const(kept)[i]) != work_value(0, 0, i);
+        bad += static_cast<double>(std::as_const(*fresh)[i]) != work_value(0, 1, i);
+    }
+    return bad;
+}
+
+/// @brief The child of the misuse case: one thread is inside the teardown of a
+///        shared array while the other writes. Must not return.
+/// @return 77 when the region got one thread, 1 when nothing stopped the write.
+int write_during_shared_teardown()
+{
+    using Step = shrink_array::internal::ExclusiveStep<Arr::ChunkType>;
+    Arr               arr(100000);
+    std::atomic<bool> tearing{false};
+    std::atomic<bool> written{false};
+    int               team = 1;
+#pragma omp parallel num_threads(2)
+    {
+        if constexpr (build_config::needs_explicit_phases)
+        {
+            begin_parallel_phase();
+        }
+#pragma omp single
+        team = CHUNK_PMP_NUM_THREADS;
+        if (team == 2 && CHUNK_PMP_THREAD_RANK == 0)
+        {
+            const Step scope("the destruction of a shared array");
+            tearing.store(true);
+            while (!written.load())
+            {
+                std::this_thread::yield();
+            }
+        }
+        else if (team == 2)
+        {
+            while (!tearing.load())
+            {
+                std::this_thread::yield();
+            }
+            for (const double v : {1.0, 0.0})
+            {
+                for (int i = 0; i < 1024; ++i)
+                {
+                    arr[i] = v;
+                }
+            }
+            written.store(true);
+        }
+    }
+    println("[misuse] {}", team == 2 ? "the write went through" : "one thread: skipped");
+    return team == 2 ? 1 : 77;
+}
+
+/// @brief The misuse case: the child must stop on the invariant. @return 1 if it does not.
+int check_misuse_stops(const char* self)
+{
+    if constexpr (!build_config::any_check || !build_config::use_openmp)
+    {
+        println("[{}/region-storage] note: misuse case skipped (no check, or no OpenMP)", variant_name());
+        return 0;
+    }
+    else
+    {
+        validation::ProcessOptions opt;
+        opt.timeout_s                         = 60;
+        opt.no_core                           = true;
+        const validation::ProcessResult child = validation::run_self(self, {"--misuse"}, opt);
+        if (child.exited && child.code == 77)
+        {
+            return 0;
+        }
+        const bool ok =
+            child.stopped() && !child.timed_out && child.output.contains("while rank 0 is in the destruction");
+        println("[{}/region-storage] write during a shared teardown : {}", variant_name(),
+                ok ? "ok, stopped" : "FAIL, not stopped by the invariant");
+        if (!ok)
+        {
+            println("---- child output (status {}) ----\n{}", child.shell_status(), child.output.c_str());
+        }
+        return ok ? 0 : 1;
+    }
+}
+
 int report(const char* what, int count, long bad)
 {
     println("[{}/region-storage] {:<22} n={:7} : {}", variant_name(), what, count, bad ? "FAIL" : "ok");
@@ -284,9 +423,13 @@ int report(const char* what, int count, long bad)
 
 } // namespace
 
-int run(int /*argc*/, char** /*argv*/)
+int run(int argc, char** argv)
 {
     Runtime::init(true);
+    if (argc > 1 && std::string(argv[1]) == "--misuse")
+    {
+        return write_during_shared_teardown();
+    }
     println("=== region_storage_validation [variant = {}]  threads={} ===", variant_name(), CHUNK_PMP_MAX_THREADS);
 
     int fails = 0;
@@ -363,7 +506,10 @@ int run(int /*argc*/, char** /*argv*/)
 
         fails += report("shared, grown in single", count, shared_resized_under_single(count, 4 * count));
         fails += report("shared, shrunk in single", count, shared_resized_under_single(count, count / 4));
+        fails += report("shared, destroyed", count, shared_destroyed_under_single(count));
     }
+
+    fails += check_misuse_stops(argv[0]);
 
     println("{}", fails ? "region_storage_validation: FAILED" : "region_storage_validation: OK");
     return fails ? 1 : 0;

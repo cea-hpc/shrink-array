@@ -161,8 +161,20 @@ int run_shrunk(const char* type)
         arr[i] = uniform;
     }
     run_empty_phase();
+    int fails = 0;
+    if constexpr (!build_config::threaded && chunk_config::use_zero)
+    {
+        // Serial zero: the last write compresses, no pass is needed.
+        arr.assign(count, uniform_value<T>() + T{1});
+        arr.resize(shrunk);
+        for (int i = 0; i < shrunk; ++i)
+        {
+            arr[i] = T{};
+        }
+        fails += check("zero up to the new size, no compress(): buffers", arr.written_chunk_count(), 0);
+    }
     arr.compress();
-    int fails = check("uniform up to the new size, compress(): buffers", arr.written_chunk_count(), 0);
+    fails += check("uniform up to the new size, compress(): buffers", arr.written_chunk_count(), 0);
     arr.resize(count);
     long bad = 0;
     for (int i = 0; i < count; ++i)

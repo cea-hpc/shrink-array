@@ -455,6 +455,8 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @brief Have room for @p new_capacity elements without a further resize().
      * @details A no-op when the capacity covers it; otherwise the storage of a
      *          resize(), size unchanged. New chunks are at the first constant.
+     * @note Not kept as std::vector keeps it: resize(), assign() and clear() bring the
+     *       storage to the size they are given, and give the room reserved beyond it back.
      */
     void reserve(this Derived& self, IndexType new_capacity);
 

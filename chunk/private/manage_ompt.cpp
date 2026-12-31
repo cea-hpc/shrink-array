@@ -35,11 +35,11 @@
 #include <cstdint>     // std::uint64_t
 #include <cstdlib>     // std::getenv (CHUNK_REQUIRE_OMPT)
 #include <cstring>     // std::strlen (the refused callbacks' list)
-#include <format>      // std::format_to_n (the refused callbacks' list)
 #include <string_view> // std::string_view (the CHUNK_REQUIRE_OMPT messages)
 #include <utility>     // std::to_underlying
 
-#include "chunk/config.h"                   // g_ompt_suspended (defined here), chunk_config::is_shrink_enabled
+#include "fast_allocators/internal/format_lib.h" // fmtlib::format_to_n (the same list)
+#include "chunk/config.h"                        // g_ompt_suspended (defined here), chunk_config::is_shrink_enabled
 #include "chunk/phases.h"                   // begin_parallel_phase, finalize_parallel_phase, finalize_barrier_phase
 #include "chunk/internal/pmp_chunk.h"       // g_fast_omp_rank, CHUNK_PMP_IN_PARALLEL_REGION, CHUNK_PMP_MAX_THREADS
 #include "chunk/log.h"                      // CHUNK_LOG, CHUNK_LOG_ALWAYS
@@ -417,7 +417,9 @@ int ompt_initialize(ompt_function_lookup_t lookup, int, ompt_data_t*)
             {
                 all_set                = false;
                 const std::size_t used = std::strlen(g_ompt_refused);
-                *std::format_to_n(g_ompt_refused + used, sizeof g_ompt_refused - used - 1, " {}", name).out = '\0';
+                const auto written     = fast_alloc::fmtlib::format_to_n(g_ompt_refused + used,
+                                                                         sizeof g_ompt_refused - used - 1, " {}", name);
+                *written.out           = '\0';
             }
         };
         set(ompt_callback_parallel_begin, (ompt_callback_t)on_parallel_begin, "parallel_begin");
@@ -429,7 +431,9 @@ int ompt_initialize(ompt_function_lookup_t lookup, int, ompt_data_t*)
     }
     else
     {
-        *std::format_to_n(g_ompt_refused, sizeof g_ompt_refused - 1, " (ompt_set_callback is null)").out = '\0';
+        const auto written =
+            fast_alloc::fmtlib::format_to_n(g_ompt_refused, sizeof g_ompt_refused - 1, " (ompt_set_callback is null)");
+        *written.out = '\0';
         g_ompt_tool_state.store(2, std::memory_order_release);
         CHUNK_LOG(warn, ompt, "ompt_set_callback is null: the chunk library's callbacks are not installed");
     }

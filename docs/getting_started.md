@@ -373,12 +373,15 @@ Where Clang or oneAPI is possible, prefer OMPT.
 **Sequential points.** Everything that rebuilds an array's storage is a sequential point:
 `resize()`, `reserve()`, `push_back()` beyond the capacity, `clear()`, `assign()`, `swap()`,
 copy construction and assignment, `shrink_to_fit()`, `compress()`, `rechunk_to()`, and, for
-`zero_or_value`, `set_second_value()`. One drains the deferred writes and runs a compression
+`zero_or_value`, `set_second_value()`. So is the destruction of an array that several threads
+have written (a work array of one thread is not concerned, see below). One drains the deferred writes and runs a compression
 pass over lists that every array of the element type shares. Call it outside any parallel
 region, or inside one from a single thread while the rest of the team leaves the arrays alone:
 under `omp single` or `omp masked`, or behind a lock of the program's that every other thread
 waits on. Two threads of a region never run sequential points at the same time, and no thread
-writes or reads an array meanwhile. An explicit `make_block_compression()`, `shrink_to_fit()`
+writes or reads an array meanwhile, another array included: `omp single nowait` around the
+destruction of a shared array corrupts memory if the team goes on writing arrays of that element
+type. Check builds stop when they see it happen. An explicit `make_block_compression()`, `shrink_to_fit()`
 and `rechunk_to()` are the exceptions: inside a region they are refused, under `omp single` too.
 For the first two, check builds stop, the others print an error and skip the pass -- there the
 writers' own passes compress, and `shrink_to_fit()` comes after the region. `rechunk_to()`, and

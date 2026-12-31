@@ -75,6 +75,11 @@ the tag's checksum to the recipe.
   site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
 - `check_int64`, a source check: the library's 64-bit integers are `std::int64_t`, not `long`, which
   has 32 bits on Windows. The CI also compiles the library as where the two types differ.
+- GCC 12 builds the library (not the examples nor the harnesses, which need GCC 13). Its standard
+  library has no `<format>`: {fmt} 8.1 or later replaces it, header-only, there and only there
+  (`fast_allocators/internal/format_lib.h`); an installed package asks for it (`find_dependency`).
+  The CI builds and installs the library with GCC 12. GCC 11 stays out: its `std::vector` cannot be
+  constant-initialised, which the library's static objects rely on.
 
 ### Changed
 
@@ -93,9 +98,42 @@ the tag's checksum to the recipe.
   again, gets them in increasing addresses, and its sequential reads keep their speed (`pattern`,
   chunks compressed to motifs: 1.74 against 2.14 ns an element, Ryzen 9900X, 1 thread).
   `pool_accounting_validation` and `pattern_validation` check the order.
+- Documentation: destroying an array that several threads have written is a sequential point, as
+  `clear()` is.
+- Check builds stop, with a message, on contracts that nothing verified: a write by another thread,
+  inside a region, during such a destruction, `Runtime::force_compression()` or
+  `zero_or_value`'s `set_second_value()` with a new value; two threads ending the phase at once;
+  `import_chunk()` past the last chunk or without data (`contract_checks_validation`).
 
 ### Fixed
 
+- `zero::Array`: a compression pass that rank 0 ran before another thread of its team had reached the
+  library was not guarded, and could lose a write that thread made during the pass. It took
+  `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded
+  whenever a parallel region is active (`late_rank_pass_validation`).
+- `a[i] *= v` and `a[i] /= v` on a class element, in the three variants, did nothing when the element
+  equalled `T{}`, as if every `T{}` absorbed a product (a gain whose default is 1 does not), nor when
+  `v` equalled `T(1)`, which is `{1, 0, 0}` for an aggregate `{x, y, z}`. Both are now computed.
+  Integers and floating point were right.
+- `a[i] *= 1` and `a[i] /= 1` with a `std::complex` operand are computed: skipped, they kept the sign
+  of a zero, or an infinity, that `std::complex` arithmetic changes. Found by
+  `differential_validation`, which now also draws `short`, `std::complex` and two classes, the
+  other compound operations, and compound operations by a team.
+- `zero_or_value`: two second values could share one block, and an array read back the other's value.
+  It took a structure without `CHUNK_VALUE_IDENTITY` with a NaN member (any other second value of the
+  type then matched it), or a `std::array` of structures with it, two values differing in the sign of a
+  zero. A `std::array` of a type whose `ValueIdentity` has no `less()` is now refused at compile time.
+  The other element types were right.
+- Serial `zero::Array`: after a `resize()` that ended inside a chunk, writing zeros to all its elements
+  did not compress it; it waited for `compress()`.
+- A `std::bad_alloc` thrown by a compression pass or by the replay of the deferred writes no longer
+  stops the automatic passes for the rest of the program.
+- Documentation: `resize()`, `assign()` and `clear()` give back the room `reserve()` made.
+- `pattern::Array` no longer fills memory with motifs no chunk uses. Data that repeats nothing had
+  one chunk in 256 registered as a motif by a hash collision, and the motif stayed after the chunk
+  was written again, until `reclaim_second_values()`: a 64 MiB array rewritten with random data held
+  49 MiB of them after 200 phases. The probation table compares 24 bits of the hash, not 8. The
+  values were never wrong.
 - `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
   memory next to the cores, dropped the compiler's pages and read them again from Lustre without end:
   the OpenMP GCC builds take 641 s, and had not finished after 38 minutes with the compiler on Lustre

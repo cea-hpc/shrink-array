@@ -489,7 +489,7 @@ exists in French ([docs/README.md](docs/README.md)); the changes from one versio
 
 ## Status and contributing
 
-shrink-array is at version 0.4: before 1.0, a minor release may change the interface
+shrink-array is at version 0.5.0 : before 1.0, a minor release may change the interface
 ([versioning policy](CHANGELOG.md)). Every push runs the source checks, the GCC 14 builds
 (OpenMP, serial and std threads with oneTBB), the validation harnesses, the std backend under
 ThreadSanitizer, the OpenMP build on x86-64 and on AArch64, the models of the handshakes as native

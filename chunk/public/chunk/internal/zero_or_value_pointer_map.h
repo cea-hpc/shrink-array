@@ -36,7 +36,6 @@
 
 #include <array>       // std::array (report_key_not_found)
 #include <cstddef>     // std::size_t
-#include <format>      // std::format_to_n (report_key_not_found)
 #include <string_view> // std::string_view (report_key_not_found)
 #include <map>         // std::map
 #include <ranges>      // std::views::keys / values, std::ranges::to (get_all_*)

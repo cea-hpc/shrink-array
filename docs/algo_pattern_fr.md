@@ -85,12 +85,13 @@ de lecture de chaque élément.
   lecteur ne tient jamais une table libérée (la technique du registre de `zero_any`).
 - **Admission.** Enregistrer chaque forme distincte ferait coûter plus cher les données
   aléatoires. Un motif est enregistré à sa **deuxième** rencontre, **par un autre chunk** : la
-  première ne fait qu'inscrire, dans une table de probation de 64 Ki entrées de 16 bits, 8 bits de
+  première ne fait qu'inscrire, dans une table de probation de 64 Ki entrées de 32 bits, 24 bits de
   plus de son hash et une étiquette de 8 bits du chunk. Le même chunk revu avec le même contenu
   (des données aléatoires réécrites à l'identique) reste en probation : un motif qu'un seul chunk
   utilise n'économise rien. Une collision coûte une entrée manquée ou inutile, jamais une valeur
-  fausse. Avec 8 bits au lieu de 16, la validation dynamique a vu des chunks aléatoires
-  enregistrer leur propre motif par collision, une première rencontre sur quelques centaines.
+  fausse. Les bits de contrôle comptent : avec 8, un chunk aléatoire sur 256 enregistrait son
+  propre motif par collision, et un tableau réécrit avec des données aléatoires à chaque phase
+  gardait ces motifs jusqu'au prochain reclaim (77 % de la taille du tableau après 200 phases).
 - **Reclaim.** `pattern::Array<T>::reclaim_second_values()`, à un point séquentiel : les
   constantes comme `zero_any`, puis les motifs qu'aucun chunk ne désigne plus ; leurs
   identifiants sont réutilisés, l'index reconstruit et la table de probation vidée. Un segment

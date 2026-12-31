@@ -73,7 +73,6 @@
 #include <cstdio>          // std::FILE, std::fopen, std::fwrite, std::fflush, std::fputs, stderr
 #include <cstdlib>         // std::getenv
 #include <cstring>         // std::memcpy
-#include <format>          // std::format_to_n, std::format_string
 #include <mutex>           // std::mutex, std::once_flag, std::call_once, std::scoped_lock, std::unique_lock
 #include <span>            // std::span, std::as_bytes (BytesArg)
 #include <source_location> // std::source_location
@@ -81,6 +80,7 @@
 #include <type_traits> // std::remove_cvref_t, std::conditional_t, std::is_lvalue_reference_v, std::is_pointer_v, std::is_object_v, std::is_floating_point_v
 #include <utility>     // std::forward, std::declval
 
+#include "fast_allocators/internal/format_lib.h"  // fmtlib::format_to_n, fmtlib::format_string
 #include "fast_allocators/internal/os_process.h"  // os::thread_id, os::process_id, os::yield_thread
 #include "fast_allocators/internal/append_text.h" // append_int (CHUNK_LOG_FILE's %p), append_text
 
@@ -188,8 +188,9 @@ inline constexpr bool is_complex<std::complex<T>> = true;
 /// @brief True when std::format has a formatter for V (C++23's std::formattable
 ///        in C++20: a disabled formatter has no format()).
 template <typename V>
-concept Formattable =
-    requires(std::formatter<V, char> fmt, const V& value, std::format_context& fmt_ctx) { fmt.format(value, fmt_ctx); };
+concept Formattable = requires(fmtlib::formatter<V, char> fmt, const V& value, fmtlib::format_context& fmt_ctx) {
+    fmt.format(value, fmt_ctx);
+};
 
 /// @brief A std::complex, formatted "(re+imi)", "(re-imi)" for a negative imaginary part.
 template <typename T>
@@ -430,10 +431,11 @@ inline void default_sink(const Record& record) noexcept
     std::size_t                                 len = 0;
     try
     {
-        const auto res = std::format_to_n(line, sizeof(line) - 1, "[shrink_array][{}][{}][{}] {}", name(record.channel),
-                                          letter[std::to_underlying(record.level)], thread_id(), record.message);
-        len            = static_cast<std::size_t>(res.size) < sizeof(line) - 1 ? static_cast<std::size_t>(res.size)
-                                                                               : sizeof(line) - 1;
+        const auto res =
+            fmtlib::format_to_n(line, sizeof(line) - 1, "[shrink_array][{}][{}][{}] {}", name(record.channel),
+                                letter[std::to_underlying(record.level)], thread_id(), record.message);
+        len = static_cast<std::size_t>(res.size) < sizeof(line) - 1 ? static_cast<std::size_t>(res.size)
+                                                                    : sizeof(line) - 1;
     }
     catch (...)
     {
@@ -529,11 +531,11 @@ inline void emit_fatal(const Record& record) noexcept
 
 /// @brief Format @p fmt into @p buf (line_max bytes, "..." when cut); the length written.
 template <typename... Args>
-std::size_t format_message(char* buf, std::format_string<FmtArgT<Args>...> fmt, Args&&... args) noexcept
+std::size_t format_message(char* buf, fmtlib::format_string<FmtArgT<Args>...> fmt, Args&&... args) noexcept
 {
     try
     {
-        if (const auto res = std::format_to_n(buf, line_max, fmt, fmt_arg(std::forward<Args>(args))...);
+        if (const auto res = fmtlib::format_to_n(buf, line_max, fmt, fmt_arg(std::forward<Args>(args))...);
             static_cast<std::size_t>(res.size) <= line_max)
         {
             return static_cast<std::size_t>(res.size);
@@ -648,10 +650,10 @@ inline void ensure_configured() noexcept // declared above, for emit_fatal
 
 /// @brief Format and emit one message (CHUNK_LOG's slow path, past enabled()).
 template <typename... Args>
-void write(Level                                lvl,
-           Channel                              chan,
-           const std::source_location&          loc,
-           std::format_string<FmtArgT<Args>...> fmt,
+void write(Level                                   lvl,
+           Channel                                 chan,
+           const std::source_location&             loc,
+           fmtlib::format_string<FmtArgT<Args>...> fmt,
            Args&&... args) noexcept
 {
     char              buf[line_max];
@@ -711,11 +713,15 @@ inline void set_sink(Sink sink, void* user = nullptr) noexcept
 }
 } // namespace fast_alloc::logging
 
+// Out of the documentation: Doxygen does not follow the fmtlib alias
+// (format_lib.h) to the formatter these specialise.
+/// @cond
+
 /// @brief fmt_arg's std::complex: "(re+imi)".
 template <typename T>
-struct std::formatter<fast_alloc::logging::detail::ComplexArg<T>, char>
+struct fast_alloc::fmtlib::formatter<fast_alloc::logging::detail::ComplexArg<T>, char>
 {
-    constexpr auto parse(std::format_parse_context& ctx)
+    constexpr auto parse(fast_alloc::fmtlib::format_parse_context& ctx)
     {
         return ctx.begin();
     }
@@ -744,12 +750,12 @@ struct std::formatter<fast_alloc::logging::detail::ComplexArg<T>, char>
 /// @brief fmt_arg's floating-point value: "{}" through std::to_chars, a spec
 ///        through std::formatter<T>.
 template <typename T>
-struct std::formatter<fast_alloc::logging::detail::FloatArg<T>, char>
+struct fast_alloc::fmtlib::formatter<fast_alloc::logging::detail::FloatArg<T>, char>
 {
-    std::formatter<T, char> inner;
-    bool                    shortest = true; ///< "{}": no spec
+    fast_alloc::fmtlib::formatter<T, char> inner;
+    bool                                   shortest = true; ///< "{}": no spec
 
-    constexpr auto parse(std::format_parse_context& ctx)
+    constexpr auto parse(fast_alloc::fmtlib::format_parse_context& ctx)
     {
         shortest = ctx.begin() == ctx.end() || *ctx.begin() == '}';
         return inner.parse(ctx);
@@ -770,9 +776,9 @@ struct std::formatter<fast_alloc::logging::detail::FloatArg<T>, char>
 
 /// @brief fmt_arg's byte dump: "0x" and two hex digits per byte, in memory order.
 template <typename V>
-struct std::formatter<fast_alloc::logging::detail::BytesArg<V>, char>
+struct fast_alloc::fmtlib::formatter<fast_alloc::logging::detail::BytesArg<V>, char>
 {
-    constexpr auto parse(std::format_parse_context& ctx)
+    constexpr auto parse(fast_alloc::fmtlib::format_parse_context& ctx)
     {
         return ctx.begin();
     }
@@ -793,6 +799,8 @@ struct std::formatter<fast_alloc::logging::detail::BytesArg<V>, char>
         return it;
     }
 };
+
+/// @endcond
 
 /// @brief Log a message of level @p lvl (error, warn, info, debug, trace) on
 ///        channel @p chan: a std::format string, checked at compile time, and

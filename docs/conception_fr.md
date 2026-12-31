@@ -268,8 +268,10 @@ Le programme alterne **points séquentiels** et **phases parallèles** :
   `shrink_to_fit`, `assign`, un rechunk, les opérations par plage sans `_mt`, l'export et l'import
   d'états de chunks (`chunk/chunk_exchange.h`), `set_second_value`.
 
-Construire et détruire un tableau n'est ni l'un ni l'autre : un thread peut le faire pendant une
-phase, pour un tableau de travail qui lui est propre. Ce **chemin froid** écrit un état partagé
+Construire un tableau n'est ni l'un ni l'autre, pas plus que détruire un tableau qu'un seul thread a
+utilisé : un thread peut faire les deux pendant une phase, pour un tableau de travail qui lui est
+propre. Détruire un tableau que plusieurs threads ont écrit est un point séquentiel, comme
+`clear()`. Ce **chemin froid** écrit un état partagé
 par tous les tableaux du type d'élément (le registre d'identité, le prochain `array_id`, les
 tables externes par tableau, les totaux du gestionnaire) : il prend un verrou unique pour toute
 la bibliothèque (`internal/cold_path_lock.h`). Le chemin chaud n'en prend aucun : les tables
