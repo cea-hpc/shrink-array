@@ -41,7 +41,6 @@
 #include "chunk/internal/parallel_storage_init.h"       // for_each_chunk, resize_unfilled
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
 #include "chunk/internal/exclusive_step.h"              // ExclusiveStep: no write may overlap (check builds)
-#include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/teardown_probe.h"              // teardown_probe (rechunk=debug: the tmp teardown split)
 #include "chunk/internal/teardown_park.h"               // park_live_chunks (the park step)
 #include "chunk/internal/same_value.h"                  // same_value
