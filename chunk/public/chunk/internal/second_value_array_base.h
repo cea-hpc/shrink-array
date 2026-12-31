@@ -100,8 +100,8 @@ class SecondValueArrayBase : public ArrayChunkBase<Derived>
         // And BEFORE the compression pass below: a replayed write can queue a chunk again
         // (&chunk_list_[j] pushed, flag 1); flushed after the pass, that entry would dangle
         // after chunk_list_.resize() and the chunk could be queued twice.
-        // force: see flush_pending_deferred_ops (array_chunk_parallel_common.h).
-        derived().flush_pending_deferred_ops(/*force=*/true);
+        // Inside a region, a work array of this thread's: its own rank's ops only.
+        derived().flush_deferred_ops_of_array();
 
         // Compress the pending list BEFORE chunk_list_ is reallocated: the candidate lists hold
         // &chunk_list_[j] pointers that a reallocation would leave dangling. Needed in a serial

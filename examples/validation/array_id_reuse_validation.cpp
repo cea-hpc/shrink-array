@@ -32,11 +32,14 @@
 //
 // In the region case each thread builds, writes and destroys work arrays,
 // taking the others' ids, while all of them write a shared array of the same
-// type, whose chunks are queued, compressed and materialised again meanwhile.
+// type, whose chunks are queued, compressed and materialised again meanwhile. Run
+// again with one write in five deferred (test_hooks.h): a thread that resizes, swaps
+// or bulk-fills its work arrays must leave the others' deferred writes to them.
 //
 // EXIT STATUS: 0 when every check holds, 1 otherwise.
 
 #include <atomic>      // std::atomic
+#include <cstddef>     // std::size_t
 #include <memory>      // std::unique_ptr, std::make_unique
 #include <type_traits> // std::conditional_t
 #include <utility>     // std::as_const, std::move
@@ -51,6 +54,8 @@
 #include "chunk/internal/zero_chunk.h"  // release_chunk_pools, Runtime::shutdown
 #include "chunk/config.h"               // chunk_config::use_zero_any, use_zero_or_value
 #include "chunk/print.h"                // shrink_array::println
+#include "chunk/range_ops.h"            // fill_range
+#include "chunk/internal/test_hooks.h"  // force_defer_every
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // variant_name, begin_phase / end_phase
@@ -241,8 +246,14 @@ int run_rechunk()
 }
 
 /// @brief Work arrays of every thread, against a shared array all of them write.
-int run_region()
+/// @param defer_every one write in that many takes the deferred path (0: the hook as it is).
+int run_region(unsigned defer_every)
 {
+    const unsigned saved = test_hooks::force_defer_every;
+    if (defer_every != 0)
+    {
+        test_hooks::force_defer_every = defer_every;
+    }
     const int  threads  = CHUNK_PMP_MAX_THREADS;
     const int  before   = Ids::count();
     const long rounds   = 40;
@@ -271,8 +282,11 @@ int run_region()
                 {
                     arr->resize(static_cast<Index>((1 + round % 3) * chunk_sz));
                 }
+                fill_range(*one, 0, static_cast<std::size_t>(one->size()), 3.0);
                 fill(*one, seed);
                 fill(*two, seed + 1);
+                one->swap(*two);
+                two->swap(*one);
 #pragma omp for schedule(static) nowait
                 for (long chunk = 0; chunk < 64; ++chunk)
                 {
@@ -295,7 +309,9 @@ int run_region()
             bad += std::as_const(shared)[static_cast<Index>(i)] != static_cast<double>(1 + i % 7) ? 1 : 0;
         }
     }
-    return verdict("work arrays in a region", bad, before, 1 + 2 * threads);
+    test_hooks::force_defer_every = saved;
+    return verdict(defer_every == 0 ? "work arrays in a region" : "the same, writes deferred", bad, before,
+                   1 + 2 * threads);
 }
 
 /// @brief With no array of the type alive, no id remembers a rank.
@@ -317,7 +333,7 @@ int run(int /*argc*/, char** /*argv*/)
 {
     Runtime::init(true);
     println("=== array_id_reuse_validation ({}) ===", variant_name());
-    int fails = run_sequential() + run_exchanges() + run_rechunk() + run_region() + run_region() + run_users();
+    int fails = run_sequential() + run_exchanges() + run_rechunk() + run_region(0) + run_region(5) + run_users();
     // Destroyed after main returns: the free ids must still be there.
     static Arr at_exit(static_cast<Index>(3));
     at_exit[0] = 1.0;

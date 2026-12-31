@@ -762,6 +762,18 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      */
     ProxyType element_proxy(IndexType index) noexcept;
 
+    /**
+     * @brief The forced drain of the deferred writes before this array's chunks change
+     *        (resize(), swap(), a range operation).
+     * @details Every rank's queue, but for a work array of the calling thread's inside a
+     *          region (teardown_on_own_rank()): its own rank's only. The other queues hold
+     *          the writes of the other threads' work arrays. Replayed here, those would
+     *          queue chunks on this rank's candidate list: two ranks would then have used
+     *          such an array, and its owner, destroying it, would walk every rank's list
+     *          while the ranks append to them.
+     */
+    void flush_deferred_ops_of_array();
+
   protected:
     // The core's members (dependent base), for unqualified use.
     using Core::alloc_key_;

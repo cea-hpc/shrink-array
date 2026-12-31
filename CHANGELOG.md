@@ -108,6 +108,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- A thread that resized, swapped or bulk-filled a work array of its own inside a region also replayed
+  the deferred writes of the other threads' work arrays, whose destruction then walked every thread's
+  candidate list without a lock while the threads appended to them: a possible memory corruption, and
+  a stop in the check builds. It took a write deferred at that moment, by a compression pass on the
+  same chunk. The thread now replays its own only (`array_id_reuse_validation`). Found by the stress
+  tests.
 - `CHUNK_PHASES=between`, check builds: a write that overlaps the destruction of a shared array or a new
   second value inside a region stops the program, as in the other modes. The direct write path of
   that mode did not test it.

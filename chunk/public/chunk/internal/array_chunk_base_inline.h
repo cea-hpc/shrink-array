@@ -874,14 +874,24 @@ CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::e
 }
 
 template <typename Derived>
+void ArrayChunkBase<Derived>::flush_deferred_ops_of_array()
+{
+    if constexpr (chunk_config::use_fast_block_compression) // else nothing is deferred
+    {
+        const int array_id = ProxyType::array_registry->get_array_id(this->registry_key());
+        derived().flush_pending_deferred_ops(/*force=*/true, this->teardown_on_own_rank(array_id));
+    }
+}
+
+template <typename Derived>
 void ArrayChunkBase<Derived>::swap_storage_and_identity(Derived& other)
 {
     if (&derived() == &other)
     {
         return;
     }
-    derived().flush_pending_deferred_ops(/*force=*/true);
-    other.flush_pending_deferred_ops(/*force=*/true);
+    derived().flush_deferred_ops_of_array();
+    other.flush_deferred_ops_of_array();
     invalidate_proxies();
     other.invalidate_proxies();
 

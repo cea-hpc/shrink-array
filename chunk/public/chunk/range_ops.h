@@ -642,7 +642,7 @@ void for_each_chunk_span(Arr& arr, std::size_t first, std::size_t last, bool dra
 
     if (drain)
     {
-        arr.flush_pending_deferred_ops(/*force=*/true);
+        arr.flush_deferred_ops_of_array();
     }
 
     const unsigned int chunk_sz     = arr.chunk_size();
