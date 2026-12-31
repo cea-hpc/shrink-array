@@ -23,7 +23,6 @@
 
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::conditional_t, std::remove_reference_t
 #include <atomic>      // std::atomic
-#include <concepts>    // std::convertible_to (is_compound_identity)
 #include <complex>     // std::complex
 #include <cstdlib>     // std::size_t
 #include <functional>  // std::plus, std::minus, std::multiplies, std::divides
@@ -1002,9 +1001,10 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // write; the operand checks and the mixed-type paths are the same for all.
     /**
      * @brief Is @p operand 1, so that `*=` and `/=` by it change nothing?
-     * @details False for an operand type that cannot be compared with a 1 of its
-     *          own type (a class with an operator* and no conversion from int):
-     *          the operation then always runs.
+     * @details Asked of the arithmetic types and std::complex only. False for any
+     *          other class: its value made from 1 need not be the identity of its
+     *          operators (an aggregate {x, y, z} gives {1, 0, 0}). The operation
+     *          then always runs.
      * @tparam U Type of the operand (a Proxy is compared as its BaseT).
      * @param operand Multiplier or divisor.
      * @return true if the operand equals 1.

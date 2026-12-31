@@ -96,6 +96,10 @@ the tag's checksum to the recipe.
   library was not guarded, and could lose a write that thread made during the pass. It took
   `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded
   whenever a parallel region is active (`late_rank_pass_validation`).
+- `a[i] *= v` and `a[i] /= v` on a class element, in the three variants, did nothing when the element
+  equalled `T{}`, as if every `T{}` absorbed a product (a gain whose default is 1 does not), nor when
+  `v` equalled `T(1)`, which is `{1, 0, 0}` for an aggregate `{x, y, z}`. Both are now computed.
+  Integers, floating point and `std::complex` were right.
 - `compile_all.sh --tmp` copies GCC's `cc1plus` to the node too. On GH200 the kernel, short of
   memory next to the cores, dropped the compiler's pages and read them again from Lustre without end:
   the OpenMP GCC builds take 641 s, and had not finished after 38 minutes with the compiler on Lustre

@@ -580,15 +580,22 @@ template <typename Tuple, std::size_t... I>
 {
     return less_parts_from<0>(a, b);
 }
+
+/// @brief T{} * x, T{} / x and T{} % x are T{} for every x they are defined for:
+///        the integers. See op_keeps_value().
+template <typename T>
+inline constexpr bool zero_absorbs_v = std::is_integral_v<T>;
 } // namespace internal
 
 /**
  * @brief Whether `op(v, operand)` is @p v again (same_value()): then a compound
  *        operation on an element holding a chunk's constant may be skipped.
  * @details "0 * x is 0" holds for the integers (0 * x, 0 / x, 0 % x; x == 0 is
- *          undefined, as on a std::vector) and is assumed for the other
- *          non-floating types. Not for floating point: 0 / 0, 0 * inf and
- *          0 * NaN are NaN, 0 * -1 is -0.0 -- computed, then compared.
+ *          undefined, as on a std::vector), without computing it
+ *          (internal::zero_absorbs_v). Not for floating point: 0 / 0, 0 * inf and
+ *          0 * NaN are NaN, 0 * -1 is -0.0. Nor for a class, whose T{} may be
+ *          anything (a gain of 1) and whose operators are its own. Both are
+ *          computed, then compared.
  * @param op      the compound operation (std::multiplies, std::divides, ...).
  * @param v       the element's value (the chunk's constant).
  * @param operand the right-hand side.
@@ -596,13 +603,13 @@ template <typename Tuple, std::size_t... I>
 template <typename T, typename Op, typename U>
 [[nodiscard]] bool op_keeps_value(Op op, const T& v, const U& operand) noexcept
 {
-    if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
+    if constexpr (internal::zero_absorbs_v<T>)
     {
-        return same_value(static_cast<T>(op(v, static_cast<T>(operand))), v);
+        return true;
     }
     else
     {
-        return true;
+        return same_value(static_cast<T>(op(v, static_cast<T>(operand))), v);
     }
 }
 
