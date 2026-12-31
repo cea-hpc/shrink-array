@@ -27,9 +27,9 @@
 //
 // One run (a seed) holds two arrays, a and b, and their references. A step
 // draws one operation among:
-//   element writes   a[i] = v, runs of one value, the compound operations
-//                    (+= -= *= ++ -- and a[i]++), a[i] = a[j], a[i] = b[j],
-//                    front() / back() / at();
+//   element writes   a[i] = v, runs of one value, the compound operations the
+//                    type has (+= -= *= /= %= &= |= ^= <<= >>= ++ -- a[i]++),
+//                    a[i] = a[j], a[i] = b[j], front() / back() / at();
 //   size             resize, reserve, push_back, emplace_back, pop_back,
 //                    clear, assign(n, v), assign(first, last);
 //   whole array      swap, copy- and move-construction and assignment;
@@ -39,7 +39,8 @@
 //                    from two threads;
 //   raw access       alloc_chunk(i) then operator()(i);
 //   exchange         export_array / import_array into a third array;
-//   parallel         a phase writing every element, or two elements in three;
+//   parallel         a phase writing every element, or two elements in three,
+//                    or applying one compound operation to every element;
 //   geometry (dyn)   rechunk_to a size drawn from 64 to 2048.
 // The values are drawn so that chunks become uniform often: T{} and the
 // second value two times in three.
@@ -49,32 +50,44 @@
 // type and the last operations, and stops: `differential_validation <seed> 1`
 // replays that run.
 //
+// The element types: double, int, bool; short and std::complex<double>; and two
+// classes whose arithmetic breaks what holds for numbers -- Gain, whose T{} is 1,
+// so that T{} * x is not T{}; Vec3, by components, whose value made from 1 is
+// {1, 0, 0}, not the neutral element. double and complex are compared to the bit,
+// -0.0 included (any NaN equals any NaN); the classes by their operator==.
+//
 // What it does not see: a race that leaves the values right, a leak. Run it
 // in a check build and under ASan for those; the TSan builds and the GenMC
 // models remain the reference for the concurrent paths.
 //
 // USAGE: differential_validation [first_seed [seeds [steps]]]
-//        (defaults: 1, 40, 120). Element types double, int and bool.
+//        (defaults: 1, 40, 120). The nightly CI job runs it from a first seed
+//        made of the date: new sequences every night.
 // EXIT STATUS: 0 when no run differs, 1 otherwise. Any thread count (the
 // tests run it at 1 and 8).
 
+#include <bit>         // std::bit_cast
+#include <cmath>       // std::isnan
+#include <complex>     // std::complex
 #include <cstddef>     // std::size_t
+#include <cstdint>     // std::uint64_t
 #include <cstdlib>     // std::strtoul, std::atoi
 #include <format>      // std::format
 #include <random>      // std::mt19937_64
 #include <string>      // std::string
 #include <type_traits> // std::is_same_v
-#include <utility>     // std::move, std::as_const
+#include <utility>     // std::move, std::as_const, std::pair
 #include <vector>      // std::vector (the reference)
 
-#include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
-#include "chunk/runtime.h"               // Runtime::init
-#include "chunk/internal/zero_chunk.h"   // release_chunk_pools
-#include "chunk/config.h"                // build_config::chunk_dynamic
-#include "chunk/internal/pmp_chunk.h"    // CHUNK_PMP_MAX_THREADS
-#include "chunk/range_ops.h"             // fill_range, copy_range, read_range, for_each_value, *_mt
-#include "chunk/chunk_exchange.h"        // export_array, import_array
-#include "chunk/print.h"                 // shrink_array::println
+#include "chunk/internal/chunk_traits.h"    // forward decls + default IntType = int
+#include "chunk/runtime.h"                  // Runtime::init
+#include "chunk/internal/zero_chunk.h"      // release_chunk_pools
+#include "chunk/config.h"                   // build_config::chunk_dynamic
+#include "chunk/internal/invariant_check.h" // value_repr (the trace)
+#include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_MAX_THREADS
+#include "chunk/range_ops.h"                // fill_range, copy_range, read_range, for_each_value, *_mt
+#include "chunk/chunk_exchange.h"           // export_array, import_array
+#include "chunk/print.h"                    // shrink_array::println
 
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, begin_phase / end_phase, maybe_set_second_value
@@ -85,6 +98,54 @@ using namespace shrink_array;
 
 namespace
 {
+
+/// A factor: T{} is 1, which no product absorbs.
+struct Gain
+{
+    auto operator<=>(const Gain&) const = default;
+
+    friend Gain operator+(const Gain& x, const Gain& y)
+    {
+        return Gain{x.g + y.g};
+    }
+    friend Gain operator-(const Gain& x, const Gain& y)
+    {
+        return Gain{x.g - y.g};
+    }
+    friend Gain operator*(const Gain& x, const Gain& y)
+    {
+        return Gain{x.g * y.g};
+    }
+    friend Gain operator/(const Gain& x, const Gain& y)
+    {
+        return Gain{x.g / y.g};
+    }
+
+    double g = 1.;
+};
+
+/// Three components, each its own arithmetic.
+struct Vec3
+{
+    auto operator<=>(const Vec3&) const = default;
+
+    friend Vec3 operator+(const Vec3& u, const Vec3& v)
+    {
+        return Vec3{u.x + v.x, u.y + v.y, u.z + v.z};
+    }
+    friend Vec3 operator-(const Vec3& u, const Vec3& v)
+    {
+        return Vec3{u.x - v.x, u.y - v.y, u.z - v.z};
+    }
+    friend Vec3 operator*(const Vec3& u, const Vec3& v)
+    {
+        return Vec3{u.x * v.x, u.y * v.y, u.z * v.z};
+    }
+
+    double x = 0.;
+    double y = 0.;
+    double z = 0.;
+};
 
 /// @brief The name of the element type, for the report.
 template <typename T>
@@ -98,9 +159,79 @@ constexpr const char* type_name()
     {
         return "int";
     }
+    else if constexpr (std::is_same_v<T, short>)
+    {
+        return "short";
+    }
+    else if constexpr (std::is_same_v<T, std::complex<double>>)
+    {
+        return "complex";
+    }
+    else if constexpr (std::is_same_v<T, Gain>)
+    {
+        return "Gain";
+    }
+    else if constexpr (std::is_same_v<T, Vec3>)
+    {
+        return "Vec3";
+    }
     else
     {
         return "bool";
+    }
+}
+
+/// @brief The value of type T made from @p number.
+template <typename T>
+T from_int(int number)
+{
+    if constexpr (std::is_same_v<T, Vec3>)
+    {
+        return Vec3{static_cast<double>(number), static_cast<double>(number / 2), static_cast<double>(number / 3)};
+    }
+    else if constexpr (std::is_same_v<T, Gain>)
+    {
+        return Gain{static_cast<double>(number)};
+    }
+    else
+    {
+        return static_cast<T>(number);
+    }
+}
+
+/// @brief Do @p x and @p y hold the same value? Floating point: to the bit, any two NaN equal.
+template <typename T>
+bool equal(const T& x, const T& y)
+{
+    if constexpr (std::is_same_v<T, double>)
+    {
+        return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y) || (std::isnan(x) && std::isnan(y));
+    }
+    else if constexpr (std::is_same_v<T, std::complex<double>>)
+    {
+        return equal(x.real(), y.real()) && equal(x.imag(), y.imag());
+    }
+    else
+    {
+        return x == y;
+    }
+}
+
+/// @brief The value as the trace shows it.
+template <typename T>
+std::string text(const T& value)
+{
+    if constexpr (std::is_same_v<T, Vec3>)
+    {
+        return std::format("{{{}, {}, {}}}", value.x, value.y, value.z);
+    }
+    else if constexpr (std::is_same_v<T, Gain>)
+    {
+        return std::format("{{{}}}", value.g);
+    }
+    else
+    {
+        return value_repr(value);
     }
 }
 
@@ -140,9 +271,9 @@ T draw_value(Run<T>& run)
         case 3:
             return run.second;
         case 4:
-            return static_cast<T>(3);
+            return from_int<T>(3);
         default:
-            return static_cast<T>(draw(run, 1000) - 500);
+            return from_int<T>(draw(run, 1000) - 500);
     }
 }
 
@@ -187,18 +318,19 @@ bool same(const Run<T>& run, const Array<T>& arr, const std::vector<T>& ref, con
     for (std::size_t i = 0; i < ref.size(); ++i)
     {
         const T got = arr[static_cast<int>(i)];
-        if (got != ref[i])
+        if (!equal(got, T(ref[i])))
         {
-            report(run, std::format("{}[{}] reads {} instead of {}", which, i, got, T{ref[i]}));
+            report(run, std::format("{}[{}] reads {} instead of {}", which, i, text(got), text(T(ref[i]))));
             return false;
         }
     }
     std::size_t i = 0;
     for (auto it = arr.begin(); it != arr.end(); ++it, ++i)
     {
-        if (*it != ref[i])
+        if (!equal(T(*it), T(ref[i])))
         {
-            report(run, std::format("{}: the iterator reads {} at {} instead of {}", which, T{*it}, i, T{ref[i]}));
+            report(run, std::format("{}: the iterator reads {} at {} instead of {}", which, text(T(*it)), i,
+                                    text(T(ref[i]))));
             return false;
         }
     }
@@ -238,7 +370,164 @@ void op_run_of_one_value(Run<T>& run)
         run.a[i]  = v;
         run.ra[i] = v;
     }
-    run.trace.push_back(std::format("a[i] = {} for i in [{}, {})", v, first, last));
+    run.trace.push_back(std::format("a[i] = {} for i in [{}, {})", text(v), first, last));
+}
+
+/// The compound operations; a type takes those it has (has_compound()).
+enum class Compound
+{
+    add,
+    sub,
+    mul,
+    div,
+    mod,
+    bit_and,
+    bit_or,
+    bit_xor,
+    shl,
+    shr
+};
+constexpr int compound_count = 10;
+
+template <typename T>
+constexpr bool has_compound(Compound op)
+{
+    using enum Compound;
+    switch (op)
+    {
+        case add:
+        case sub:
+        case mul:
+            return !std::is_same_v<T, bool>;
+        case div:
+            return !std::is_same_v<T, bool> && !std::is_same_v<T, Vec3>;
+        default:
+            return std::is_integral_v<T> && !std::is_same_v<T, bool>;
+    }
+}
+
+/// @brief `seq[i] op= operand`, on an array or on a pointer to plain values.
+template <typename T, typename Seq>
+void apply_compound(Compound op, Seq& seq, int i, const T& operand)
+{
+    using enum Compound;
+    switch (op)
+    {
+        case add:
+            seq[i] += operand;
+            break;
+        case sub:
+            seq[i] -= operand;
+            break;
+        case mul:
+            seq[i] *= operand;
+            break;
+        case div:
+            if constexpr (has_compound<T>(div))
+            {
+                seq[i] /= operand;
+            }
+            break;
+        default:
+            if constexpr (has_compound<T>(mod))
+            {
+                switch (op)
+                {
+                    case mod:
+                        seq[i] %= operand;
+                        break;
+                    case bit_and:
+                        seq[i] &= operand;
+                        break;
+                    case bit_or:
+                        seq[i] |= operand;
+                        break;
+                    case bit_xor:
+                        seq[i] ^= operand;
+                        break;
+                    case shl:
+                        seq[i] <<= operand;
+                        break;
+                    default:
+                        seq[i] >>= operand;
+                        break;
+                }
+            }
+            break;
+    }
+}
+
+/// @brief The reference: plain T arithmetic, for a class that has no op= of its own.
+template <typename T>
+void apply_reference(Compound op, T& lhs, const T& operand)
+{
+    if constexpr (std::is_class_v<T> && !std::is_same_v<T, std::complex<double>>)
+    {
+        if (op == Compound::add)
+        {
+            lhs = lhs + operand;
+        }
+        else if (op == Compound::sub)
+        {
+            lhs = lhs - operand;
+        }
+        else if (op == Compound::mul)
+        {
+            lhs = lhs * operand;
+        }
+        else if constexpr (has_compound<T>(Compound::div))
+        {
+            lhs = lhs / operand;
+        }
+    }
+    else
+    {
+        T* const one = &lhs;
+        apply_compound<T>(op, one, 0, operand);
+    }
+}
+
+/// @brief An operation @p T has, and an operand it is defined for: no integer division by
+///        0, no shift outside [0, 3), and for the classes no 0 divisor (a NaN member is
+///        unequal to itself).
+template <typename T>
+std::pair<Compound, T> draw_compound(Run<T>& run)
+{
+    auto op = static_cast<Compound>(draw(run, compound_count));
+    while (!has_compound<T>(op))
+    {
+        op = static_cast<Compound>(draw(run, compound_count));
+    }
+    int number = draw(run, 5) - 2;
+    if (op == Compound::shl || op == Compound::shr)
+    {
+        number = draw(run, 3);
+    }
+    else if (number == 0 && (op == Compound::mod || (op == Compound::div && !std::is_same_v<T, double>)))
+    {
+        number = 3;
+    }
+    return {op, from_int<T>(number)};
+}
+
+constexpr const char* compound_name(Compound op)
+{
+    constexpr const char* names[] = {"+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="};
+    return names[static_cast<int>(op)];
+}
+
+/// @brief Magnitude kept small, so that no sequence of products overflows an int.
+template <typename T>
+bool too_large(const T& value)
+{
+    if constexpr (std::is_same_v<T, int>)
+    {
+        return value > 100000000 || value < -100000000;
+    }
+    else
+    {
+        return false;
+    }
 }
 
 template <typename T>
@@ -246,49 +535,87 @@ bool op_compound(Run<T>& run)
 {
     if constexpr (!std::is_same_v<T, bool>)
     {
-        const auto count = static_cast<int>(run.ra.size());
+        const auto  count = static_cast<int>(run.ra.size());
+        std::string last;
         for (int k = draw(run, 30); count != 0 && k >= 0; --k)
         {
-            const int  i = draw(run, count);
-            const auto v = static_cast<T>(draw(run, 5) - 2);
-            switch (draw(run, 6))
+            const int i = draw(run, count);
+            if (too_large(run.ra[i]))
             {
-                case 0:
-                    run.a[i] += v;
-                    run.ra[i] += v;
-                    break;
-                case 1:
-                    run.a[i] -= v;
-                    run.ra[i] -= v;
-                    break;
-                case 2:
-                    run.a[i] *= v;
-                    run.ra[i] *= v;
-                    break;
-                case 3:
-                    ++run.a[i];
-                    ++run.ra[i];
-                    break;
-                case 4:
-                    --run.a[i];
-                    --run.ra[i];
-                    break;
-                default:
+                run.a[i]  = T{};
+                run.ra[i] = T{};
+            }
+            if constexpr (std::is_arithmetic_v<T>)
+            {
+                switch (draw(run, 6))
                 {
-                    const T old = run.a[i]++;
-                    if (old != run.ra[i])
+                    case 0:
+                        ++run.a[i];
+                        ++run.ra[i];
+                        continue;
+                    case 1:
+                        --run.a[i];
+                        --run.ra[i];
+                        continue;
+                    case 2:
                     {
-                        report(run, std::format("a[{}]++ returns {} instead of {}", i, old, run.ra[i]));
-                        return false;
+                        const T old = run.a[i]++;
+                        if (!equal(old, run.ra[i]))
+                        {
+                            report(run, std::format("a[{}]++ returns {} instead of {}", i, text(old), text(run.ra[i])));
+                            return false;
+                        }
+                        run.ra[i]++;
+                        continue;
                     }
-                    run.ra[i]++;
-                    break;
+                    default:
+                        break;
                 }
             }
+            const auto [op, v] = draw_compound(run);
+            apply_compound<T>(op, run.a, i, v);
+            apply_reference<T>(op, run.ra[i], v);
+            last = std::format(", the last a[{}] {} {}", i, compound_name(op), text(v));
         }
-        run.trace.emplace_back("compound operations, some elements");
+        run.trace.push_back("compound operations, some elements" + last);
     }
     return true;
+}
+
+/// @brief One compound operation on every element, by the team.
+template <typename T>
+void op_parallel_compound(Run<T>& run)
+{
+    if constexpr (!std::is_same_v<T, bool>)
+    {
+        const auto count = static_cast<int>(run.ra.size());
+        for (int i = 0; i < count; ++i)
+        {
+            if (too_large(run.ra[i]))
+            {
+                run.a[i]  = T{};
+                run.ra[i] = T{};
+            }
+        }
+        const auto drawn = draw_compound(run);
+        const auto op    = drawn.first;
+        const T    v     = drawn.second;
+#pragma omp parallel
+        {
+            begin_phase();
+#pragma omp for
+            for (int i = 0; i < count; ++i)
+            {
+                apply_compound<T>(op, run.a, i, v);
+            }
+        }
+        end_phase();
+        for (auto& x : run.ra)
+        {
+            apply_reference<T>(op, x, v);
+        }
+        run.trace.push_back(std::format("parallel phase, a[i] {} {} for every i", compound_name(op), text(v)));
+    }
 }
 
 template <typename T>
@@ -387,7 +714,7 @@ void op_assign(Run<T>& run)
         const T   v    = draw_value(run);
         run.a.assign(size, v);
         run.ra.assign(static_cast<std::size_t>(size), v);
-        run.trace.push_back(std::format("assign({}, {})", size, v));
+        run.trace.push_back(std::format("assign({}, {})", size, text(v)));
     }
     else
     {
@@ -518,7 +845,7 @@ void op_fill_range(Run<T>& run)
     {
         run.ra[i] = v;
     }
-    run.trace.push_back(std::format("fill_range [{}, {}) = {}", first, last, v));
+    run.trace.push_back(std::format("fill_range [{}, {}) = {}", first, last, text(v)));
 }
 
 /// @brief [first, last) values to copy: one value throughout, or any.
@@ -574,12 +901,12 @@ bool op_bulk_reads(Run<T>& run)
     for_each_value(std::as_const(run.a), static_cast<std::size_t>(first), static_cast<std::size_t>(last),
                    [&](const T& v)
                    {
-                       ok = ok && v == run.ra[static_cast<std::size_t>(first) + seen];
+                       ok = ok && equal(v, T(run.ra[static_cast<std::size_t>(first) + seen]));
                        ++seen;
                    });
     for (int i = first; ok && i < last; ++i)
     {
-        ok = out[static_cast<std::size_t>(i - first)] == run.ra[i];
+        ok = equal(T(out[static_cast<std::size_t>(i - first)]), T(run.ra[i]));
     }
     if (!ok || seen != out.size())
     {
@@ -615,7 +942,7 @@ void op_ranges_mt(Run<T>& run)
         }
         end_phase();
         run.ra.assign(size, v);
-        run.trace.push_back(std::format("fill_range_mt, two halves = {}", v));
+        run.trace.push_back(std::format("fill_range_mt, two halves = {}", text(v)));
     }
     else
     {
@@ -688,7 +1015,7 @@ void op_transform_ranges(Run<T>& run)
     end_phase();
     for (std::size_t i = 0; i < size; ++i)
     {
-        run.ra[i] = op(from_b ? T{run.rb[i]} : T{first_source[i]}, T{second_source[i]});
+        run.ra[i] = op(from_b ? T(run.rb[i]) : T(first_source[i]), T(second_source[i]));
     }
     run.trace.emplace_back(from_b ? "transform_ranges_mt(a, op, b, a vector), two halves"
                                   : "transform_ranges_mt(a, op, two vectors), two halves");
@@ -707,7 +1034,7 @@ void op_alloc_chunk(Run<T>& run)
         run.a.alloc_chunk(i);
         run.a(i)  = v;
         run.ra[i] = v;
-        run.trace.push_back(std::format("alloc_chunk({0}); a({0}) = {1}", i, v));
+        run.trace.push_back(std::format("alloc_chunk({0}); a({0}) = {1}", i, text(v)));
     }
 }
 
@@ -743,7 +1070,7 @@ T phase_value(const Run<T>& run, int index)
     {
         return run.second;
     }
-    return index % 5 == 0 ? static_cast<T>(index) : T{};
+    return index % 5 == 0 ? from_int<T>(index) : T{};
 }
 
 template <typename T>
@@ -780,7 +1107,7 @@ void op_parallel_phase(Run<T>& run)
             run.ra[i] = phase_value(run, i);
         }
     }
-    run.trace.push_back(every ? std::format("parallel phase, every element = {}", v)
+    run.trace.push_back(every ? std::format("parallel phase, every element = {}", text(v))
                               : std::string("parallel phase, two elements in three"));
 }
 
@@ -886,8 +1213,17 @@ bool step(Run<T>& run)
             ok = op_exchange(run);
             break;
         case 26:
-        case 27:
             op_parallel_phase(run);
+            break;
+        case 27:
+            if (draw(run, 2) == 0)
+            {
+                op_parallel_compound(run);
+            }
+            else
+            {
+                op_parallel_phase(run);
+            }
             break;
         default:
             op_rechunk(run);
@@ -907,7 +1243,7 @@ bool run_seed(unsigned long seed, int steps)
                                                  : 256 * static_cast<int>(rng() % 6) + static_cast<int>(rng() % 300);
     Run<T>          run{seed,
                         rng,
-                        static_cast<T>(7),
+                        from_int<T>(7),
                         with_second,
                         Array<T>(size),
                         Array<T>(0),
@@ -948,6 +1284,10 @@ int run(int argc, char** argv)
         fails += run_seed<double>(seed, steps) ? 0 : 1;
         fails += run_seed<int>(seed, steps) ? 0 : 1;
         fails += run_seed<bool>(seed, steps) ? 0 : 1;
+        fails += run_seed<short>(seed, steps) ? 0 : 1;
+        fails += run_seed<std::complex<double>>(seed, steps) ? 0 : 1;
+        fails += run_seed<Gain>(seed, steps) ? 0 : 1;
+        fails += run_seed<Vec3>(seed, steps) ? 0 : 1;
     }
 
     release_chunk_pools();

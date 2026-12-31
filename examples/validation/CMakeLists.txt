@@ -137,7 +137,8 @@
 #   differential_validation random sequences of container operations on an
 #                           array and on a std::vector, the two read back
 #                           in full after every operation (40 seeds of 120
-#                           operations; double, int, bool): writes, compound
+#                           operations; double, int, bool, short, complex,
+#                           two classes): writes, compound
 #                           operations, sizes, swap, copies and moves,
 #                           compression, range operations, alloc_chunk,
 #                           export / import, parallel phases, rechunk_to at

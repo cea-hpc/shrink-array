@@ -110,7 +110,11 @@ the tag's checksum to the recipe.
 - `a[i] *= v` and `a[i] /= v` on a class element, in the three variants, did nothing when the element
   equalled `T{}`, as if every `T{}` absorbed a product (a gain whose default is 1 does not), nor when
   `v` equalled `T(1)`, which is `{1, 0, 0}` for an aggregate `{x, y, z}`. Both are now computed.
-  Integers, floating point and `std::complex` were right.
+  Integers and floating point were right.
+- `a[i] *= 1` and `a[i] /= 1` with a `std::complex` operand are computed: skipped, they kept the sign
+  of a zero, or an infinity, that `std::complex` arithmetic changes. Found by
+  `differential_validation`, which now also draws `short`, `std::complex` and two classes, the
+  other compound operations, and compound operations by a team.
 - `pattern::Array` no longer fills memory with motifs no chunk uses. Data that repeats nothing had
   one chunk in 256 registered as a motif by a hash collision, and the motif stayed after the chunk
   was written again, until `reclaim_second_values()`: a 64 MiB array rewritten with random data held

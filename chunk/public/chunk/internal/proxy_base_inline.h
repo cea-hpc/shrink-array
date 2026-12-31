@@ -1547,7 +1547,7 @@ template <typename Derived, typename T, typename ChunkT>
 template <typename U>
 [[nodiscard]] bool ProxyBase<Derived, T, ChunkT>::is_compound_identity(const U& operand) noexcept
 {
-    if constexpr (std::is_arithmetic_v<BaseT<U>> || is_cplx<BaseT<U>>::value)
+    if constexpr (std::is_arithmetic_v<BaseT<U>>)
     {
         return static_cast<bool>(operand == static_cast<BaseT<U>>(1));
     }

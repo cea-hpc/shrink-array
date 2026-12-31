@@ -116,6 +116,21 @@ jobs:
           -DCHUNK_BUILD_DYN=ON
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
+      # Sequences no one has run: the ctest tests always draw the same 40 seeds. The
+      # first seed is the date; a failure prints the seed and how to replay it.
+      - name: Differential harness, new seeds
+        run: |
+          first=$(( $(date -u +%Y%m%d) * 1000 ))
+          failed=0
+          for variant in zero zero_or_value zero_any; do
+            for geometry in 256 dyn; do
+              exe=build/examples/validation/validation_${variant}_${geometry}
+              echo "::group::${exe} differential_validation ${first} 200"
+              timeout 900 "${exe}" differential_validation "${first}" 200 || failed=1
+              echo "::endgroup::"
+            done
+          done
+          exit "${failed}"
       # No GenMC native runs here: they are C programs, the same in a _dyn build,
       # and ci.yml's AArch64 OpenMP job runs them on every push.
 

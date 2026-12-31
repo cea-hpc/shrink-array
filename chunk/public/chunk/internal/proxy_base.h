@@ -1001,10 +1001,11 @@ class ProxyBase : public ProxyOperators<Derived, T>,
     // write; the operand checks and the mixed-type paths are the same for all.
     /**
      * @brief Is @p operand 1, so that `*=` and `/=` by it change nothing?
-     * @details Asked of the arithmetic types and std::complex only. False for any
-     *          other class: its value made from 1 need not be the identity of its
-     *          operators (an aggregate {x, y, z} gives {1, 0, 0}). The operation
-     *          then always runs.
+     * @details Asked of the arithmetic types only. False for any class: its value
+     *          made from 1 need not be the identity of its operators (an aggregate
+     *          {x, y, z} gives {1, 0, 0}; a std::complex times 1 + 0i may change the
+     *          sign of a zero, or make a NaN of an infinity). The operation then
+     *          always runs.
      * @tparam U Type of the operand (a Proxy is compared as its BaseT).
      * @param operand Multiplier or divisor.
      * @return true if the operand equals 1.
