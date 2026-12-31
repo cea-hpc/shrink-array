@@ -82,6 +82,11 @@
 #                           team of 2, the first region) is guarded: the write
 #                           rank 1 makes during the scan is not folded away.
 #                           The interleaving is forced, in a child process.
+#   contract_checks_validation the misuses a check build stops: a write during
+#                           Runtime::force_compression() or during a
+#                           set_second_value() with a new value, two threads in
+#                           finalize_parallel_phase(), import_chunk() past the
+#                           last chunk or without data. One child process each.
 #   membarrier_init_validation the first arrays of eight element types,
 #                           built on eight threads at once, register
 #                           membarrier() once for the process (one body of
@@ -337,7 +342,7 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
                         automatic_phases_validation compress_unqueued_validation
-                        late_rank_pass_validation)
+                        late_rank_pass_validation contract_checks_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation compress_unqueued_validation)
@@ -736,6 +741,10 @@ foreach(_geom IN LISTS _rt_geometries)
           set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
         endif()
       elseif (_h STREQUAL "alloc_failure_validation")
+        validation_add_test(${_base} ${_exe} ${_h} "")
+        set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
+      elseif (_h STREQUAL "contract_checks_validation")
+        # One test: each misuse runs in a child with a team of its own. 77 = no check build.
         validation_add_test(${_base} ${_exe} ${_h} "")
         set_property(TEST ${_base} PROPERTY SKIP_RETURN_CODE 77)
       elseif (_h STREQUAL "late_rank_pass_validation")

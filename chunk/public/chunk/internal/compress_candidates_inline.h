@@ -43,6 +43,7 @@
 #include <tuple>     // std::get
 #include <utility>   // std::pair, std::cmp_less
 
+#include "chunk/internal/exclusive_step.h"      // ExclusiveStep (force_compress)
 #include "chunk/internal/compress_candidates.h" // the declarations these bodies belong to
 #include "chunk/config.h"                       // build_config, chunk_config
 #include "chunk/internal/pmp_chunk.h"           // CHUNK_PMP_*
@@ -67,6 +68,9 @@ void CompressCandidates<ChunkT, T>::force_compress()
 {
     // The calling thread's rank, in or out of a region: no region is opened.
     const int thr = CHUNK_PMP_THREAD_RANK;
+
+    // No writer handshake (null trigger proxy): a write on a chunk being folded is lost.
+    const internal::ExclusiveStep<ChunkT<T>> exclusive_step("Runtime::force_compression()");
 
     if constexpr (chunk_config::use_fast_block_compression && IsChunk<ChunkT, T>)
     {

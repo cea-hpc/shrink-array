@@ -129,6 +129,43 @@ struct SerialFlushOwnership
         g_serial_flush_owner.clear(std::memory_order_release);
     }
 };
+
+/// Check builds: one thread at a time ends the phase. A second one would give up the flush
+/// (g_serial_flush_owner) and go on to destroy the op pools the first is still replaying.
+class PhaseEndOwnership
+{
+  public:
+    explicit PhaseEndOwnership([[maybe_unused]] const char* caller)
+    {
+        if constexpr (build_config::any_check)
+        {
+            const void* seen = nullptr;
+            owns_            = owner_.compare_exchange_strong(seen, &this_thread_, std::memory_order_acq_rel);
+            if (!owns_ && seen != &this_thread_) [[unlikely]]
+            {
+                CHUNK_INVARIANT_FAILED("[PHASE PROTOCOL] {} while another thread is ending the phase: one thread does "
+                                       "it, once every writer has stopped (chunk/phases.h)",
+                                       caller);
+            }
+        }
+    }
+    PhaseEndOwnership(const PhaseEndOwnership&)            = delete;
+    PhaseEndOwnership& operator=(const PhaseEndOwnership&) = delete;
+    PhaseEndOwnership(PhaseEndOwnership&&)                 = delete;
+    PhaseEndOwnership& operator=(PhaseEndOwnership&&)      = delete;
+    ~PhaseEndOwnership()
+    {
+        if (owns_)
+        {
+            owner_.store(nullptr, std::memory_order_release);
+        }
+    }
+
+  private:
+    static inline constinit std::atomic<const void*> owner_{nullptr};  ///< &this_thread_ of the thread ending it
+    static inline constinit thread_local char        this_thread_ = 0; ///< its address names the thread
+    bool                                             owns_        = false;
+};
 } // namespace
 
 // chunk_config::aggressive_compression() (run time: CHUNK_AGGRESSIVE_COMPRESSION):
@@ -191,6 +228,7 @@ void finalize_parallel_phase_after_flush()
     {
         return;
     }
+    const PhaseEndOwnership ownership("finalize_parallel_phase_after_flush()");
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
     churn::note_program_phase_end();
     if constexpr (phase_guard::tracked)
@@ -234,6 +272,7 @@ void finalize_parallel_phase()
     {
         return;
     }
+    const PhaseEndOwnership ownership("finalize_parallel_phase()");
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
     churn::note_program_phase_end();
     // The application's threads stopped writing (the contract): close its phase
@@ -304,7 +343,8 @@ void replay_deferred_writes()
         {
             return;
         }
-        auto& type_registry = Singleton<TypeStateRegistry>::get_ref();
+        const PhaseEndOwnership ownership("replay_deferred_writes()");
+        auto&                   type_registry = Singleton<TypeStateRegistry>::get_ref();
         // Observation suspended: the drain regions are top-level (finalize_parallel_phase()).
         chunk_config::OMPTcc<chunk_config::observes_regions>::update(false);
         type_registry.flush_all_deferred(false);

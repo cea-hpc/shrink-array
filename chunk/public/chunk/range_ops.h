@@ -44,6 +44,7 @@
 #include <span>     // std::span (transform_ranges_mt: the buffer of each source)
 
 #include "chunk/bit.h"                     // is_bool_like_v: bool and Bit share the bool path
+#include "chunk/internal/exclusive_step.h" // ExclusiveStep::check_write (check builds)
 #include "chunk/internal/element_access.h" // internal::as_words: Bit chunks are words of bits
 #include "chunk/internal/bit_words.h" // bits::count_ones, bits::scan_words, bits::fill_bit_range(_atomic), bits::store_bit_range_atomic
 #include "chunk/internal/in_t.h"                // InT<T>: the element snapshots
@@ -1204,6 +1205,7 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                     Mgr::wait_out_compressor(ch);
                 }
 
+                internal::ExclusiveStep<ChunkType>::check_write(); // check builds
                 if constexpr (chunk_config::concurrent_passes)
                 {
                     Policy::announce_write(thr, &ch); // 3.

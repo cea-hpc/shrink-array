@@ -56,6 +56,7 @@
 #include "chunk/internal/parallel_storage_init.h"       // for_each_chunk
 #include "chunk/internal/pool_ledger.h"                 // CHUNK_LEDGER_* (check builds)
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep: no write may overlap (check builds)
 #include "chunk/internal/teardown_probe.h"              // teardown_probe (rechunk=debug: the tmp teardown split)
 #include "chunk/internal/teardown_park.h"               // park_live_chunks (the park step)
 #include "chunk/internal/same_value.h"                  // same_value
@@ -287,8 +288,9 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     // nothing is flushed, so a chunk with queued writes is under-counted as
     // still-compressed (see ParallelSupportCommon::flush_pending_deferred_ops).
     // Inside a region, a work array of this thread's: this rank's structures only.
-    const bool own_rank = this->teardown_on_own_rank(array_id_);
-    [[maybe_unused]] const typename internal::ArrayUsers<ChunkType>::SharedTeardown shared_teardown(own_rank);
+    const bool                               own_rank = this->teardown_on_own_rank(array_id_);
+    const internal::ExclusiveStep<ChunkType> exclusive_step(
+        own_rank ? nullptr : "the destruction or clear() of an array several ranks have used");
     this->flush_pending_deferred_ops(/*force=*/true, own_rank);
     probe.mark(internal::TeardownStep::flush);
 

@@ -40,18 +40,13 @@
 // That path, inside a region, is legal only while the rest of the team leaves
 // the arrays alone (`omp single`, the others at its barrier): it erases from
 // every rank's candidate list, a std::vector its rank appends to with no lock.
-// Check builds arm SharedTeardown for its duration, and note() stops the program
-// when another rank queues a chunk or defers a write of the type meanwhile. Only
-// an overlap that happens is seen: no message does not prove the program right.
+// Check builds hold an ExclusiveStep for its duration (exclusive_step.h).
 
 #include <atomic>  // std::atomic
 #include <cstddef> // std::size_t
 
-#include "chunk/config.h"                   // build_config::any_check
-#include "chunk/internal/immortal.h"        // Immortal: statics safe for global arrays
-#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_IN_PARALLEL_REGION, CHUNK_PMP_THREAD_RANK
-#include "chunk/internal/stable_table.h"    // StableTable: read while another thread registers an array
+#include "chunk/internal/immortal.h"     // Immortal: statics safe for global arrays
+#include "chunk/internal/stable_table.h" // StableTable: read while another thread registers an array
 
 namespace shrink_array::internal
 {
@@ -96,35 +91,9 @@ class ArrayUsers
     ///        or deferred a write to it?
     [[nodiscard]] static bool only(int array_id, int rank) noexcept;
 
-    /// @brief Check builds: marks, for a scope, the teardown inside a region of an array that
-    ///        other ranks have used too (it walks every rank's structures). See note().
-    class SharedTeardown
-    {
-      public:
-        /// @param own_rank the teardown touches the calling rank's structures only: nothing to mark.
-        explicit SharedTeardown([[maybe_unused]] bool own_rank) noexcept;
-        SharedTeardown(const SharedTeardown&)            = delete;
-        SharedTeardown& operator=(const SharedTeardown&) = delete;
-        SharedTeardown(SharedTeardown&&)                 = delete;
-        SharedTeardown& operator=(SharedTeardown&&)      = delete;
-        ~SharedTeardown()
-        {
-            if (armed_)
-            {
-                shared_teardown.store(none, std::memory_order_release);
-            }
-        }
-
-      private:
-        bool armed_ = false; ///< this scope set the mark
-    };
-
   private:
     static constexpr int none    = 0;  ///< no rank yet (a row's initial value)
     static constexpr int several = -1; ///< more than one rank; a single rank r is r + 1
-
-    /// The rank (r + 1) inside a SharedTeardown scope, or none.
-    static inline constinit std::atomic<int> shared_teardown{0};
 
     static inline constinit Immortal<StableTable<std::atomic<int>>> table_storage_{};
     static StableTable<std::atomic<int>>&                           table; // defined below the class (nvc++)

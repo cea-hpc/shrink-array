@@ -95,8 +95,11 @@ the tag's checksum to the recipe.
   chunks compressed to motifs: 1.74 against 2.14 ns an element, Ryzen 9900X, 1 thread).
   `pool_accounting_validation` and `pattern_validation` check the order.
 - Documentation: destroying an array that several threads have written is a sequential point, as
-  `clear()` is. Check builds stop when another thread queues a chunk, or defers a write, during
-  such a destruction inside a region.
+  `clear()` is.
+- Check builds stop, with a message, on contracts that nothing verified: a write by another thread,
+  inside a region, during such a destruction, `Runtime::force_compression()` or
+  `zero_or_value`'s `set_second_value()` with a new value; two threads ending the phase at once;
+  `import_chunk()` past the last chunk or without data (`contract_checks_validation`).
 
 ### Fixed
 

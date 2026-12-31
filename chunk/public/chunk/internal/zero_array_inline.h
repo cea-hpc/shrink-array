@@ -40,6 +40,7 @@
 #include "chunk/internal/concept_array_chunk_element.h" // ArrayChunkElement
 #include "chunk/internal/parallel_storage_init.h"       // for_each_chunk, resize_unfilled
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep: no write may overlap (check builds)
 #include "chunk/internal/in_t.h"                        // InT<T>
 #include "chunk/internal/teardown_probe.h"              // teardown_probe (rechunk=debug: the tmp teardown split)
 #include "chunk/internal/teardown_park.h"               // park_live_chunks (the park step)
@@ -173,9 +174,10 @@ void zero::Array<T, IntType>::clear_core()
     // counter can read 0 while ops are queued (array_chunk_parallel_common_inline.h),
     // so a point that frees chunks must not trust it.
     // Inside a region, a work array of this thread's: this rank's structures only.
-    const int  array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
-    const bool own_rank = this->teardown_on_own_rank(array_id);
-    [[maybe_unused]] const typename internal::ArrayUsers<Chunk<T>>::SharedTeardown shared_teardown(own_rank);
+    const int                               array_id = Proxy<T>::array_registry->get_array_id(this->registry_key());
+    const bool                              own_rank = this->teardown_on_own_rank(array_id);
+    const internal::ExclusiveStep<Chunk<T>> exclusive_step(
+        own_rank ? nullptr : "the destruction or clear() of an array several ranks have used");
     // rechunk=debug, tmp teardown only (armed by rechunk_to): the split's marks
     // (teardown_probe.h; the same steps as zero_any::ArrayImpl::clear_core()).
     auto& probe = internal::teardown_probe();

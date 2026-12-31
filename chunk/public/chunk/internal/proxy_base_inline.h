@@ -62,6 +62,7 @@
 #include "chunk/internal/test_hooks.h"                  // TEST KNOB: test_hooks::forced_deferral
 #include "chunk/internal/queue_flag.h"                  // queue_flag::try_queue: the writers' side
 #include "chunk/internal/same_value.h"                  // same_value
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep::check_write (check builds)
 #include "chunk/internal/array_users.h"                 // ArrayUsers: the ranks holding something of an array
 
 namespace shrink_array
@@ -460,6 +461,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         if (!force_defer_1 && !gate_closed) [[likely]]
         {
             const int thr = get_thr_rank_fast();
+            internal::ExclusiveStep<ChunkT>::check_write(); // check builds
 
             // ─── Dekker handshake ───────────────────────────────────────────
             // (1)+(2) announce_write = our flag, ordered before the loads below: plain
@@ -691,6 +693,7 @@ void ProxyBase<Derived, T, ChunkT>::enqueue_deferred_write(CtxType* ctx, LambdaB
 
     // This rank now holds a write of that array: its teardown must drain it.
     internal::ArrayUsers<ChunkT>::note(ctx->array_id, thr_rank);
+    internal::ExclusiveStep<ChunkT>::check_write(); // check builds
 
     using OpType       = CompressionManagerType::template DeferredOperation<CtxType, std::decay_t<LambdaBody>>;
     auto* const op_ptr = pool_new_op<OpType>(ctx, std::forward<LambdaBody>(body), thr_rank);

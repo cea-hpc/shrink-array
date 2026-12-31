@@ -27,18 +27,6 @@ namespace shrink_array
 template <typename ChunkT>
 void internal::ArrayUsers<ChunkT>::note(int array_id, int rank) noexcept
 {
-    if constexpr (build_config::any_check)
-    {
-        const int owner = shared_teardown.load(std::memory_order_acquire);
-        if (owner != none && owner != rank + 1) [[unlikely]]
-        {
-            CHUNK_INVARIANT_FAILED("rank {} writes array {} while rank {} destroys or clears, inside the region, "
-                                   "an array several ranks have used: a sequential point (omp single, the "
-                                   "team waiting at its barrier), no thread may write an array of this element "
-                                   "type meanwhile",
-                                   rank, array_id, owner - 1);
-        }
-    }
     if (array_id < 0) [[unlikely]]
     {
         return;
@@ -69,23 +57,6 @@ template <typename ChunkT>
     }
     const int seen = table[static_cast<std::size_t>(array_id)].load(std::memory_order_relaxed);
     return seen == none || seen == rank + 1;
-}
-
-// ---------------------------------------------------------------------------
-// shrink_array::ArrayUsers<ChunkT>::SharedTeardown
-// ---------------------------------------------------------------------------
-
-template <typename ChunkT>
-internal::ArrayUsers<ChunkT>::SharedTeardown::SharedTeardown([[maybe_unused]] bool own_rank) noexcept
-{
-    if constexpr (build_config::any_check)
-    {
-        if (!own_rank && CHUNK_PMP_IN_PARALLEL_REGION)
-        {
-            armed_ = true;
-            shared_teardown.store(CHUNK_PMP_THREAD_RANK + 1, std::memory_order_release);
-        }
-    }
 }
 
 } // namespace shrink_array
