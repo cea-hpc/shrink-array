@@ -10,6 +10,7 @@
 #     TSan on the weak memory model (ci.yml runs the same on x86);
 #   - the OpenMP _dyn build (run-time chunk sizes, 256 static next to it): the
 #     re-chunk paths under threads (ci.yml builds _dyn serial only, on x86).
+# That build and the clang 23 one also run the stress tests (ctest -L stress).
 # On x86 (ubuntu-24.04): OpenMP under AddressSanitizer and under
 # UndefinedBehaviorSanitizer, clang 23 with OpenMP and the OMPT tool, the same
 # under ThreadSanitizer with Archer, the
@@ -113,10 +114,16 @@ jobs:
           -DCMAKE_BUILD_TYPE=RelWithDebInfo
           -DCHUNK_OPENMP=ON
           -DCHUNK_CHECK_OPTIM=ON
+          -DCHUNK_VALIDATION_STRESS=ON
           -DCHUNK_STATIC_SIZES=256
           -DCHUNK_BUILD_DYN=ON
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
+      # Many threads on the runner's few cores, and forced deferrals and give-ups: the
+      # paths a big machine takes (examples/validation/CMakeLists.txt). The same
+      # executables as the check target; one test at a time.
+      - name: Stress tests (ctest -L stress)
+        run: ctest --test-dir build -L stress --no-tests=error --output-on-failure --timeout 600
       # Sequences no one has run: the ctest tests always draw the same 40 seeds. The
       # first seed is the date; a failure prints the seed and how to replay it.
       - name: Differential harness, new seeds
@@ -269,10 +276,16 @@ jobs:
           -DCHUNK_OPENMP=ON
           -DCHUNK_USE_LIBCXX=OFF
           -DCHUNK_CHECK_OPTIM=ON
+          -DCHUNK_VALIDATION_STRESS=ON
           -DCHUNK_STATIC_SIZES=256
           -DCHUNK_BUILD_DYN=OFF
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
+      # Many threads on the runner's few cores, and forced deferrals and give-ups: the
+      # paths a big machine takes (examples/validation/CMakeLists.txt). The same
+      # executables as the check target; one test at a time.
+      - name: Stress tests (ctest -L stress)
+        run: ctest --test-dir build -L stress --no-tests=error --output-on-failure --timeout 600
       - name: Examples (ctest -L examples)
         run: |
           # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).

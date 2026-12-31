@@ -416,7 +416,7 @@ if (CHUNK_SANITIZER STREQUAL "thread")
                               COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-fno-inline>")
 endif()
 
-# The `stress` tests: OFF by default, out of `ctest` and of the CI. The ordinary
+# The `stress` tests: OFF by default; two nightly builds run them. The ordinary
 # tests run at 1, 4 or 8 threads; the paths a big machine takes -- a compression
 # start() giving up past its yield budget, writes deferred past the writer's wait,
 # the per-rank tables beyond 64 ranks -- hardly ever run there. With
