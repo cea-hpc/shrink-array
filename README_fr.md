@@ -397,6 +397,8 @@ Un build du dépôt lui-même est optimisé pour la machine qui compile (`-march
 processeur plus ancien, il s'arrête sur une instruction illégale. Pour installer à destination
 d'autres machines, les nœuds de calcul d'un cluster par exemple, ajoutez
 `-DCHUNK_NATIVE_TUNING=OFF`, avec votre propre `-march=` dans `CMAKE_CXX_FLAGS` si besoin.
+Les builds optimisés sont en `-O3 -g1 -DNDEBUG`, sauf si vous donnez `CMAKE_CXX_FLAGS_RELEASE` (ou celui
+d'un autre type de build) : les vôtres sont alors utilisés tels quels.
 
 Puis, dans votre projet :
 

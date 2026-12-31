@@ -353,6 +353,8 @@ jobs:
           cmake --install build-fc --prefix "$RUNNER_TEMP/consumer-prefix"
           find "$RUNNER_TEMP/consumer-prefix" -type f
           [ "$(find "$RUNNER_TEMP/consumer-prefix" -type f | wc -l)" = 1 ]
+      - name: The caller's CMAKE_CXX_FLAGS_<CONFIG> reach the compiler
+        run: scripts/check_caller_flags.sh
 
   # The std backend runs its own threads (std::jthread team, thread-rank registry,
   # the TBB adaptor on top): ThreadSanitizer sees those as it does not see OpenMP's.

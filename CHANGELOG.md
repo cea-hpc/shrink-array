@@ -110,6 +110,10 @@ the tag's checksum to the recipe.
 - `CHUNK_STD_ALLOC=ON`: the chunks' buffers are aligned on the element type. They were on 32 bytes
   whatever the type, too little for `alignas(64)` and above: undefined behaviour, and a stop in the
   check builds. The default allocator was right (`overaligned_validation`).
+- `CMAKE_CXX_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELWITHDEBINFO` and `CMAKE_CXX_FLAGS_DEBUG` given by the
+  caller (a package, a preset, a project that includes this one) are used: the library replaced them
+  with its own without a word.
+  Its own flags are unchanged when none is given. `scripts/check_caller_flags.sh` checks it in the CI.
 - `zero::Array`: a compression pass that rank 0 ran before another thread of its team had reached the
   library was not guarded, and could lose a write that thread made during the pass. It took
   `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded

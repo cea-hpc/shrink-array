@@ -382,7 +382,8 @@ cmake --build build-check --target check      # builds them, then runs them
 A build of the repository itself is tuned for the machine that compiles it (`-march=native`): on an
 older processor it stops with an illegal instruction. To install for other machines, a cluster's
 compute nodes for example, add `-DCHUNK_NATIVE_TUNING=OFF`, with your own `-march=` in
-`CMAKE_CXX_FLAGS` if you want one.
+`CMAKE_CXX_FLAGS` if you want one. The optimised builds are at `-O3 -g1 -DNDEBUG`, unless you give
+`CMAKE_CXX_FLAGS_RELEASE` (or that of another build type): yours are then used as they are.
 
 Then, in your project:
 
