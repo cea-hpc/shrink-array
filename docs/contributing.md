@@ -56,7 +56,8 @@ read them as races. TSan on OpenMP needs an instrumented runtime, LLVM's libomp 
 (`libarcher.so`, shipped with LLVM): a Clang build (`-DCHUNK_OPENMP=ON -DCHUNK_SANITIZER=thread`), run with
 `OMP_TOOL_LIBRARIES=/usr/lib/llvm-23/lib/libarcher.so` (Ubuntu's libomp does not find it alone, and
 says nothing) and `TSAN_OPTIONS=ignore_noninstrumented_modules=1`. `ARCHER_OPTIONS=verbose=1` prints a line
-when Archer is there: without that line, do not read the reports.
+when Archer is there: without that line, do not read the reports. `.github/archer_check.sh clang++-23`
+checks it, and the nightly job `x86-openmp-tsan` runs the harnesses that way.
 
 The harnesses run at 1, 4 or 8 threads: on a big machine the library takes paths that such a
 run hardly ever reaches -- a compression `start()` giving up past its yield budget, writes

@@ -313,16 +313,23 @@ void check_free_only_threads()
     expect(meta::chunks_mapped() - before <= 1, "free-only churn: 500 threads map at most one chunk");
 }
 
-/// Nothing more can be mapped from here on, in this process.
-void cap_address_space()
+/// Commits what the calling thread's stack may need after cap_address_space(): on Windows it
+/// grows by committing pages, which the limit refuses too.
+void commit_stack()
 {
 #ifdef _WIN32
-    // The stack grows by committing pages, which the limit refuses too: commit what the fatal report needs.
     volatile std::byte stack[128 * 1024];
     for (std::size_t i = sizeof(stack); i > 0; i -= 1024)
     {
         stack[i - 1] = std::byte{0};
     }
+#endif
+}
+
+/// Nothing more can be mapped from here on, in this process.
+void cap_address_space()
+{
+#ifdef _WIN32
     // A job of its own, whose memory limit is already spent.
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit{};
     limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
@@ -353,6 +360,7 @@ void cap_address_space()
         }
     };
     (void)meta::allocate(meta::unit); // the first chunk
+    commit_stack();
     cap_address_space();
     fill();
     ::_exit(0); // two chunks' worth served with no memory to map: not expected
@@ -366,9 +374,13 @@ void cap_address_space()
     std::thread  freeing(
         [&]
         {
-            step.arrive_and_wait();
+            commit_stack();
+            step.arrive_and_wait(); // the stack is committed
+            step.arrive_and_wait(); // the memory is capped
             meta::deallocate(object, meta::unit);
         });
+    commit_stack();
+    step.arrive_and_wait();
     cap_address_space();
     step.arrive_and_wait();
     freeing.join();

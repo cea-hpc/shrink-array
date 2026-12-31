@@ -22,7 +22,6 @@
 #include <memory>        // std::make_shared (set_compress_only)
 #include <span>          // std::span (compress_only_values)
 #include <array>         // std::array (the residual's sample)
-#include <format>        // std::format (print_type_name)
 #include <iostream>      // std::cout (print_type_name)
 #include <string_view>   // std::string_view (the residual's kind)
 #include <string>        // the type name in print_type_name
@@ -34,6 +33,7 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
+#include "fast_allocators/internal/format_lib.h"        // fmtlib::format (print_type_name)
 #include "chunk/phases.h"                               // compress_all
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
@@ -56,6 +56,7 @@
 #include "chunk/internal/parallel_storage_init.h"       // for_each_chunk
 #include "chunk/internal/pool_ledger.h"                 // CHUNK_LEDGER_* (check builds)
 #include "chunk/internal/cold_path_lock.h"              // ColdPathLock: construction, teardown, resize
+#include "chunk/internal/exclusive_step.h"              // ExclusiveStep: no write may overlap (check builds)
 #include "chunk/internal/teardown_probe.h"              // teardown_probe (rechunk=debug: the tmp teardown split)
 #include "chunk/internal/teardown_park.h"               // park_live_chunks (the park step)
 #include "chunk/internal/same_value.h"                  // same_value
@@ -287,7 +288,9 @@ void zero_any::ArrayImpl<Derived>::clear_core()
     // nothing is flushed, so a chunk with queued writes is under-counted as
     // still-compressed (see ParallelSupportCommon::flush_pending_deferred_ops).
     // Inside a region, a work array of this thread's: this rank's structures only.
-    const bool own_rank = this->teardown_on_own_rank(array_id_);
+    const bool                               own_rank = this->teardown_on_own_rank(array_id_);
+    const internal::ExclusiveStep<ChunkType> exclusive_step(
+        own_rank ? nullptr : "the destruction or clear() of an array several ranks have used");
     this->flush_pending_deferred_ops(/*force=*/true, own_rank);
     probe.mark(internal::TeardownStep::flush);
 

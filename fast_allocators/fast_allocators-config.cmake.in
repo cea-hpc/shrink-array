@@ -8,6 +8,10 @@ find_dependency(Threads)
 if(@ALLOCATORS_OMP@)
   find_dependency(OpenMP)
 endif()
+# Built with a standard library without <format> (GCC 12).
+if(@SHRINK_NEEDS_FMT@)
+  find_dependency(fmt)
+endif()
 
 @PACKAGE_INIT@
 

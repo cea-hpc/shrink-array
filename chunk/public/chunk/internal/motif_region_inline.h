@@ -86,14 +86,15 @@ pattern::MotifRegion<T>::find_or_admit(const T* motif, std::size_t count, std::u
     {
         return entry;
     }
-    auto&      entry = probation_[static_cast<std::size_t>(h >> (64U - probation_bits))];
-    const auto check = static_cast<std::uint16_t>(((h >> (56U - probation_bits)) & 0xFFU) << 8U);
-    if (const std::uint16_t seen = entry.load(std::memory_order_relaxed);
-        (seen & 0xFF00U) != check || (seen & 0xFFU) == 0 || (seen & 0xFFU) == tag)
+    auto& entry = probation_[static_cast<std::size_t>(h >> (64U - probation_bits))];
+    // The check_bits of the hash below the index bits, above the 8-bit tag.
+    const auto check = static_cast<std::uint32_t>((h << probation_bits) >> (64U - check_bits)) << 8U;
+    if (const std::uint32_t seen = entry.load(std::memory_order_relaxed);
+        (seen & ~std::uint32_t{0xFFU}) != check || (seen & 0xFFU) == 0 || (seen & 0xFFU) == tag)
     {
         // A first sighting (or another motif's entry, taken over), or the same
         // sighter again. A race only admits one sighting early.
-        entry.store(static_cast<std::uint16_t>(check | tag), std::memory_order_relaxed);
+        entry.store(check | tag, std::memory_order_relaxed);
         first_seen_.fetch_add(1, std::memory_order_relaxed);
         return nullptr;
     }

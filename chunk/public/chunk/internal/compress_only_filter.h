@@ -27,6 +27,7 @@
 // the list is longer than a scan is cheap; otherwise scanned with same_value().
 
 #include <algorithm>   // std::sort, std::unique, std::lower_bound
+#include <array>       // std::array (has_value_less_v)
 #include <concepts>    // std::totally_ordered
 #include <cstddef>     // std::size_t
 #include <iterator>    // std::input_iterator (the constructor's range)
@@ -45,6 +46,11 @@ template <typename T>
 inline constexpr bool has_value_less_v =
     has_identity_less<T> || (!specialised_identity<T> && (has_identity_order<T>::value || std::totally_ordered<T> ||
                                                           std::has_unique_object_representations_v<T>));
+/// @brief A std::array: ordered by its elements' order.
+template <typename E, std::size_t N>
+inline constexpr bool has_value_less_v<std::array<E, N>> =
+    has_value_less_v<E> && (has_identity_order<E>::value || std::totally_ordered<std::array<E, N>> ||
+                            std::has_unique_object_representations_v<std::array<E, N>>);
 
 /**
  * @brief The second values a zero_any array allows, T{} aside.

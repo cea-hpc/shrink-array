@@ -1219,7 +1219,7 @@ void zero_any::ProxyImpl<T, Derived, ChunkT>::apply_compound_operation(Op op, In
     {
         // Not kept (0 / 0, 0 * inf, 0 * -1: see op_keeps_value): written as an assignment.
         // Not apply_atomic_op(): it would write into the shared constant.
-        if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
+        if constexpr (!internal::zero_absorbs_v<T>)
         {
             if (!op_keeps_value(op, first, operand))
             {

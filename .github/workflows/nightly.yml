@@ -11,7 +11,8 @@
 #   - the OpenMP _dyn build (run-time chunk sizes, 256 static next to it): the
 #     re-chunk paths under threads (ci.yml builds _dyn serial only, on x86).
 # On x86 (ubuntu-24.04): OpenMP under AddressSanitizer and under
-# UndefinedBehaviorSanitizer, clang 23 with OpenMP and the OMPT tool, the
+# UndefinedBehaviorSanitizer, clang 23 with OpenMP and the OMPT tool, the same
+# under ThreadSanitizer with Archer, the
 # oldest compilers supported (gcc 13, clang 18), the serial _dyn build, the
 # Spack recipe installed from the checkout, and the line coverage of the
 # library (gcov + gcovr), its tests dealt to three jobs.
@@ -116,6 +117,21 @@ jobs:
           -DCHUNK_BUILD_DYN=ON
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
+      # Sequences no one has run: the ctest tests always draw the same 40 seeds. The
+      # first seed is the date; a failure prints the seed and how to replay it.
+      - name: Differential harness, new seeds
+        run: |
+          first=$(( $(date -u +%Y%m%d) * 1000 ))
+          failed=0
+          for variant in zero zero_or_value zero_any; do
+            for geometry in 256 dyn; do
+              exe=build/examples/validation/validation_${variant}_${geometry}
+              echo "::group::${exe} differential_validation ${first} 200"
+              timeout 900 "${exe}" differential_validation "${first}" 200 || failed=1
+              echo "::endgroup::"
+            done
+          done
+          exit "${failed}"
       # No GenMC native runs here: they are C programs, the same in a _dyn build,
       # and ci.yml's AArch64 OpenMP job runs them on every push.
 
@@ -264,6 +280,56 @@ jobs:
           cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
+  # The OpenMP backend under ThreadSanitizer: every other TSan job is the std
+  # backend, whose teams are not OpenMP's (nested regions, omp single, the ranks).
+  # Clang, for libomp with Archer: gcc's libgomp is not instrumented and every
+  # region would be reported. libomp does not find Archer alone and says nothing:
+  # OMP_TOOL_LIBRARIES names it, archer_check.sh checks that it works first.
+  x86-openmp-tsan:
+    name: x86-64, clang 23, OpenMP, ThreadSanitizer + Archer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CC: clang-23
+      CXX: clang++-23
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1 ignore_noninstrumented_modules=1
+      OMP_TOOL_LIBRARIES: /usr/lib/llvm-23/lib/libarcher.so
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NIGHTLY_REF }}
+      - name: Toolchain
+        run: |
+          .github/llvm_apt_key.sh
+          echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
+          # libstdc++-14-dev: clang takes the newest libstdc++ installed.
+          .github/apt_install.sh clang-23 libomp-23-dev libstdc++-14-dev ninja-build libbz2-dev
+          clang++-23 --version
+          cmake --version
+          # ThreadSanitizer aborts on the runners' default address-space randomization.
+          sudo sysctl vm.mmap_rnd_bits=28
+      - name: Archer works
+        run: .github/archer_check.sh clang++-23
+      # The _1thr tests: one thread, no race to see (the other jobs run them).
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCHUNK_OPENMP=ON
+          -DCHUNK_USE_LIBCXX=OFF
+          -DCHUNK_SANITIZER=thread
+          -DCHUNK_CHECK_OPTIM=ON
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_BUILD_DYN=OFF
+          -DCHUNK_CHECK_EXCLUDE=_1thr$
+          -DCMAKE_JOB_POOLS=heavy=1
+          -DCHUNK_HEAVY_JOB_POOL=heavy
+      - name: Build the validation harnesses (check_build target)
+        run: cmake --build build --target check_build
+      - name: Run the validation harnesses (check target)
+        run: cmake --build build --target check
+
   # The _dyn build on x86, serial, Release-like (RelWithDebInfo): the re-chunk
   # paths gated somewhere other than AArch64 OpenMP (arm-openmp-dyn) and the
   # coverage jobs (Debug).
@@ -295,9 +361,8 @@ jobs:
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
 
-  # The oldest compilers the library says it builds with (README, the Spack
-  # recipe's conflicts): GCC 13 and Clang 18, both in ubuntu-24.04's own
-  # archive. Every other job is gcc 14 or newer and clang 23: a C++20 construct
+  # The oldest compilers the harnesses build with: GCC 13 and Clang 18, both in
+  # ubuntu-24.04's own archive (GCC 12 builds the library alone: ci.yml). Every other job is gcc 14 or newer and clang 23: a C++20 construct
   # the old front ends lack would only be seen by a user.
   oldest-compilers:
     name: x86-64, ${{ matrix.name }}, OpenMP

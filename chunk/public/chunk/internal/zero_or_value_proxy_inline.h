@@ -1092,7 +1092,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
                 }
             }
         }
-        else if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
+        else if constexpr (!internal::zero_absorbs_v<T>)
         {
             const auto first = static_cast<T>(Chunk<T>::first_value);
             if (!op_keeps_value(op, first, operand))
@@ -1115,7 +1115,7 @@ void zero_or_value::Proxy<T>::apply_compound_operation([[maybe_unused]] Op op, I
             // Not kept (op_keeps_value): write op(first, operand) as an assignment, which
             // materialises the chunk. apply_atomic_op() would write into the shared
             // constant.
-            if constexpr (std::is_floating_point_v<T> || internal::is_std_complex<T>::value)
+            if constexpr (!internal::zero_absorbs_v<T>)
             {
                 if (!op_keeps_value(op, first, operand))
                 {

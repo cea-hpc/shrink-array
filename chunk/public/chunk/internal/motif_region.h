@@ -74,11 +74,11 @@ struct MotifStats
  *          Admission (section 3): registering every distinct motif would make
  *          random data cost more. find_or_admit() registers a motif the SECOND
  *          time it is seen, BY ANOTHER CHUNK; the first sighting records, at its
- *          hash in a probation table of 64 Ki entries of 16 bits, 8 more bits of
+ *          hash in a probation table of 64 Ki entries of 32 bits, 24 more bits of
  *          the hash and an 8-bit tag of the chunk (sighting_tag()). The second
- *          counts when those 8 hash bits match and the tag differs: a motif one
+ *          counts when those 24 hash bits match and the tag differs: a motif one
  *          chunk uses saves nothing. A motif landing on another's entry takes it
- *          over (that admission is delayed); two motifs agreeing on 24 bits of
+ *          over (that admission is delayed); two motifs agreeing on 40 bits of
  *          hash admit each other one sighting early, and two chunks sharing a tag
  *          delay an admission: a missed or useless entry at worst, never a wrong
  *          value.
@@ -137,8 +137,13 @@ class MotifRegion
     /// @brief Alignment of an entry: one cache line.
     static constexpr std::size_t entry_align = 64;
 
-    /// @brief Probation entries (8 bits of hash, 8 of sighter tag; 0: empty): 2^probation_bits of them.
+    /// @brief Probation entries (check_bits of hash, 8 of sighter tag; 0: empty): 2^probation_bits of them.
     static constexpr unsigned probation_bits = 16;
+
+    /// @brief Bits of the hash an entry keeps besides its index. A motif nobody repeats is registered
+    ///        by collision once in 2^check_bits: with 8, once in 256, random data rewritten phase
+    ///        after phase filled the region with motifs no chunk used.
+    static constexpr unsigned check_bits = 24;
 
     /// @brief Is @p ptr inside the region (a motif)? False before the first registration.
     /// @details One acquire load and a subtract-compare, on the read path of every
@@ -359,7 +364,7 @@ class MotifRegion
     static inline std::atomic<std::size_t>                     full_{0};             ///< MotifStats::full.
     static inline std::atomic<std::size_t>                     sizes_{0};            ///< MotifStats::sizes.
     static inline std::atomic<std::size_t>                     refused_parallel_{0}; ///< MotifStats::refused_parallel.
-    static inline std::array<std::atomic<std::uint16_t>, std::size_t{1} << probation_bits>
+    static inline std::array<std::atomic<std::uint32_t>, std::size_t{1} << probation_bits>
         probation_{}; ///< First sightings.
     static inline constinit internal::Immortal<std::vector<std::uint8_t>>
         live_storage_{}; ///< Live flag per identifier.

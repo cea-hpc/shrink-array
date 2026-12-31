@@ -36,6 +36,7 @@ set(ALLOCATORS_INTERNAL_HEADERS
   public/fast_allocators/internal/append_text.h
   public/fast_allocators/internal/env_parse.h
   public/fast_allocators/internal/fatal.h
+  public/fast_allocators/internal/format_lib.h
   public/fast_allocators/internal/log_core.h
   public/fast_allocators/internal/os_diagnostics.h
   public/fast_allocators/internal/os_memory.h
@@ -138,6 +139,13 @@ target_include_directories(fast_allocators
   PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/public>
   $<BUILD_INTERFACE:${FAST_ALLOC_GENERATED_INCLUDE_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+# No <format> in the standard library (GCC 12): {fmt}. PUBLIC, the headers
+# include it.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../cmake/shrink_format.cmake)
+if (SHRINK_NEEDS_FMT)
+  target_link_libraries(fast_allocators PUBLIC fmt::fmt-header-only)
+endif ()
 
 if (ALLOCATORS_OMP)
   target_link_libraries(fast_allocators PUBLIC OpenMP::OpenMP_CXX)

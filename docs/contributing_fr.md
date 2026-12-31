@@ -56,7 +56,8 @@ courses. TSan sur OpenMP demande un runtime instrumenté, la libomp de LLVM avec
 LLVM) : un build Clang (`-DCHUNK_OPENMP=ON -DCHUNK_SANITIZER=thread`), lancé avec
 `OMP_TOOL_LIBRARIES=/usr/lib/llvm-23/lib/libarcher.so` (la libomp d'Ubuntu ne le trouve pas seule, et n'en
 dit rien) et `TSAN_OPTIONS=ignore_noninstrumented_modules=1`. `ARCHER_OPTIONS=verbose=1` affiche une ligne
-quand Archer est là : sans cette ligne, ne pas lire les rapports.
+quand Archer est là : sans cette ligne, ne pas lire les rapports. `.github/archer_check.sh clang++-23` le
+vérifie, et le job de nuit `x86-openmp-tsan` lance les tests de validation de cette façon.
 
 Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, la bibliothèque
 prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui

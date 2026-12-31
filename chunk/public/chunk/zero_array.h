@@ -149,7 +149,8 @@ class Array : public ArrayChunkBase<Array<T, IntType>>,
      *           array is empty, so a push_back on it yields one element)
      * @note May run inside a parallel region, for a work array of the calling
      *       thread: construction and destruction take the library's cold-path
-     *       lock (internal/cold_path_lock.h), one array at a time.
+     *       lock (internal/cold_path_lock.h), one array at a time. Destroying
+     *       an array several threads have written is a sequential point.
      */
     explicit Array(IntType sz = 0)
     {
