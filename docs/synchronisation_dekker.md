@@ -8,6 +8,9 @@
 > compression) is described in [algo_zero_or_value.md](algo_zero_or_value.md) §7 and §8. The names used
 > are those of the current tree; when in doubt, the code is the reference, in particular the
 > comments in `internal/write_compress_sync_policy.h`, which carry the ordering proof.
+>
+> Figures given without a machine or a date were measured during the development, before 0.3.0, and
+> their conditions were not recorded: read them as orders of magnitude.
 
 ***
 
