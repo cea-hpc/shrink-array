@@ -34,7 +34,6 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
-#include "fast_allocators/internal/format_lib.h"        // fmtlib::format (print_type_name)
 #include "chunk/phases.h"                               // compress_all
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
