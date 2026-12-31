@@ -76,6 +76,7 @@ the tag's checksum to the recipe.
   (`fast_allocators/internal/format_lib.h`); an installed package asks for it (`find_dependency`).
   The CI builds and installs the library with GCC 12. GCC 11 stays out: its `std::vector` cannot be
   constant-initialised, which the library's static objects rely on.
+- The CI builds and tests `CHUNK_PHASES=between` with GCC 14: only `compile_all.sh` did.
 
 ### Changed
 
