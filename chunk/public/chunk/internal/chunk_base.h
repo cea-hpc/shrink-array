@@ -859,7 +859,8 @@ class ChunkBase : public CRTPSupport<Derived>,
     // MM_PROTECT (null; see first_value_ptr()). const: lands in .rodata, so a write
     // through arr(i) into a compressed chunk faults instead of silently changing
     // every such chunk.
-    alignas(bits::WordT) static inline constinit const FirstValueBuffer first_value_buffer_{};
+    // alignas(T) too: the word alone would LOWER the alignment of a type that asks for more.
+    alignas(bits::WordT) alignas(T) static inline constinit const FirstValueBuffer first_value_buffer_{};
 
   protected:
     /**

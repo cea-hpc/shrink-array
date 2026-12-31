@@ -179,7 +179,7 @@ class ChunkSpec<T>
         std::conditional_t<is_packed_bit_v<T>,
                            std::array<bits::WordT, const_buffer_size * sizeof(T) / sizeof(bits::WordT)>,
                            std::array<T, const_buffer_size>>;
-    alignas(bits::WordT) static inline constinit const SecondValueStorage second_value_buffer_ = []
+    alignas(bits::WordT) alignas(T) static inline constinit const SecondValueStorage second_value_buffer_ = []
     {
         SecondValueStorage arr{};
         if constexpr (is_packed_bit_v<T>)

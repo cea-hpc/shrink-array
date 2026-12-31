@@ -444,8 +444,8 @@ void zero::Array<T, IntType>::resize(IntType newsz)
     // And BEFORE the compression pass (as SecondValueArrayBase::resize_common()): a
     // replayed write can queue its chunk again, and the realloc and
     // resize_chunk_tables() rely on the pass leaving the lists empty.
-    // force: see clear_core().
-    this->flush_pending_deferred_ops(/*force=*/true);
+    // Inside a region, a work array of this thread's: its own rank's ops only.
+    this->flush_deferred_ops_of_array();
 
     if constexpr (chunk_config::use_fast_block_compression)
     {

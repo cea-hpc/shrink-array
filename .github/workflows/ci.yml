@@ -201,6 +201,12 @@ jobs:
           - name: OpenMP, automatic phases
             runner: ubuntu-24.04
             cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_PHASES=auto
+          # No compression during a region, a pass at its end (the same entry points):
+          # chunk_config::embedded_compression is false in this build alone, and
+          # explicit_compression_validation skipped in every other.
+          - name: OpenMP, compression between the regions
+            runner: ubuntu-24.04
+            cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_PHASES=between
           # The std backend (the library's own std::jthread team, no OpenMP) and
           # the TBB adaptor: std_thread_validation and tbb_validation. Installed
           # too: the std backend's headers (pmp_std*.h) and its Threads
@@ -356,6 +362,8 @@ jobs:
           cmake --install build-fc --prefix "$RUNNER_TEMP/consumer-prefix"
           find "$RUNNER_TEMP/consumer-prefix" -type f
           [ "$(find "$RUNNER_TEMP/consumer-prefix" -type f | wc -l)" = 1 ]
+      - name: The caller's CMAKE_CXX_FLAGS_<CONFIG> reach the compiler
+        run: scripts/check_caller_flags.sh
 
   # The std backend runs its own threads (std::jthread team, thread-rank registry,
   # the TBB adaptor on top): ThreadSanitizer sees those as it does not see OpenMP's.

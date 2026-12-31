@@ -361,6 +361,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         // No pass runs next to a write (config.h, embedded_compression): nothing to
         // announce, wait for or defer. The body queues the chunk it may have made
         // uniform; compress_all() drains the queues between the regions.
+        internal::ExclusiveStep<ChunkT>::check_write(); // check builds
         lbd_info();
         std::forward<WriteCallable>(write_body)();
         return false;

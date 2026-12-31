@@ -429,25 +429,34 @@ else()
     set(_chunk_ndebug " -DNDEBUG")
 endif()
 
-# Top level: in the cache, as before. Consumed by another project: plain
-# variables of this subtree -- the cache is the consumer's.
-if(SHRINK_ARRAY_IS_TOP_LEVEL)
-    set(CMAKE_CXX_FLAGS_DEBUG
-        "-O0 -g"
-        CACHE STRING "Debug flags" FORCE)
-
-    set(CMAKE_CXX_FLAGS_RELEASE
-        "-O3 ${_chunk_opt_g}${_chunk_ndebug}"
-        CACHE STRING "Release flags" FORCE)
-
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO
-        "-O3 ${_chunk_opt_g}${_chunk_ndebug}"
-        CACHE STRING "RelWithDebInfo flags" FORCE)
-else()
-    set(CMAKE_CXX_FLAGS_DEBUG "-O0 -g")
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
-endif()
+# The library's flags replace CMake's own defaults, never flags the caller chose:
+# -DCMAKE_CXX_FLAGS_RELEASE=... (_DEBUG, CMAKE_CXX_FLAGS_RELWITHDEBINFO), a preset,
+# the project that includes this one. What tells them apart: the value is CMake's default, or the
+# one a previous configure of this build tree put in the cache.
+# Top level: in the cache. Consumed by another project: plain variables of this
+# subtree -- the cache is the consumer's.
+function(_chunk_default_flags config flags)
+    set(_var CMAKE_CXX_FLAGS_${config})
+    string(STRIP "${${_var}}" _current)
+    string(STRIP "${${_var}_INIT}" _cmake_default)
+    if(NOT _current STREQUAL "" AND NOT _current STREQUAL _cmake_default
+       AND NOT _current STREQUAL "${CHUNK_SET_CXX_FLAGS_${config}}")
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" _build_type)
+        if(_build_type STREQUAL config)
+            message(STATUS "${_var} kept as given: ${_current} (the library's: ${flags})")
+        endif()
+        return()
+    endif()
+    if(SHRINK_ARRAY_IS_TOP_LEVEL)
+        set(${_var} "${flags}" CACHE STRING "Flags of the ${config} builds" FORCE)
+        set(CHUNK_SET_CXX_FLAGS_${config} "${flags}" CACHE INTERNAL "The ${_var} the library chose")
+    else()
+        set(${_var} "${flags}" PARENT_SCOPE)
+    endif()
+endfunction()
+_chunk_default_flags(DEBUG "-O0 -g")
+_chunk_default_flags(RELEASE "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
+_chunk_default_flags(RELWITHDEBINFO "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
 
 # ── Runtime RPATH: embed the compiler's own runtime libraries ─────────────────
 # Binaries built with a module compiler (llvm/20.1.8, gcc/15.2.0) depend on that

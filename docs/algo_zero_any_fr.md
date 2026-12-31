@@ -7,6 +7,9 @@
 > opérations sur plages) est décrite dans [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md), et la
 > géométrie dynamique dans [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md). En cas de
 > doute, c'est le code qui fait foi.
+>
+> Les chiffres donnés sans machine ni date ont été mesurés pendant le développement, avant la 0.3.0, et
+> leurs conditions n'ont pas été notées : à lire comme des ordres de grandeur.
 
 ***
 
