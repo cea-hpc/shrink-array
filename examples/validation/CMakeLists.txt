@@ -223,6 +223,11 @@
 #                           keeps what both name). Its own executable
 #                           (pattern_validation_zero_any_<size>), default static
 #                           size (pattern::Array is static only).
+#   foreign_region_validation  regions that touch no array, opened by another
+#                           host thread while the main thread writes outside
+#                           any region: they end no phase (no pass under the
+#                           writer, every value right); a region of that thread
+#                           on an array still is a phase.
 #   std_thread_validation   std builds: arrays written from the application's
 #                           own std::threads -- new ones every phase, then
 #                           long-lived ones on a barrier -- each with a rank
@@ -340,7 +345,8 @@ math(EXPR _rt_nvar_last "${_rt_nvar} - 1")
 set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation open_types_validation
                         mark_path_validation fill_range_mt_validation index64_validation
                         swap_move_validation range_counters_validation thread_growth_validation
-                        nested_region_validation concurrent_teams_validation foreign_threads_validation raw_ref_validation iterator_validation
+                        nested_region_validation concurrent_teams_validation foreign_threads_validation foreign_region_validation
+                        raw_ref_validation iterator_validation
                         stale_proxy_validation
                         region_storage_validation compound_ops_validation bulk_write_team_validation
                         shrink_to_fit_validation chunk_exchange_validation signed_zero_validation

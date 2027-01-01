@@ -113,6 +113,14 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- OMPT and `CHUNK_PHASES=auto` builds: the end of an outermost parallel region opened by another
+  thread of the program -- a threaded BLAS on a `std::thread` -- ended the library's phase while the
+  main thread wrote the arrays outside any region: deferred writes replayed and a compression pass
+  run under that thread's writes, with no handshake (a possible lost write or memory corruption).
+  Such a region, opened while another thread holds the arrays outside a region, is now a phase only
+  from the first use of an array by one of its threads, and its end ends a phase only then; a region
+  at whose end another thread has taken the arrays ends none (`foreign_region_validation`,
+  `docs/getting_started.md` section 5).
 - A thread that resized, swapped or bulk-filled a work array of its own inside a region also replayed
   the deferred writes of the other threads' work arrays, whose destruction then walked every thread's
   candidate list without a lock while the threads appended to them: a possible memory corruption, and
