@@ -57,15 +57,15 @@
 #include <utility>     // std::move (import_array), std::cmp_greater_equal
 #include <vector>      // std::vector (ArrayState's chunks)
 
-#include "chunk/range_ops.h"                  // copy_range, fill_range, assume_drained, is_zero_or_value_array_v
-#include "chunk/bit.h"                        // is_packed_bit_v
-#include "chunk/internal/chunk_traits.h"      // is_zero_any_family_v, has_motif_state_v
-#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size
-#include "chunk/internal/const_slot.h"        // ConstSlot
-#include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED (import_chunk's arguments)
-#include "chunk/internal/relaxed_element.h"   // load_element_relaxed (a motif chunk's offset)
-#include "chunk/config.h"                     // build_config::chunk_dynamic
-#include "chunk/internal/same_value.h"        // same_value
+#include "chunk/range_ops.h"             // copy_range, fill_range, assume_drained, is_zero_or_value_array_v
+#include "chunk/bit.h"                   // is_packed_bit_v
+#include "chunk/internal/chunk_traits.h" // is_zero_any_family_v, has_motif_state_v
+#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_active_chunk_size, chunk_size_error, BirthAtActiveSize
+#include "chunk/internal/const_slot.h"      // ConstSlot
+#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED (import_chunk's arguments)
+#include "chunk/internal/relaxed_element.h" // load_element_relaxed (a motif chunk's offset)
+#include "chunk/config.h"                   // build_config::chunk_dynamic
+#include "chunk/internal/same_value.h"      // same_value
 
 namespace shrink_array
 {
@@ -366,6 +366,35 @@ template <ExchangeableArray Arr>
     return state;
 }
 
+namespace internal
+{
+/// @brief RAII: the arrays constructed in the scope are born at @p size exactly (import_array()'s
+///        replacement, at the export's geometry), then the process-wide size is put back. At a
+///        quiescent point only, as rechunk_to(), which does the same around its temporary.
+class BirthGeometryScope
+{
+  public:
+    /// @brief Make @p size, a size chunk_size_error() accepts, the active one.
+    explicit BirthGeometryScope(unsigned int size) noexcept
+    {
+        set_active_chunk_size(size);
+        set_thread_chunk_size(size);
+    }
+    ~BirthGeometryScope()
+    {
+        set_active_chunk_size(active_size_);
+    }
+    BirthGeometryScope(const BirthGeometryScope&)            = delete;
+    BirthGeometryScope& operator=(const BirthGeometryScope&) = delete;
+    BirthGeometryScope(BirthGeometryScope&&)                 = delete;
+    BirthGeometryScope& operator=(BirthGeometryScope&&)      = delete;
+
+  private:
+    unsigned int            active_size_ = active_chunk_size();
+    const BirthAtActiveSize birth_;
+};
+} // namespace internal
+
 /**
  * @brief Make @p arr the array @p state describes, whatever it held.
  * @details A fresh array of state.size elements (zero_or_value: with the
@@ -378,15 +407,34 @@ template <ExchangeableArray Arr>
  *          does not have), and theirs lie past its size.
  * @param arr   the array to replace, at a quiescent point (see the file comment)
  * @param state an export_array() result (its data still valid)
- * @return false, and @p arr unchanged, when a fresh array has another chunk
- *         size than state.chunk_size (a dynamic build at another geometry), or
- *         when @p state has fewer chunks than its size needs (not an export).
+ *          With the run-time geometry, @p arr takes state.chunk_size, whatever
+ *          its own and the ambient one were (an export made after a rechunk_to()).
+ * @return false, and @p arr unchanged, when state.chunk_size is not a size an
+ *         array of this build can have (a static build at another size, an
+ *         invalid size), or when @p state has fewer chunks than its size needs
+ *         (not an export).
  */
 template <ExchangeableArray Arr>
 [[nodiscard]] bool import_array(Arr& arr, const ArrayState<typename Arr::value_type>& state)
 {
-    using T = Arr::value_type;
-    Arr fresh(static_cast<decltype(arr.size())>(state.size));
+    using T     = Arr::value_type;
+    using Index = decltype(arr.size());
+    // Run-time geometry: born at the export's chunk size, which is not always the one a new
+    // array takes (a rechunk_to() of the source, by the program or by a RechunkDecider).
+    // Born there, not re-sized or cleared into it: a resize() and a teardown run a
+    // compression pass, which releases buffers of the source that @p state points into.
+    Arr fresh = [&state]() -> Arr
+    {
+        if constexpr (build_config::chunk_dynamic)
+        {
+            if (!chunk_size_error(state.chunk_size))
+            {
+                const internal::BirthGeometryScope geometry(state.chunk_size);
+                return Arr(static_cast<Index>(state.size));
+            }
+        }
+        return Arr(static_cast<Index>(state.size));
+    }();
     if (fresh.chunk_size() != state.chunk_size || state.chunk_size == 0)
     {
         return false;

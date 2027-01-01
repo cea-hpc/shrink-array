@@ -84,6 +84,10 @@ the tag's checksum to the recipe.
 
 ### Changed
 
+- Run-time geometry: `import_array()` gives the array the chunk size of the export. It returned
+  false when that size was not the one a new array takes -- the export of an array re-chunked by
+  `rechunk_to()` or by a `RechunkDecider`, which could not even be imported back into itself. A static
+  build still refuses another size than its own (`differential_validation`).
 - Element writes are faster. With GCC 16, which left the small functions of the write path out of
   line, 12 to 35 % less time per write at 1 thread and 6 to 23 % at 12 (Ryzen 9900X); with clang,
   the read-modify-writes of `zero`, whose body was passed by value, take 58 % less at 1 thread.
