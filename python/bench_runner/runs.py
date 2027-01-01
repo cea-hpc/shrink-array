@@ -577,9 +577,9 @@ def effective_timeout(base_timeout, per_thread, tc):
 
 def run_with_rebuild_retry(build_root, config, var, stage, exe, env_vars,
                            timeout, extra_ld_library_path,
-                           rebuild_retries, rebuild_wait, cwd=None):
+                           rebuild_retries, rebuild_wait, cwd=None, on_stdout=None):
     """Run `exe`; if it vanished (concurrent rebuild → code -2), wait, re-resolve
-    and retry up to rebuild_retries times. Returns
+    and retry up to rebuild_retries times. on_stdout: as run_cmd()'s. Returns
     (ok, dur, code, err_tail, mem_mo, exe_used)."""
     for attempt in range(rebuild_retries + 1):
         # --mode selects the stage at run time (one executable per variant).
@@ -587,7 +587,7 @@ def run_with_rebuild_retry(build_root, config, var, stage, exe, env_vars,
         # simply get told the mode they were built for.
         ok, dur, code, err_tail, mem_mo = run_cmd(
             [exe, "--mode", stage], env_vars, timeout, extra_ld_library_path=extra_ld_library_path,
-            cwd=cwd
+            cwd=cwd, on_stdout=on_stdout
         )
         if code != -2:
             return ok, dur, code, err_tail, mem_mo, exe

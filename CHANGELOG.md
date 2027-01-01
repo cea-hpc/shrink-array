@@ -110,6 +110,10 @@ the tag's checksum to the recipe.
   it reached the caller: a program could catch at one thread what ended it at eight. OpenMP already
   stopped in both cases; a serial build still hands the exception to the caller
   (`exceptions_validation`).
+- `bench_and_test.py`: the speedup against the baseline is on the computation time, the timed
+  iterations, when both runs print it. It was on the wall time, whose fill and process start, common
+  to every variant, pulled it towards 1. `bench_summary.csv` has that time in a last column,
+  `AvgCompute_s`; `AvgTime_s` is still the wall time. Speedups of earlier campaigns do not compare.
 
 ### Fixed
 
@@ -132,6 +136,10 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
   warning at the start. A program that makes the phase calls itself runs without the tool
   (`phase_protocol_validation`, which now runs in OMPT builds too).
+- `thread_speedup.py`: a point that printed no computation time was read on the wall time against a
+  base on the computation time; the whole curve is then on the wall time. `--merge` labelled every
+  speedup with the smallest thread count of the runs, even those measured against another: they are
+  recomputed against a count that all the curves measured.
 - `a.set_chunk_size(n)` on an empty array no longer changes the size the arrays built after it are born
   at, `set_active_chunk_size()`'s, as `docs/api.md` said.
 - `CHUNK_THREAD_CAPACITY`: a value that is not entirely a number (`300abc`) is refused by the std
