@@ -148,6 +148,14 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
   warning at the start. A program that makes the phase calls itself runs without the tool
   (`phase_protocol_validation`, which now runs in OMPT builds too).
+- Multi-config generators (Visual Studio, Xcode, Ninja Multi-Config): the debug checks and the target
+  flags follow the configuration built. They followed `CMAKE_BUILD_TYPE`, which these generators
+  ignore: a Debug build had no debug check and was compiled with `-march=native`. The installed
+  headers are those of the configuration installed: one configuration per prefix.
+- `-DCHUNK_SIZE=N` builds that static size alone, unless `CHUNK_STATIC_SIZES` is given. It was defined
+  on top of each library's own size, and which one won depended on their digits: with 128,
+  `chunk_zero_1024` had chunks of 128. `compile_all.sh --llvm-cs=N` has `_N` targets now.
+  `scripts/check_build_config.sh` checks both in the CI.
 - `thread_speedup.py`: a point that printed no computation time was read on the wall time against a
   base on the computation time; the whole curve is then on the wall time. `--merge` labelled every
   speedup with the smallest thread count of the runs, even those measured against another: they are

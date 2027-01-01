@@ -178,8 +178,19 @@ endif()
 
 # ── Build type ────────────────────────────────────────────────────────────────
 # Top level only: a consumer's build type is its own.
-if(SHRINK_ARRAY_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE)
+# A multi-config generator (Visual Studio, Xcode, Ninja Multi-Config) chooses it at
+# build time and ignores CMAKE_BUILD_TYPE: nothing below may read that one there.
+# _chunk_build_type is empty then, and what depends on the configuration is a
+# $<CONFIG:...> expression.
+get_property(CHUNK_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(SHRINK_ARRAY_IS_TOP_LEVEL AND NOT CMAKE_BUILD_TYPE AND NOT CHUNK_MULTI_CONFIG)
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build" FORCE)
+endif()
+if(CHUNK_MULTI_CONFIG)
+    set(_chunk_build_type "")
+    message(STATUS "Multi-config generator (${CMAKE_CONFIGURATION_TYPES}): the configuration is chosen by cmake --build --config")
+else()
+    set(_chunk_build_type "${CMAKE_BUILD_TYPE}")
 endif()
 
 # ── Static chunk sizes built ──────────────────────────────────────────────────
@@ -190,10 +201,21 @@ endif()
 # a third less to compile. A consumer of this project always gets both sizes. An
 # explicit list wins. Declared here, before any subdirectory: chunk/, examples/ and
 # the bench read the resolved list.
+#
+# -DCHUNK_SIZE=N: that size alone in place of auto's, and the one of the libraries
+# without a size in their name (chunk, chunk_vector; 64 by default). It used to be
+# defined for every source on top of each library's own CHUNK_SIZE: the last -D on the
+# command line won, and CMake sorts them as text, so -DCHUNK_SIZE=128 built
+# chunk_zero_1024 with chunks of 128.
 set(CHUNK_STATIC_SIZES "auto" CACHE STRING
     "Compile-time chunk sizes built (semicolon list, powers of two or multiples of 64), or auto: 256;1024, 256 alone in a top-level Debug or sanitizer build")
+if(NOT "${CHUNK_SIZE}" STREQUAL "" AND NOT CHUNK_SIZE MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "CHUNK_SIZE='${CHUNK_SIZE}': a power of two or a multiple of 64")
+endif()
 if(CHUNK_STATIC_SIZES STREQUAL "auto")
-    if(SHRINK_ARRAY_IS_TOP_LEVEL AND (CMAKE_BUILD_TYPE STREQUAL "Debug" OR NOT CHUNK_SANITIZER STREQUAL "none"))
+    if(NOT "${CHUNK_SIZE}" STREQUAL "")
+        set(CHUNK_STATIC_SIZES "${CHUNK_SIZE}")
+    elseif(SHRINK_ARRAY_IS_TOP_LEVEL AND (_chunk_build_type STREQUAL "Debug" OR NOT CHUNK_SANITIZER STREQUAL "none"))
         set(CHUNK_STATIC_SIZES "256")
     else()
         set(CHUNK_STATIC_SIZES "256;1024")
@@ -360,9 +382,10 @@ endif()
 # on in a Debug build, recorded in the generated build_options.h headers rather
 # than passed as -DDEBUG -- a generic macro every program may define its own
 # way. Deliberately not an option(): the default follows the build type of THIS
-# configure; -DCHUNK_DEBUG=ON / OFF forces it.
-if(NOT DEFINED CHUNK_DEBUG)
-    if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+# configure; -DCHUNK_DEBUG=ON / OFF forces it. With a multi-config generator it stays
+# undefined here: each configuration has its own header, on in Debug's.
+if(NOT DEFINED CHUNK_DEBUG AND NOT CHUNK_MULTI_CONFIG)
+    if(_chunk_build_type STREQUAL "Debug")
         set(CHUNK_DEBUG ON)
     else()
         set(CHUNK_DEBUG OFF)
@@ -432,8 +455,8 @@ function(_chunk_default_flags config flags)
     string(STRIP "${${_var}_INIT}" _cmake_default)
     if(NOT _current STREQUAL "" AND NOT _current STREQUAL _cmake_default
        AND NOT _current STREQUAL "${CHUNK_SET_CXX_FLAGS_${config}}")
-        string(TOUPPER "${CMAKE_BUILD_TYPE}" _build_type)
-        if(_build_type STREQUAL config)
+        string(TOUPPER "${_chunk_build_type}" _build_type)
+        if(CHUNK_MULTI_CONFIG OR _build_type STREQUAL config)
             message(STATUS "${_var} kept as given: ${_current} (the library's: ${flags})")
         endif()
         return()
@@ -553,25 +576,27 @@ if(NOT CHUNK_NATIVE_TUNING)
         add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-no-intel-lib;-fveclib=none>")
         add_link_options($<$<LINK_LANGUAGE:CXX>:-no-intel-lib>)
     endif()
-elseif(CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+else()
+    # The optimised builds only, a multi-config generator's too.
+    set(_opt "$<CONFIG:Release,RelWithDebInfo>")
     if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
-        add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-tp=host>)
+        add_compile_options($<$<AND:${_opt},$<COMPILE_LANGUAGE:CXX>>:-tp=host>)
     elseif(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
         if(CHUNK_ONEAPI_XHOST)
-            add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-xHost>)
+            add_compile_options($<$<AND:${_opt},$<COMPILE_LANGUAGE:CXX>>:-xHost>)
         else()
-            add_compile_options(-march=native)
+            add_compile_options($<${_opt}:-march=native>)
         endif()
         if(CHUNK_ONEAPI_NO_INTEL_LIBS)
-            add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-no-intel-lib;-fveclib=none>")
-            add_link_options($<$<LINK_LANGUAGE:CXX>:-no-intel-lib>)
+            add_compile_options("$<$<AND:${_opt},$<COMPILE_LANGUAGE:CXX>>:-no-intel-lib;-fveclib=none>")
+            add_link_options($<$<AND:${_opt},$<LINK_LANGUAGE:CXX>>:-no-intel-lib>)
         endif()
     else()
         # GCC et Clang
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "(aarch64|arm)")
-            add_compile_options(-mcpu=native)
+            add_compile_options($<${_opt}:-mcpu=native>)
         else()
-            add_compile_options(-march=${CHUNK_X86_MARCH})
+            add_compile_options($<${_opt}:-march=${CHUNK_X86_MARCH}>)
         endif()
     endif()
 endif()
@@ -922,15 +947,6 @@ function(chunk_require_cxx20 target scope)
   endif()
 endfunction()
 
-# Compile-time chunk geometry (see chunk/public/chunk/internal/chunk_size_config.h).
-# Global so every TU sees the same value (chunk_size_config.h is inline → ODR).
-if(DEFINED CHUNK_SIZE)
-    add_compile_definitions(CHUNK_SIZE=${CHUNK_SIZE})
-    message(STATUS "chunk geometry: CHUNK_SIZE=${CHUNK_SIZE} (overriding default 64)")
-else()
-    message(STATUS "chunk geometry: CHUNK_SIZE=64 (default; pass -DCHUNK_SIZE=N to override)")
-endif()
-
 # ── include-what-you-use (optional) ──────────────────────────────────────────
 # Ninja job pool for the unity-built executables (shrink_bench, validation):
 # each of their translation units peaks at ~3 GB under GCC, so two at once can
@@ -1147,13 +1163,17 @@ endif()
 # MM_PROTECT, std_alloc) skip them. -DCHUNK_BUILD_VALIDATION=ON / OFF forces
 # the choice. Deliberately not an option(): the default follows the build type
 # and options of THIS configure, so a cached value cannot go stale when they
-# change. Decided here, before the library: see CHUNK_TEST_HOOKS below.
+# change. Decided here, before the library: see CHUNK_TEST_HOOKS below. With a
+# multi-config generator they are for every configuration or none, so off unless asked.
 if(DEFINED CHUNK_BUILD_VALIDATION)
     set(_build_validation ${CHUNK_BUILD_VALIDATION})
-elseif(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CHUNK_CHECK_OPTIM OR NOT CHUNK_SANITIZER STREQUAL "none")
+elseif(_chunk_build_type STREQUAL "Debug" OR CHUNK_CHECK_OPTIM OR NOT CHUNK_SANITIZER STREQUAL "none")
     set(_build_validation ON)
 else()
     set(_build_validation OFF)
+    if(CHUNK_MULTI_CONFIG AND SHRINK_ARRAY_IS_TOP_LEVEL)
+        message(STATUS "Validation harnesses: not built (-DCHUNK_BUILD_VALIDATION=ON, for every configuration)")
+    endif()
 endif()
 
 # The harnesses' test hooks (chunk/internal/test_hooks.h: forced deferrals,

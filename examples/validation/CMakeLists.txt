@@ -1035,7 +1035,7 @@ validation_standalone(chunk_index_sample_validation
 # build_options.h asks for the library's OpenMP and backend.
 validation_standalone(env_parse_validation THREADS OPENMP PMP_STD
                       INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
-                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${CHUNK_GENERATED_INCLUDE_DIR}
                                ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- rank_registry_validation: the rank registry of the threading backend
@@ -1061,7 +1061,7 @@ validation_standalone(slab_meta_validation THREADS SKIP77 INCLUDES ${PROJECT_SOU
 # build_options.h asks for the library's OpenMP and backend.
 validation_standalone(log_validation THREADS OPENMP PMP_STD
                       INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
-                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${CHUNK_GENERATED_INCLUDE_DIR}
                                ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 # ... and log_break_on_failure: its fatal child under gdb stops on SIGTRAP in
 # the fatal path, after the report, and aborts when continued; with

@@ -12,7 +12,7 @@
 
 ## 1. The principle
 
-In **static geometry** (`-DCHUNK_SIZE=…`, or the `_64`, `_256`, `_1024` targets of the benchmark),
+In **static geometry** (the `_256`, `_1024` targets, or the one size of `-DCHUNK_SIZE=…`),
 the chunk size is a compile-time constant. In **dynamic geometry**
 (`-DCHUNK_DYNAMIC`, `_dyn` targets), each array has its own size, which it can change
 during the run through a **rechunk**: the complete rebuild of its storage at another
