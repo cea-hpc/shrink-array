@@ -129,6 +129,7 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- cpp23: the statistics report printed the line `still compressed (at exit)` twice.
 - Run-time geometry: `rechunk_to()` of an array that holds elements lost the capacity a `reserve()`
   had given it -- the array came back with the chunks of its size only, and the next growth
   reallocated its tables. The capacity is kept, as it already was for an empty array

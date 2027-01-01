@@ -471,7 +471,9 @@ Two development branches, not in a release yet, and what comes next:
 
 - **`cpp23` -- C++23 and `mdspan`.** A multidimensional view on any array: `f[i, j]` goes
   through the same write proxy, and a tiled layout (16 x 16 tiles for 256-element chunks) makes
-  a uniform 2D or 3D region compress regardless of its width. Needs GCC 14 or Clang 18.
+  a uniform 2D or 3D region compress regardless of its width. Needs GCC 14 or Clang 18, and
+  for the views an `mdspan`: the standard library's (libstdc++ 16, libc++ 17) or kokkos/mdspan
+  on the include path. Without either the views are compiled out and their tests skipped.
   [docs/mdspan.md](https://github.com/cea-hpc/shrink-array/blob/cpp23/docs/mdspan.md).
 
 - **`cpp26` -- trying out C++26.** Started from `cpp23`, to measure what the new standard
