@@ -21,7 +21,9 @@
 // out of the container declaration. Refill: array_chunk_rechunk_refill.h; traces:
 // array_chunk_rechunk_trace.h.
 
+#include <algorithm>   // std::min (the capacity kept by a re-chunk)
 #include <cstddef>     // std::size_t
+#include <limits>      // std::numeric_limits (the capacity kept by a re-chunk)
 #include <new>         // std::bad_alloc (the capacity of an empty array)
 #include <type_traits> // std::remove_reference_t (the sweep's type)
 #include <utility>     // std::swap (the array swap)
@@ -229,6 +231,8 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         self.rechunk_empty(old_size, new_size);
         return {};
     }
+    // What a reserve() gave the array, kept across the re-chunk as rechunk_empty() keeps it.
+    const auto reserved = self.capacity();
 
     // All refusal exits are above. Only std::bad_alloc can still stop the re-chunk:
     // whatever throws is allocated before the refill releases the first source chunk,
@@ -282,6 +286,18 @@ std::expected<void, ChunkSizeError> RechunkSupport<Derived, true>::try_rechunk_t
         // Without the end-of-life census, from its birth: tmp's death is not an exit
         // (ArrayChunkBase::exit_census_), when the re-chunk gives up either.
         tmp.exit_census_ = false;
+
+        // The capacity of a reserve() past the size: tmp was born for the elements only.
+        // Before the refill, as whatever may throw (the comment above); the new chunks
+        // are at the first constant. The last index, not the count (rechunk_empty()), and
+        // no further than IndexType goes: the capacity of an array of its largest size
+        // is past it.
+        const auto last_reserved =
+            std::min(reserved - 1, static_cast<decltype(reserved)>(std::numeric_limits<IndexType>::max()));
+        if (last_reserved >= tmp.capacity())
+        {
+            tmp.reserve(static_cast<IndexType>(last_reserved));
+        }
 
         // Seed the variant state BEFORE the refill (zero_or_value second_value,
         // used by its compression decisions).

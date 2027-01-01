@@ -116,8 +116,8 @@ for (long i = 0; i < static_cast<long>(temp.size()); i += temp.chunk_size())
 const auto registered = Array<double>::second_value_stats().handed_out - before;
 ```
 
-`written(i)` dit si le chunk de l'élément `i` détient un tampon. `second_value_stats()` compte par
-type d'élément, sur tous les `zero_any::Array<double>` et `pattern::Array<double>` du programme :
+`written(i)` dit si le chunk de l'élément `i` détient un tampon. `second_value_stats()` rend un
+`SecondValueStats`, qui compte par type d'élément, sur tous les `zero_any::Array<double>` et `pattern::Array<double>` du programme :
 `handed_out` est le nombre d'identifiants distribués jusque-là, `in_use()` ceux qu'un chunk peut
 encore détenir, `capacity` la limite, et `exhausted` les nouvelles valeurs refusées faute
 d'identifiant (leurs chunks sont restés matérialisés). Le benchmark affiche les deux en fin de run
@@ -245,7 +245,7 @@ interne.
 |---|---|
 | `export_chunk(a, c)` | séquentiel : l'état du chunk `c` ; `data` pointe dans `a`, valable jusqu'à la prochaine écriture de `a` |
 | `import_chunk(a, c, state)` | séquentiel : le chunk `c` prend `state`, une constante sans tampon ; `false` si le chunk a été écrit |
-| `export_array(a)` | séquentiel : la taille, `chunk_size()`, la seconde valeur de zero_or_value, l'état de chaque chunk |
+| `export_array(a)` | séquentiel : un `ArrayState<T>` : la taille, `chunk_size()`, la seconde valeur de zero_or_value, l'état de chaque chunk |
 | `import_array(a, state)` | séquentiel : `a` devient le tableau que décrit `state`, quoi qu'il contînt ; `false` (et `a` inchangé) à une autre taille de chunk ; les chunks au-delà de la taille de `state` (un `reserve()`) ne sont pas importés |
 
 Toutes les variantes et tous les types d'élément sauf `Bit` (BitArray). À appeler après la
@@ -313,7 +313,7 @@ tous les backends.
 
 | appel | en-tête | ce qu'il fait |
 |---|---|---|
-| `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estime la mémoire du tableau à chaque taille candidate ; en lecture seule, à un point de repos |
+| `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estime la mémoire du tableau à chaque taille candidate : un `ChunkSizeReport`, dont `table` a un `ChunkSizeEstimate` par taille, `best` et `cur` étant les lignes de la meilleure taille et de l'actuelle ; en lecture seule, à un point de repos |
 | `RechunkDecider` avec `RechunkPolicy` | `chunk/rechunk_decider.h` | décide, tick après tick, si un rechunk en vaut la peine |
 | `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)**, hors de toute région ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
 | `decider.print_rechunk_log()` | | la table des rechunks effectués |
@@ -322,6 +322,19 @@ tous les backends.
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille de chunk du processus, avant `Runtime::init()` : la première géométrie |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille vers laquelle sont aiguillées les prochaines allocations de chunk du thread appelant ; la bibliothèque la fixe avant chaque allocation. Pas la géométrie d'un nouveau tableau : les tableaux naissent à `set_active_chunk_size()`, `a.set_chunk_size(n)` fixe celle d'un tableau vide |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | les métadonnées d'un chunk, pour les options du conseiller |
+
+Les membres de `RechunkPolicy` (leurs valeurs par défaut sont à la déclaration, `chunk/rechunk_decider.h`) :
+
+| membres | ce qu'ils règlent |
+|---|---|
+| `dry_run` | `true` : journaliser le verdict, ne rien changer |
+| `stability_ticks`, `cooldown_ticks`, `anti_reversal_ticks` | le nombre de ticks où la meilleure taille doit se maintenir, l'attente entre deux rechunks d'un tableau, et celle avant qu'il revienne à une taille quittée |
+| `min_gain_bytes`, `min_gain_frac` | le plus petit gain qui vaut un rechunk, en octets et en fraction de la mémoire actuelle |
+| `max_coarsen_factor`, `coarsen_gain_multiple`, `coarsen_min_meta_gain_bytes`, `coarsen_min_meta_rate`, `coarsen_trust_ratio` | chunks plus grands seulement : le plus grand pas, le gain exigé par rapport à celui de chunks plus petits, les métadonnées à économiser (en octets, et par seconde de reconstruction), et la part mesurée du gain prévu sous laquelle les chunks du tableau ne grossissent plus |
+| `max_backoff_ticks` | un tableau qui n'a rien à gagner est analysé de moins en moins souvent, tous les tant de ticks au plus |
+| `advisor_grid_bits` | les tailles candidates entre les puissances de deux |
+| `trace_array` | le seul tableau dont les analyses sont tracées (vide : tous) |
+| `force_size`, `force_at`, `force_toggle`, `force_alt` | tests : des rechunks quoi que dise l'analyse, ignorés sous `dry_run` |
 
 La politique, ses valeurs par défaut et les résultats mesurés : [rechunk_adaptatif_fr.md](rechunk_adaptatif_fr.md).
 

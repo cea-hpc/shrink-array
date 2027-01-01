@@ -5,8 +5,9 @@ import sys
 
 from .. import share
 from ..builds import is_compression_only_config, is_threaded_config, short_config_label, skip_variant_on_config
+from ..parsing import parse_compute_time_s
 from ..progress import _prog, get_progress_bar
-from ..report import save_partial
+from ..report import save_partial, time_speedup
 from ..runs import _append_error_now, effective_timeout, run_with_rebuild_retry
 from ..settings import PERF_TIMEOUT_BASELINE_FACTOR, config_env
 from ..term import bold, cyan, dim, green, red, yellow
@@ -14,10 +15,11 @@ from ..term import bold, cyan, dim, green, red, yellow
 
 def run_perf_phase(args, plan, counter, errors, results):
     """Time every (config, variant, thread count), --reps_perf runs where the
-    policy says so, and record (average, peak memory) in results, the summary
-    CSV rewritten at each point."""
+    policy says so, and record (average wall time, peak memory, average
+    computation time) in results, the summary CSV rewritten at each point."""
     print(cyan(bold(f"\n🚀 Performance — threads {args.threads}")))
     baseline_times = {}
+    baseline_computes = {}
     baseline_mems  = {}
     unit = None
     for cfg in args.configs:
@@ -29,6 +31,7 @@ def run_perf_phase(args, plan, counter, errors, results):
         # resetting it.
         if not is_compression_only_config(cfg):
             baseline_times = {}
+            baseline_computes = {}
             baseline_mems  = {}
         # --pool: the unit is perf/<base config>, the compression-only
         # configs that follow it (the ones inheriting its baseline above)
@@ -51,6 +54,7 @@ def run_perf_phase(args, plan, counter, errors, results):
             for tc in plan.threads_for(var, cfg):
                 run_times = []
                 run_mems  = []
+                run_computes = []
                 _reps = plan.reps_perf_for(var, tc, cfg)
                 _timeout = effective_timeout(
                     args.timeout, args.timeout_per_thread, tc)
@@ -78,15 +82,19 @@ def run_perf_phase(args, plan, counter, errors, results):
                     )
                     sys.stdout.flush()
 
+                    out = []
                     ok, dur, code, err_tail, mem_mo, exe = run_with_rebuild_retry(
                         args.build_root, cfg, var, "perf", exe,
                         {"OMP_NUM_THREADS": str(tc), **config_env(cfg)}, _timeout,
                         plan.extra_ldpath,
                         args.rebuild_retries, args.rebuild_wait,
-                        cwd=args.output_dir
+                        cwd=args.output_dir, on_stdout=out.append
                     )
                     if ok:
                         run_times.append(dur)
+                        comp = parse_compute_time_s(out[-1]) if out else None
+                        if comp is not None:
+                            run_computes.append(comp)
                         if mem_mo is not None:
                             run_mems.append(mem_mo)
                     else:
@@ -101,22 +109,29 @@ def run_perf_phase(args, plan, counter, errors, results):
                 if run_times:
                     avg = sum(run_times) / len(run_times)
                     peak_mem = max(run_mems) if run_mems else None
-                    results[(cfg, var, tc)] = (avg, peak_mem)
+                    # Of the same runs as avg, or none: see time_speedup.
+                    compute = (sum(run_computes) / len(run_computes)
+                               if len(run_computes) == len(run_times) else None)
+                    results[(cfg, var, tc)] = (avg, peak_mem, compute)
                     save_partial(results, args.summary_csv, args.errors_log, args.baseline_variant)
                     mem_str = (f" | {peak_mem:7.0f} Mo"
                                if peak_mem is not None else " |          ")
 
                     if var == args.baseline_variant:
                         baseline_times[tc] = avg
+                        baseline_computes[tc] = compute
                         if peak_mem is not None:
                             baseline_mems[tc] = peak_mem
                         sys.stdout.write(
                             f" -> Avg: {avg:8.3f}s{mem_str} (baseline)\n")
                     else:
                         # Time speedup vs vector (>1 = faster).
+                        speedup = None
                         if tc in baseline_times:
-                            speedup = baseline_times[tc] / avg
-                            _sp = f"speedup: {speedup:.2f}x"
+                            speedup, on_compute = time_speedup(
+                                (baseline_times[tc], baseline_computes[tc]), (avg, compute))
+                        if speedup is not None:
+                            _sp = f"speedup{'' if on_compute else ' (wall time)'}: {speedup:.2f}x"
                             speed_str = green(_sp) if speedup >= 1.0 else red(_sp)
                         else:
                             speed_str = None

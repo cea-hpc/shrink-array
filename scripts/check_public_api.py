@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The public interface is the one scripts/public_api.txt freezes.
 
-Two checks, against the tree:
+Four checks, against the tree:
 
 1. Headers: the [chunk/...] sections of public_api.txt are exactly the headers
    of chunk/public/chunk/ outside internal/. A header added there, moved under
@@ -28,6 +28,11 @@ library's machinery; they must not appear in a header's section.
    from the interface. INTERNAL_CLIENTS are the exceptions: the harnesses and
    the benchmarks, which look at the machinery on purpose.
 
+4. Documentation: docs/api.md and docs/api_fr.md name every name of the list (its
+   last component), and each call their tables show is in the list, but for
+   NOT_OURS. The section of the former names is left out. The headers of
+   OWN_PAGE are described on a page of their own: the API pages name the header.
+
 Usage: scripts/check_public_api.py [repo root]   (exit 1 on a failure)
 """
 
@@ -48,6 +53,16 @@ INTERNAL_CLIENTS = (
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NOT_CODE = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
 INCLUDE_DIRS = ("chunk/public", "fast_allocators/public")
+
+API_DOCS = ("docs/api.md", "docs/api_fr.md")
+# Experimental until 1.0 (public_api.txt), each with its own page.
+OWN_PAGE = ("chunk/mdspan.h", "chunk/mdspan_tile_ops.h")
+FORMER_NAMES = re.compile(r"^## (?:Names changed|Noms chang)", re.M)
+CODE_SPAN = re.compile(r"`([^`]+)`")
+CALL = re.compile(r"([A-Za-z_][\w:]*)\s*(?:<[^()]*?>)?\(")
+# Calls in the tables that are the language's, the standard library's or a parameter's.
+NOT_OURS = {"operator", "sizeof", "double", "a", "op", "f"}
+NOT_OURS_PREFIXES = ("std::", "omp_")
 
 
 def parse(path):
@@ -100,6 +115,26 @@ def reachable_words(root, header, cache):
     return words
 
 
+def check_doc(rel, text, names):
+    """The disagreements of the API page @p text with the public @p names."""
+    bad, words, in_code = [], set(), False
+    last = {n.split("::")[-1] for n in names}
+    former = FORMER_NAMES.search(text)
+    for n, line in enumerate(text[:former.start() if former else len(text)].splitlines(), 1):
+        if line.startswith("```"):
+            in_code = not in_code
+            continue
+        for code in [line] if in_code else CODE_SPAN.findall(line):
+            words.update(WORD.findall(code))
+            if in_code or not line.startswith("|"):
+                continue
+            for call in CALL.findall(code):
+                if call.split("::")[-1] not in last | NOT_OURS and not call.startswith(NOT_OURS_PREFIXES):
+                    bad.append("%s:%d: %s() is not in public_api.txt" % (rel, n, call))
+    bad += ["%s: %s is not mentioned" % (rel, n) for n in sorted(names) if n.split("::")[-1] not in words]
+    return bad
+
+
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     root = pathlib.Path(args[0] if args else pathlib.Path(__file__).resolve().parent.parent).resolve()
@@ -123,6 +158,12 @@ def main() -> int:
                 bad.append("%s: %s is in [not public]" % (header, name))
             elif last not in words:
                 bad.append("%s: %s is not declared there any more" % (header, name))
+
+    names = {n for h, section in sections.items() if h not in OWN_PAGE for n in section}
+    for rel in API_DOCS:
+        text = (root / rel).read_text(encoding="utf-8")
+        bad += check_doc(rel, text, names)
+        bad += ["%s: %s is not mentioned" % (rel, h) for h in OWN_PAGE if h in listed and h not in text]
 
     examples = root / "examples"
     for path in sorted(examples.rglob("*")):
