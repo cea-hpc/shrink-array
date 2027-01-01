@@ -494,6 +494,7 @@ void zero_any::ArrayImpl<Derived>::clear_core()
                         }
                     });
             })[0];
+        internal::rehome_after_team<ChunkType>(chunk_count_ > internal::teardown_team_min_chunks);
         probe.mark(internal::TeardownStep::park);
         probe.transfer(internal::TeardownStep::park, internal::TeardownStep::registry, registry_ms);
 
@@ -770,6 +771,7 @@ void zero_any::ArrayImpl<Derived>::release_chunk_range(int first, int last)
                     chunk_list_[j].values_store(ChunkBase<T, ChunkType>::first_value_ptr());
                 }
             });
+        internal::rehome_after_team<ChunkType>(!alone);
     }
 }
 

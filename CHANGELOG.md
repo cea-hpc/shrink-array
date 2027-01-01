@@ -148,6 +148,10 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
   warning at the start. A program that makes the phase calls itself runs without the tool
   (`phase_protocol_validation`, which now runs in OMPT builds too).
+- Memory that grew without bound in a multi-threaded build whose program opens no phase: an array
+  written by one thread and released by a team left most of its buffers on the lists of threads that
+  take none, and only a phase end put them back (25 MB a round for 4 M doubles at 4 threads). The
+  release does it now. Without the fast allocator the memory settles at about one array per thread.
 - `shrink_gui` could lose data. "git pull" during a merge resolved by hand aborted it: refused now.
   Deleting a run with its outputs took the logs another run had written in the same directory while
   this one waited in the queue, and, when `squeue` did not answer, the files of a run still writing.

@@ -65,7 +65,8 @@
 //   9. A loop of constructions and destructions holds a bounded number of buffers, whoever
 //      destroys: the calling thread (small arrays), one thread of a region (`single`), a team
 //      whose shares are not those of the writes, or a resize() that shrinks. A rank pops its
-//      own list only: buffers left on another one are allocated anew at every round.
+//      own list only: buffers left on another one are allocated anew at every round. Also with
+//      no phase at all: written by the calling thread, released by a team.
 //  10. The same loop, the array destroyed by each rank of a region in turn: the lists' own
 //      room stays bounded too. A pile once moved gives it back, or every rank that has
 //      destroyed an array keeps a pointer per buffer of it.
@@ -415,6 +416,35 @@ static void check_bounded_loop(const char* what, int arrays, int count, Release&
     expect(most <= bound, what, most, bound);
 }
 
+/// Case 9, no phase: @p count elements written by the calling thread and given to @p release,
+/// which a team runs, outside any region. No phase end puts the buffers back.
+template <typename Release>
+static void check_loop_without_phase(const char* what, int count, Release&& release)
+{
+    const long threads = CHUNK_PMP_MAX_THREADS;
+    long       written = 0;
+    long       most    = 0;
+    clear_all_reuse_lists();
+    for (long round = 0; round < 3 * (threads + 6); ++round)
+    {
+        {
+            Array<double> arr(count);
+            for (int i = 0; i < count; ++i)
+            {
+                arr[i] = 1.0 + i;
+            }
+            written = arr.written_chunk_count();
+            release(arr);
+        }
+        most = std::max(most, static_cast<long>(Manager::reuse_pool_blocks()));
+    }
+    // std-alloc: nobody owns a buffer, every rank's list ends up with a round's worth.
+    const long rounds = build_config::use_fast_alloc ? 3 : threads + 3;
+    const long bound  = (rounds * written) + (2L * Manager::get_max_parked_buffers(0U));
+    expect(most <= bound, what, most, bound);
+    clear_all_reuse_lists();
+}
+
 static void check_bounded_loops()
 {
     if constexpr (parks_on_clear)
@@ -437,6 +467,10 @@ static void check_bounded_loops()
         check_bounded_loop(
             "loop: an array destroyed by one thread of a region", 1, large, [](Live& live)
             { pmp::team(pmp::Options{}, [&](pmp::Team& team) { team.single([&] { live.clear(); }); }); });
+        check_loop_without_phase("loop: no phase, an array destroyed by a team", large,
+                                 [](Array<double>&) { /* destroyed as is */ });
+        check_loop_without_phase("loop: no phase, an array shrunk by a team", large,
+                                 [](Array<double>& arr) { arr.resize(1); });
     }
 }
 
@@ -447,8 +481,9 @@ static void check_list_room()
     {
         const int  threads = CHUNK_PMP_MAX_THREADS;
         const auto csz     = static_cast<int>(Array<double>(1).chunk_size());
-        const int  count   = 20000 * csz;
-        long       written = 0;
+        // Not a multiple of the ranks: the remainder of the division stays on the pile's list.
+        const int count   = ((5000 * threads) + (threads / 2)) * csz;
+        long      written = 0;
         clear_all_reuse_lists();
         for (int round = 0; round < std::min(threads, 12) + 1; ++round)
         {

@@ -24,7 +24,7 @@
 # The options no other job turns on (x86-configs): second values indexed and
 # the statistics, a Release without invariant checks at chunk size 1024,
 # shared libraries with libc++ and -Werror, the announced pure reads
-# (CHUNK_OPTIMISTIC_READS=OFF).
+# (CHUNK_OPTIMISTIC_READS=OFF), the block ledger under threads (CHUNK_FORCE_LEDGER).
 # The reader-vs-reclaim race widened by the read-delay hook (read-delay), on
 # AArch64 and x86: the one test that makes an optimistic read lose its race.
 # GenMC itself runs on every push (ci.yml).
@@ -537,6 +537,14 @@ jobs:
             packages: g++-14
             build_type: RelWithDebInfo
             cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_OPTIMISTIC_READS=OFF -DCHUNK_STATIC_SIZES=256
+          # _dyn: the lists per size and per array (keyed) exist there only.
+          - name: OpenMP, block ledger, _dyn
+            cc: gcc-14
+            cxx: g++-14
+            packages: g++-14
+            build_type: RelWithDebInfo
+            dyn: "ON"
+            cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_CHECK_OPTIM=ON -DCHUNK_FORCE_LEDGER=ON -DCHUNK_STATIC_SIZES=256
     env:
       CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
@@ -560,7 +568,7 @@ jobs:
           cmake -S . -B build -G Ninja
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           ${{ matrix.cmake_args }}
-          -DCHUNK_BUILD_DYN=OFF
+          -DCHUNK_BUILD_DYN=${{ matrix.dyn || 'OFF' }}
       - name: Build and run the validation harnesses (check target)
         run: cmake --build build --target check
 

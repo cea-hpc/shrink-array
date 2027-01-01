@@ -228,7 +228,9 @@ flowchart LR
   propriétaire de son slab. Un thread qui détruit ou rétrécit seul un tableau, hors région (builds
   OpenMP), l'y met tout de suite. Ailleurs un rang ne touche qu'à sa liste : les buffers rangés loin
   de leur propriétaire sont comptés, et la première fin de phase au-delà du budget les déplace
-  (`ReusePools::rehome_parked()`).
+  (`ReusePools::rehome_parked()`). La libération le fait aussi elle-même quand une équipe l'a menée
+  hors région, dès qu'ils dépassent le quart des buffers rangés : un programme peut n'ouvrir aucune
+  phase.
 - **Candidats** : une écriture qui fait d'un élément une constante comprimable met le chunk en
   file une seule fois (un drapeau atomique par chunk) dans la liste de candidats du rang. Une liste
   qui dépasse son seuil fait lancer une passe à son rang, sur son chemin lent ; la fin de phase
