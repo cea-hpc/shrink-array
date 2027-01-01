@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,6 +31,10 @@
 // After each throw: same size and capacity, same elements; the array then takes
 // writes, a resize and a compression as if nothing had happened. A constructor
 // that threw leaves no array registered.
+// An exception that leaves the body of a team or of a loop of the backend ends
+// the program, at any team size, one included, and with a message (each case in a
+// child); in a serial build it reaches the caller.
+//
 // Element types double, int and bool; indices int and std::int64_t.
 //
 // Exit status: 0 when every check holds, 1 otherwise.
@@ -39,7 +43,8 @@
 #include <cstdint>   // std::int64_t
 #include <exception> // std::exception
 #include <limits>    // std::numeric_limits
-#include <stdexcept> // std::out_of_range, std::length_error
+#include <stdexcept> // std::out_of_range, std::length_error, std::runtime_error
+#include <string>    // std::string, std::to_string (the children)
 #include <typeinfo>  // typeid: that type and no other
 #include <utility>   // std::as_const
 #include <vector>    // std::vector (the reference)
@@ -47,10 +52,12 @@
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init
 #include "chunk/internal/array_ids.h"    // ArrayIds::count
+#include "chunk/internal/pmp_chunk.h"    // pmp::team, pmp::parallel_for, pmp::backend
 #include "chunk/internal/zero_chunk.h"   // release_chunk_pools
+#include "chunk/phases.h"                // parallel_phase
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "validation_harness.h" // run() is called by validation_driver.cpp
+#include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 
 namespace validation::exceptions_validation
@@ -193,17 +200,114 @@ int run_type()
     return fails;
 }
 
+constexpr const char* thrown_text = "thrown in a region";
+
+/// How a child of check_regions() opens the region its body throws in.
+enum class Region
+{
+    team,           ///< pmp::team()
+    team_of_one,    ///< pmp::team(), one thread asked
+    no_team,        ///< pmp::parallel_for(), use_team false: what a short loop is
+    loop,           ///< pmp::parallel_for()
+    parallel_phase, ///< shrink_array::parallel_phase()
+    count_
+};
+
+constexpr const char* region_names[] = {"team", "team of one", "loop without a team", "loop", "parallel_phase()"};
+
+/// @brief The child: throw from the last rank's body, 0 when the exception came back here.
+int child(Region region)
+{
+    try
+    {
+        const auto in_team = [](const pmp::Team& t)
+        {
+            if (t.rank() == t.size() - 1)
+            {
+                throw std::runtime_error(thrown_text);
+            }
+        };
+        const auto in_loop = [](int i)
+        {
+            if (i == 99)
+            {
+                throw std::runtime_error(thrown_text);
+            }
+        };
+        switch (region)
+        {
+            case Region::team:
+                pmp::team(pmp::Options{.num_threads = 4}, in_team);
+                break;
+            case Region::team_of_one:
+                pmp::team(pmp::Options{.num_threads = 1}, in_team);
+                break;
+            case Region::no_team:
+                pmp::parallel_for(0, 100, pmp::Options{.use_team = false}, in_loop);
+                break;
+            case Region::loop:
+                pmp::parallel_for(0, 100, pmp::Options{.num_threads = 4}, in_loop);
+                break;
+            case Region::parallel_phase:
+                parallel_phase([&] { in_team(pmp::current_team()); });
+                break;
+            case Region::count_:
+                break;
+        }
+    }
+    catch (const std::runtime_error& e)
+    {
+        return std::string(e.what()) == thrown_text ? 0 : 1;
+    }
+    return 1;
+}
+
+/// @brief Every way to open a region: the program stops and says why (serial: the caller catches).
+int check_regions(const char* self)
+{
+    int fails = 0;
+    for (int k = 0; k < static_cast<int>(Region::count_); ++k)
+    {
+        const ProcessResult result = run_self(self, {"--throw", std::to_string(k)});
+        bool                pass   = false;
+        if constexpr (!pmp::threaded)
+        {
+            pass = result.ok();
+        }
+        else
+        {
+            pass = result.stopped() && !result.exited && result.output.find(thrown_text) != std::string::npos;
+            if constexpr (pmp::backend == pmp::BackendKind::std_threads)
+            {
+                pass = pass && result.output.find("left the body of a parallel region") != std::string::npos;
+            }
+        }
+        if (!pass)
+        {
+            println("[{}] an exception in a {}: status {}, output:\n{}", variant_name(), region_names[k],
+                    result.shell_status(), result.output);
+            ++fails;
+        }
+    }
+    return fails;
+}
+
 } // namespace
 
-int run(int /*argc*/, char** /*argv*/)
+int run(int argc, char** argv)
 {
     Runtime::init(true);
+    if (argc > 2 && std::string(argv[1]) == "--throw")
+    {
+        return child(static_cast<Region>(std::stoi(argv[2])));
+    }
     println("=== exceptions_validation [variant = {}] ===", variant_name());
     int fails = 0;
     fails += run_type<double, int>();
     fails += run_type<double, std::int64_t>();
     fails += run_type<int, int>();
     fails += run_type<bool, int>();
+    fails += check_regions(argv[0]);
     release_chunk_pools();
     Runtime::shutdown();
     println("{}", fails ? "=== EXCEPTIONS FAILED ===" : "=== EXCEPTIONS OK ===");

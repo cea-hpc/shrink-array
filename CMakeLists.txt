@@ -1,4 +1,4 @@
-# Copyright 2024-2026 CEA (www.cea.fr)
+# Copyright 2024-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.20)
 # set(CACHE) keeps a normal variable of the same name (CMake 3.21+): a

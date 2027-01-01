@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -55,6 +55,8 @@
 // Every build, not the std backend's only: standard library only, its
 // per-thread state made on first use. The std backend's blocks below written as
 // `if constexpr` are then compiled -- and checked -- whatever the backend.
+#include "fast_allocators/internal/env_parse.h"     // env_number (CHUNK_THREAD_CAPACITY)
+#include "fast_allocators/internal/log_core.h"      // CHUNK_LOG
 #include "fast_allocators/internal/os_process.h"    // os::ThreadExitHook (a rank given back at the thread's exit)
 #include "fast_allocators/internal/pmp_std_state.h" // std_backend::tls, std_backend::settings: what the queries read
 
@@ -448,6 +450,32 @@ class RankRegistry
     std::atomic<int>                     high_water_{0};
 };
 
+/// @brief CHUNK_THREAD_CAPACITY at or past this is a typo (at about 1 KiB per rank and element
+///        type of chunk's structures it would end in a bad_alloc with no message).
+inline constexpr int capacity_limit = 65536;
+
+/**
+ * @brief The number of ranks CHUNK_THREAD_CAPACITY asks for; 0 when it is unset or not valid.
+ * @details Read once, for the registry below and for chunk's chunk_thread_capacity(): the two
+ *          agree on what is valid, and a wrong value is warned about once (channel env): not a
+ *          number ("300abc"), negative, or #capacity_limit and more.
+ */
+[[nodiscard]] inline int requested_thread_capacity() noexcept
+{
+    static const int requested = []
+    {
+        const int value = env_number<int>("CHUNK_THREAD_CAPACITY", 0);
+        if (value >= 0 && value < capacity_limit)
+        {
+            return value;
+        }
+        CHUNK_LOG(warn, env, "CHUNK_THREAD_CAPACITY={} is not in [0, {}): ignored, the default is kept", value,
+                  capacity_limit);
+        return 0;
+    }();
+    return requested;
+}
+
 namespace detail
 {
 /// Capacity the process-wide registry is built with (0: the default).
@@ -491,7 +519,7 @@ inline bool configure_thread_rank_registry(int capacity) noexcept
                 // Close to chunk's chunk_thread_capacity(), which configures it first
                 // when the chunk library is there: the team size, the hardware threads,
                 // CHUNK_THREAD_CAPACITY, the largest (chunk also applies a floor of 256).
-                cap = std::max({cap, std_backend::nthreads_var(), std_backend::env_threads("CHUNK_THREAD_CAPACITY")});
+                cap = std::max({cap, std_backend::nthreads_var(), requested_thread_capacity()});
             }
         }
         auto* const built = new RankRegistry(cap); // NOLINT(cppcoreguidelines-owning-memory): immortal

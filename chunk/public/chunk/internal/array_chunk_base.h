@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -364,7 +364,8 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *
      * @details No-op with StaticChunkSize. With DynamicChunkSize it also
      *          registers the value allocators of that size and makes it the
-     *          calling thread's active size.
+     *          calling thread's active size. This array only: the arrays built
+     *          later are born at set_active_chunk_size()'s.
      *
      * @param new_chunk_size the new chunk size: a power of two or a multiple of
      *        64, at most const_buffer_size (chunk_size_error); refused otherwise,

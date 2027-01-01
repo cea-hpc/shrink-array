@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """Run examples/access_cost over variants, thread counts and rounds, and print
 the time per element of each access pattern on a std::vector and on the array.

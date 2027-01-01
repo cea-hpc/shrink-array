@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -82,8 +82,8 @@ void RechunkSupport<Derived, true>::rechunk_empty(unsigned int old_size, unsigne
     // Nothing to move. A reserve()d array still has chunks, and set_chunk_size()
     // refuses a new size while chunks exist: release the storage and reserve
     // again at new_size. set_chunk_size() also makes new_size the thread's
-    // active size (reserve() allocates at it), so the previous geometry is put
-    // back only afterwards, or every later array would be born at new_size.
+    // active size (reserve() allocates at it), so the previous one is put back
+    // only afterwards.
     const auto reserved = self().capacity();
     // The last index, not the count: n elements take n / size + 1 chunks
     // (chunks_for()), so reserving the capacity itself would add a chunk.

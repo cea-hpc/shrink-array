@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -36,9 +36,10 @@
 #include <stdlib.h> // setenv, unsetenv (POSIX: <cstdlib> need not declare them)
 #include <string>   // std::string
 
-#include "chunk/internal/env_parse.h" // parse_number, env_number, arg_number, env_flag
-#include "chunk/print.h"              // shrink_array::println
-#include "chunk/log.h"                // logging::set_sink, Record, Level, Channel
+#include "chunk/internal/env_parse.h"             // parse_number, env_number, arg_number, env_flag
+#include "chunk/print.h"                          // shrink_array::println
+#include "fast_allocators/internal/pmp_runtime.h" // requested_thread_capacity, thread_rank_registry
+#include "chunk/log.h"                            // logging::set_sink, Record, Level, Channel
 
 using shrink_array::println;
 
@@ -166,6 +167,20 @@ void check_env_flag()
     ::unsetenv(name);
 }
 
+/// CHUNK_THREAD_CAPACITY is read once: a value that is not entirely a number is none, for the
+/// rank registry as for the chunk library, and is warned about once.
+void check_thread_capacity()
+{
+    namespace pmp = fast_alloc::pmp;
+    ::setenv("CHUNK_THREAD_CAPACITY", "60000abc", 1);
+    g_env_warnings = 0;
+    check(pmp::requested_thread_capacity() == 0, "thread capacity: 60000abc is not a number");
+    check(pmp::requested_thread_capacity() == 0 && g_env_warnings == 1, "thread capacity: one warning");
+    check(pmp::thread_rank_registry().capacity() < 60000, "thread capacity: the registry ignores it too");
+    check(g_env_warnings == 1, "thread capacity: no second warning from the registry");
+    ::unsetenv("CHUNK_THREAD_CAPACITY");
+}
+
 } // namespace
 
 int main()
@@ -180,6 +195,7 @@ int main()
     check_env_number();
     check_arg_number();
     check_env_flag();
+    check_thread_capacity();
 
     logging::set_sink(nullptr);
     if (g_fails != 0)

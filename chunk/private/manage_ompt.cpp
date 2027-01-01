@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -469,6 +469,9 @@ void shrink_array::check_ompt_tool_loaded()
             return true;
         }
 
+        // From now on a write deferred in a region nobody began stops the program (phase_guard.h).
+        shrink_array::phase_guard::ompt_tool_missing.store(true, std::memory_order_relaxed);
+
         const char* req   = std::getenv("CHUNK_REQUIRE_OMPT");
         const bool  fatal = req && req[0] && req[0] != '0';
         // CHUNK_REQUIRE_OMPT=1: stop, whatever CHUNK_LOG says (an invariant
@@ -493,7 +496,10 @@ void shrink_array::check_ompt_tool_loaded()
         }
         if (state == 0)
         {
-            CHUNK_LOG(warn, ompt, "{} CHUNK_REQUIRE_OMPT=1 makes this fatal.", not_loaded);
+            CHUNK_LOG(warn, ompt,
+                      "{} The program stops at the first write one would have to replay; CHUNK_REQUIRE_OMPT=1 stops it "
+                      "here.",
+                      not_loaded);
         }
         else
         {

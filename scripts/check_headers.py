@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """Every source file carries its license: the full Apache block for C++,
 SPDX lines for the scripts and build files, the upstream license for the
@@ -11,7 +11,8 @@ C and C++ files (*.h, *.hpp, *.cpp, *.c, *.cu, *.h.in), outside third_party/:
    single blank line, with the years as
    `Copyright <first>-<last> CEA (www.cea.fr)` or `Copyright <year> CEA ...`
    (first < last <= the current year, and last no older than the file's last
-   commit when git knows it).
+   commit when git knows it: not in a shallow clone, whose oldest commit
+   seems to touch every file).
 2. That block appears once, and no IDE stamp (`// Created by <user> on <date>`)
    is left in the file.
 
@@ -201,8 +202,12 @@ def cut(text: str, a: int, b: int):
 
 
 def commit_years(root: pathlib.Path):
-    """{relative path: year of its last commit}, from one git log (empty outside git)."""
+    """{relative path: year of its last commit}, from one git log (empty outside git and in a shallow clone)."""
     try:
+        shallow = subprocess.run(["git", "rev-parse", "--is-shallow-repository"],
+                                 cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+        if shallow == "true":
+            return {}  # its oldest commit lists every file, at that commit's date
         out = subprocess.run(["git", "log", "--format=@%ad", "--date=format:%Y", "--name-only"],
                              cwd=root, capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):

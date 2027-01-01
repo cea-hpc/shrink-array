@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """Sum the re-chunk phase times (CHUNK_LOG=rechunk=debug) of shrink_bench logs, one line per log.
 

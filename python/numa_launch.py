@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """numa_launch.py -- a `numactl --interleave=<nodes>` prefix for the runs
 that span more than one NUMA node, shared by bench_and_test.py and

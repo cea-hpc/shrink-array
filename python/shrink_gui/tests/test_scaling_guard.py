@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """The scalability guard reads each curve on the computation time the bench
 prints, its wall time beside it; on the wall time only when a point does not

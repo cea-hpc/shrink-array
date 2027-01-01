@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """The Graphique tab: multi_launch_stress.py's seconds per run against threads,
 the pages of the other programs (tab_bench_chart, tab_speedup_chart), and
