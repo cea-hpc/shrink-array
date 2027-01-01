@@ -117,6 +117,17 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- cpp23: `fill_range()`, `copy_range()` and `fill_range_mt()` over a whole chunk of a `zero_any::Array`,
+  with a value that found no second-value identifier left (more than `CHUNK_SECOND_VALUE_MAX_IDS`
+  distinct constants alive, or `CHUNK_SECOND_VALUE_ID_LIMIT`), stored a null values pointer in a
+  compressed chunk -- the next read of it crashed -- and gave a materialised one the constant it held
+  before. The chunk is now stored through a buffer and stays materialised, as after an element write
+  of that value (`second_value_registry_validation`, the identifier limit).
+- cpp23: the tile operations (`md::fill_box`, `md::update_tiles`, `md::copy_box_in`,
+  `md::stencil_tiles` and their `_mt` forms) lost the sign of a zero: a tile at `+0.0` filled in part
+  with `-0.0` was left alone, a kernel that turned a `+0.0` tile into `-0.0` wrote nothing, and a tile
+  of both zeros came back as one. They compared with `==`; they now use `same_value()`, as the range
+  operations do (`mdspan_tile_ops_validation`).
 - A thread that resized, swapped or bulk-filled a work array of its own inside a region also replayed
   the deferred writes of the other threads' work arrays, whose destruction then walked every thread's
   candidate list without a lock while the threads appended to them: a possible memory corruption, and

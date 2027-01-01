@@ -84,6 +84,7 @@
     #include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_IN_PARALLEL_REGION
     #include "chunk/range_ops.h"                // for_each_span, fill_range(_mt), copy_range(_mt)
     #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
+    #include "chunk/internal/same_value.h"      // same_value: a -0.0 is no +0.0, a NaN is itself
 
 namespace shrink_array::md
 {
@@ -296,7 +297,7 @@ bool gather(const Array& a, std::size_t lo, Buf& buf, T& constant, bool lazy)
                 constant = v;
                 pending  = lazy;
             }
-            else if (uniform && !(v == constant))
+            else if (uniform && !same_value(v, constant))
             {
                 uniform = false;
             }
@@ -886,7 +887,7 @@ void write_tiles(const View& f, const char* who, Walk&& walk, OnBlock& on_block,
                     T v = constant;
                     if (on_uniform(t, v))
                     {
-                        if (!(v == constant))
+                        if (!same_value(v, constant))
                         {
                             out.fill(lo, lo + N, v);
                         }
@@ -903,15 +904,16 @@ void write_tiles(const View& f, const char* who, Walk&& walk, OnBlock& on_block,
 
             const T    first_v = buf[0];
             const bool now_uniform =
-                std::all_of(buf.begin() + 1, buf.end(), [&first_v](const T& x) { return x == first_v; });
+                std::all_of(buf.begin() + 1, buf.end(), [&first_v](const T& x) { return same_value(x, first_v); });
             if (now_uniform)
             {
-                if (!(uniform && first_v == constant))
+                if (!(uniform && same_value(first_v, constant)))
                 {
                     out.fill(lo, lo + N, first_v);
                 }
             }
-            else if (uniform || !std::equal(buf.begin(), buf.end(), before.begin()))
+            else if (uniform || !std::equal(buf.begin(), buf.end(), before.begin(),
+                                            [](const T& x, const T& y) { return same_value(x, y); }))
             {
                 out.copy(lo, lo + N, buf.data());
             }
@@ -1300,7 +1302,7 @@ void stencil_on(const Src&                       src,
             // The tile, its neighbours and the border all one value: O(1).
             if constexpr (has_uniform)
             {
-                bool uniform = me_u && (clamp || !leave || boundary_value == me_v);
+                bool uniform = me_u && (clamp || !leave || same_value(boundary_value, me_v));
                 for (std::size_t d = 0; uniform && h > 0 && d < neighbourhood<rank>(); ++d)
                 {
                     std::array<Index, rank> c    = tc;
@@ -1317,7 +1319,7 @@ void stencil_on(const Src&                       src,
                     if (in)
                     {
                         const auto& count = cache.fetch(c);
-                        uniform           = count.uniform && count.constant == me_v;
+                        uniform           = count.uniform && same_value(count.constant, me_v);
                     }
                 }
                 if (uniform)
@@ -1432,7 +1434,8 @@ void stencil_on(const Src&                       src,
                                  o += static_cast<std::size_t>(i[r]) * ts[r];
                              }
                              const T* x = outb.data() + o;
-                             uniform    = std::all_of(x, x + t.extent[rank - 1], [&v0](const T& y) { return y == v0; });
+                             uniform    = std::all_of(x, x + t.extent[rank - 1],
+                                                      [&v0](const T& y) { return same_value(y, v0); });
                          });
             const std::size_t s = tile_storage(dst, t);
             if (uniform)
@@ -1604,7 +1607,7 @@ void fill_tiles(const View&                        f,
                          }
                      }
                  },
-                 [&](const auto&, ValueOf<View>& u) { return u == v; });
+                 [&](const auto&, ValueOf<View>& u) { return same_value(u, v); });
          });
     runs.flush();
 }
@@ -1887,7 +1890,7 @@ void copy_tiles_in(const View&                        f,
              copy_rows(buf.data());
              const std::size_t s  = detail::tile_storage(f, t);
              const T           v0 = buf[0];
-             if (std::all_of(buf.begin() + 1, buf.end(), [&v0](const T& x) { return x == v0; }))
+             if (std::all_of(buf.begin() + 1, buf.end(), [&v0](const T& x) { return same_value(x, v0); }))
              {
                  out.fill(s, s + N, v0);
              }
