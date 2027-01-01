@@ -223,6 +223,10 @@
 #                           keeps what both name). Its own executable
 #                           (pattern_validation_zero_any_<size>), default static
 #                           size (pattern::Array is static only).
+#   pool_release_validation  arrays created, written and destroyed around
+#                           release_chunk_pools(), many times: every value
+#                           right, and with the fast allocator the resident
+#                           memory does not grow with the cycles.
 #   foreign_region_validation  regions that touch no array, opened by another
 #                           host thread while the main thread writes outside
 #                           any region: they end no phase (no pass under the
@@ -354,11 +358,11 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
                         automatic_phases_validation compress_unqueued_validation
                         late_rank_pass_validation contract_checks_validation overaligned_validation
-                        exceptions_validation)
+                        exceptions_validation pool_release_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation compress_unqueued_validation overaligned_validation
-                        exceptions_validation)
+                        exceptions_validation pool_release_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)

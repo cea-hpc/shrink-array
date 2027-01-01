@@ -66,6 +66,15 @@ void ChunkPoolParallelInterface<true, Registry>::load_balance_reuse_list()
 template <typename Registry>
 void ChunkPoolParallelInterface<true, Registry>::clear_all_reuse_lists()
 {
+    // The fast allocator's parked buffers go back to their slabs first, and the emptied
+    // slabs to the system (trim_reuse_pools(), shrink_to_fit()'s path): the screen below
+    // only forgets them there, which is right at the exit of the process and a leak of
+    // every buffer parked in a program that goes on using the library. Here and not in
+    // release_chunk_pools(): the free function calls this verb alone while an array is alive.
+    if constexpr (build_config::use_fast_alloc)
+    {
+        (void)Singleton<Registry>::get_ref().trim_reuse_pools(0);
+    }
     auto& type_registry = Singleton<Registry>::get_ref();
     type_registry.clear_reuse_list();
 }
