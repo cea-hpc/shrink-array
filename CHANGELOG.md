@@ -121,6 +121,10 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Run-time geometry: `rechunk_to()` of an array that holds elements lost the capacity a `reserve()`
+  had given it -- the array came back with the chunks of its size only, and the next growth
+  reallocated its tables. The capacity is kept, as it already was for an empty array
+  (`rechunk_validation`, `reserved-capacity`).
 - OMPT and `CHUNK_PHASES=auto` builds: the end of an outermost parallel region opened by another
   thread of the program -- a threaded BLAS on a `std::thread` -- ended the library's phase while the
   main thread wrote the arrays outside any region: deferred writes replayed and a compression pass
