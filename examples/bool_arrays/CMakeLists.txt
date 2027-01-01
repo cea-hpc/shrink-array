@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # examples/bool_arrays: the two boolean containers of a zero_or_value build,
 # zero_or_value::Array<bool> (a byte per element) and BitArray (a bit per

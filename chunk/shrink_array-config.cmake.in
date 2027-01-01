@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 #
 # find_package(shrink_array): the package under the project's name. The

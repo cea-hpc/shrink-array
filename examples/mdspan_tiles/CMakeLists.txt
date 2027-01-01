@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # mdspan_tiles: one 2D field written through the mdspan view of
 # chunk/mdspan.h, row-major and in tiles of 16 x 16, over a zero_any array of

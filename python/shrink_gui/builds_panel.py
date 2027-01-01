@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """"Nettoyer les builds…": what the build directories hold that the next build
 re-creates (object files, precompiled headers, static libraries), and its

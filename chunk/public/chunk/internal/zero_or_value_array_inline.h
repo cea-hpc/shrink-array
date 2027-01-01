@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -135,7 +135,7 @@ void zero_or_value::Array<T, IntType>::build(IntType sz)
             }
             if (known || !CHUNK_PMP_IN_PARALLEL_REGION)
             {
-                this->size_policy_.set_own_size(birth);
+                this->size_policy_.set_size(birth);
             }
         }
     }

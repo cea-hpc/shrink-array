@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 #
 # apt_install.sh <package...>: apt-get update, then install, on a GitHub

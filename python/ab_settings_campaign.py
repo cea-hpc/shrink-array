@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """ab_settings_campaign.py -- the A/B campaign that fixes the developer settings
 of the re-chunk and of the fast allocator (docs/developer_settings.md, section 1).

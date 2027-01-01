@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # ============================================================================
 # variant_compare: zero_or_value against zero_any on one workload (variant_compare.cpp).

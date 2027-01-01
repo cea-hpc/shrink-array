@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -517,7 +517,7 @@ int check_range_ops(const char* label, long count)
 ///        without moving the elements), and, on the empty array,
 ///        a valid size wider than const_buffer_size (it would read the shared
 ///        constant buffers out of bounds); geometry, content and the ambient
-///        size stay as they were. A legal re-chunk must still work afterwards.
+///        size stay as they were. An accepted size is that array's only. A legal re-chunk must still work afterwards.
 int check_non_pow2_refused(const char* label)
 {
     const std::string lab_s = pass_label(label);
@@ -611,6 +611,18 @@ int check_non_pow2_refused(const char* label)
     if (active_chunk_size() != ambient)
     {
         println("[{}/{}] FAIL: ambient size {} -> {}", variant_name(), label, ambient, active_chunk_size());
+        ++bad;
+    }
+
+    // Accepted on an empty array: that array's geometry, and no other's.
+    empty.set_chunk_size(old_size * 2u);
+    const Array<double> later(10);
+    if (empty.chunk_size() != old_size * 2u || active_chunk_size() != ambient || later.chunk_size() != ambient)
+    {
+        println("[{}/{}] FAIL: set_chunk_size({}) on an empty array: its geometry {}, ambient size {} -> {}, a later "
+                "array's {}",
+                variant_name(), label, old_size * 2u, empty.chunk_size(), ambient, active_chunk_size(),
+                later.chunk_size());
         ++bad;
     }
 

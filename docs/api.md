@@ -161,7 +161,10 @@ the elements are then unchanged. `reclaim_second_values()` throws it, with nothi
 own per-chunk tables cannot be allocated; the array then keeps its elements, its size and its
 capacity. Shrinking does not throw. `rechunk_to()` throws it too, the array keeping its elements,
 its size and its chunk size (an empty array may lose its reserved capacity); a re-chunk decided by
-`RechunkDecider` is given up instead, with a warning.
+`RechunkDecider` is given up instead, with a warning. **An exception must not leave the body of a
+parallel region**, `parallel_phase()` included: the program stops, with any number of threads, one
+included, as OpenMP does; catch it inside the body. In a serial build it reaches the caller. The
+body of `shrink_array::tbb::parallel_for()` may throw: oneTBB hands the exception to the caller.
 
 ## 4. The write proxy
 
@@ -302,7 +305,7 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 | `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)**, outside any region; `RechunkPolicy::dry_run` is `true` by default: only the verdict is logged until the program sets it to `false` |
 | `decider.print_rechunk_log()` | | the table of the re-chunks performed |
 | `a.rechunk_to(n)` **(S)** | | re-chunk one array to `n` elements per chunk, outside any region (`a.try_rechunk_to(n)`: says why a size is refused) |
-| `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a size no array has used yet is refused (warning) inside a parallel region; a no-op in a static build (`a.try_set_chunk_size(n)`: says why a size is refused) |
+| `a.set_chunk_size(n)` | | the geometry of an EMPTY array, before its first `resize()`; refused (warning) on an array that has chunks -- `rechunk_to()` moves the elements; a size no array has used yet is refused (warning) inside a parallel region; this array only: those built later are born at `set_active_chunk_size()`; a no-op in a static build (`a.try_set_chunk_size(n)`: says why a size is refused) |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the process-wide chunk size, before `Runtime::init()`: the first geometry |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the size the calling thread's next chunk allocations are routed to; the library sets it before each allocation. Not a new array's geometry: arrays are born at `set_active_chunk_size()`, `a.set_chunk_size(n)` sets an empty one's |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | the metadata of one chunk, for the advisor's options |

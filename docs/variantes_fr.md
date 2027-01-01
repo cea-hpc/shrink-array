@@ -105,8 +105,8 @@ compressent finement, puis grossir quand les métadonnées dominent.
 | nulles ou égales à **une** autre valeur dominante, connue du tableau | **`zero_or_value`** |
 | faites de nombreuses **zones uniformes à des valeurs différentes** | **`zero_any`** |
 
-Ordre de grandeur sur `shrink_bench` (tableaux de 10⁹ éléments, 64 threads), mémoire en fin
-de run :
+Ordre de grandeur sur `shrink_bench` (tableaux de 10⁹ éléments, Grace, 64 threads, septembre 2026), mémoire en
+fin de run, pas au pic :
 
 | variante | statique 256 | dynamique (départ à 64, tous les tableaux confiés au décideur) |
 |---|---|---|

@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # advisor_demo: the ChunkSizeAdvisor's check -- the same data built
 # at fifteen REAL chunk sizes (powers of two and multiples of 64), then the

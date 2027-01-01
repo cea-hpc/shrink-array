@@ -7,6 +7,9 @@
 > range operations) is described in [algo_zero_or_value.md](algo_zero_or_value.md), and the
 > dynamic geometry in [adaptive_rechunk.md](adaptive_rechunk.md). When in
 > doubt, the code is the reference.
+>
+> Figures given without a machine or a date were measured during the development, before 0.3.0, and
+> their conditions were not recorded: read them as orders of magnitude.
 
 ***
 

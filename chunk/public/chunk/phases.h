@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -38,7 +38,7 @@ namespace shrink_array
 {
 
 /**
- * @brief A parallel region with the phase protocol already in place:
+ * @brief A parallel region with the phase protocol in place:
  *        begin_parallel_phase() by every thread before @p body,
  *        finalize_parallel_phase() once the region is over.
  * @details A team of the backend (pmp::team). With OpenMP, the same as

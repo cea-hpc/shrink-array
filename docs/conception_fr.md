@@ -499,7 +499,8 @@ les étapes, comme plan de la branche ; le contrat de phase en vigueur est celui
 ## 14. Limites connues
 
 - **Coût d'accès** : dans des boucles qui ne font qu'accéder, une lecture coûte environ 1,9 fois
-  celle d'un vecteur et une réécriture 7 à 16 fois ; le calcul autour des accès en absorbe une
+  celle d'un vecteur et une réécriture 7 à 16 fois (un ordre de grandeur, d'avant les lectures
+  optimistes) ; le calcul autour des accès en absorbe une
   partie. Des données dont chaque chunk contient des valeurs variées n'y gagnent rien et coûtent
   un peu plus qu'un `std::vector`.
 - **Points séquentiels** : tout ce qui reconstruit le stockage (`resize`, `shrink_to_fit`, un

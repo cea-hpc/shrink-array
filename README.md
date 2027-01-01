@@ -11,7 +11,8 @@
 **shrink-array** gives C++ HPC codes arrays that read and write like a `std::vector` -- same
 `[]`, same loops, same OpenMP threads (or `std::thread`s, TBB) -- but stop paying for the parts that hold the same value.
 On the reference benchmark, a billion-element workload that needs **125.9 GB** with
-`std::vector` runs in **6 to 7.3 GB**: up to 20 times less memory, with no change to the loops.
+`std::vector` ends in **6 to 7.3 GB** with `zero_any`, the variant that compresses most: up to 20
+times less memory ([in numbers](#in-numbers)), with no change to the loops.
 
 - **Drop-in**: `a[i] = v`, `a[i] += x`, `resize`, `push_back`, range-for. No new indexing, no
   rebuild step, no loss: an element reads back the bits written, `-0.0` and NaN payloads
@@ -288,7 +289,7 @@ must refuse.
 
 `shrink_bench` ([examples/shrink_bench](examples/shrink_bench), `--mode perf`): arrays of about
 10⁹ elements of a dozen types, mostly zero or a few repeated values, rewritten piece by piece
-over 2,000 iterations. Whole-process memory at the end, on Grace, 64 threads
+over 2,000 iterations. Whole-process memory at the end, on Grace, 64 threads, September 2026
 ([how it is measured](docs/performance_measurement.md)):
 
 | | static chunks of 256 (`_256`) | dynamic chunks (`_dyn`) |
@@ -298,10 +299,23 @@ over 2,000 iterations. Whole-process memory at the end, on Grace, 64 threads
 | `zero` | 40.2 GB | 40.3 GB |
 | `std::vector` | 125.9 GB | — |
 
+To run it again (here `zero_any`, static chunks):
+
+```shell
+OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores shrink_bench_omp_zero_any_256 --mode perf --no_io
+```
+
+To size a node, look at the peak, not at the end: a `_dyn` run starts with small chunks and comes
+down as they grow (`zero_any`: 11.6 GB after its initialisation, 6.0 GB at the end). The peaks of
+the static builds, measured on Turin, are in
+[performance_measurement.md](docs/performance_measurement.md), section 2.6.
+
 The price is access time. In loops that do nothing but access (the worst case,
 [examples/access_cost](examples/access_cost)), a read costs about 1.9 times a vector's, a
 rewrite 7 to 16 times depending on the variant; in a real code the computation around the
-accesses absorbs part of it.
+accesses absorbs part of it. These ratios are an order of magnitude: they date from before 0.4.1,
+which made the reads faster, and their machine was not recorded. `python3 python/access_cost.py
+--build <build dir>` gives those of yours.
 
 Thread scaling, at three times the size (`--multiply 3`, 3·10⁹ elements: the 64-bit index
 builds `shrink_bench_*_int64_*`), clang/libomp, Grace (288 cores), compute time relative to 1
@@ -384,7 +398,8 @@ cmake --build build-check --target check      # builds them, then runs them
 A build of the repository itself is tuned for the machine that compiles it (`-march=native`): on an
 older processor it stops with an illegal instruction. To install for other machines, a cluster's
 compute nodes for example, add `-DCHUNK_NATIVE_TUNING=OFF`, with your own `-march=` in
-`CMAKE_CXX_FLAGS` if you want one.
+`CMAKE_CXX_FLAGS` if you want one. The optimised builds are at `-O3 -g1 -DNDEBUG`, unless you give
+`CMAKE_CXX_FLAGS_RELEASE` (or that of another build type): yours are then used as they are.
 
 Then, in your project:
 

@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """Helper calls: one QProcess each, the helper sent on stdin -- through ssh,
 or on this machine (host LOCAL) through LOCAL_SHELL."""

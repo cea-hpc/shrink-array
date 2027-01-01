@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -444,8 +444,8 @@ void zero::Array<T, IntType>::resize(const IntType newsz)
     // And BEFORE the compression pass (as SecondValueArrayBase::resize_common()): a
     // replayed write can queue its chunk again, and the realloc and
     // resize_chunk_tables() rely on the pass leaving the lists empty.
-    // force: see clear_core().
-    this->flush_pending_deferred_ops(/*force=*/true);
+    // Inside a region, a work array of this thread's: its own rank's ops only.
+    this->flush_deferred_ops_of_array();
 
     if constexpr (chunk_config::use_fast_block_compression)
     {

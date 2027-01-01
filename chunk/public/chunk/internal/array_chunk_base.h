@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -378,7 +378,8 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      *
      * @details No-op with StaticChunkSize. With DynamicChunkSize it also
      *          registers the value allocators of that size and makes it the
-     *          calling thread's active size.
+     *          calling thread's active size. This array only: the arrays built
+     *          later are born at set_active_chunk_size()'s.
      *
      * @param new_chunk_size the new chunk size: a power of two or a multiple of
      *        64, at most const_buffer_size (chunk_size_error); refused otherwise,
@@ -680,13 +681,14 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
     /**
      * @brief assign(count, val): std::vector semantics.
      *
-     * @details resize, then operator[] chunk by chunk (write_range_by_chunks).
+     * @details resize, then operator[] chunk by chunk (write_range_by_chunks). A negative
+     *          @p count throws std::length_error (resize()): no precondition for it.
      *
      * @param count new element count
      * @param val value written to every position
      */
     // T, not InT<T>: val may be a(i) -- resize() can free it.
-    void assign(this Derived& self, const IndexType count, T val) pre(count >= 0) post(self.size() == count)
+    void assign(this Derived& self, const IndexType count, T val) post(self.size() == count)
     {
         self.resize(count);
         self.write_range_by_chunks(0, count, [&val](IndexType) { return val; });
@@ -789,6 +791,18 @@ class ArrayChunkBase : public RegistryKeyCanaryBase,
      * @return the write proxy for that element, armed as operator[]'s
      */
     ProxyType element_proxy(this Derived& self, IndexType index) noexcept pre(index >= 0 && index < self.m_size_);
+
+    /**
+     * @brief The forced drain of the deferred writes before this array's chunks change
+     *        (resize(), swap(), a range operation).
+     * @details Every rank's queue, but for a work array of the calling thread's inside a
+     *          region (teardown_on_own_rank()): its own rank's only. The other queues hold
+     *          the writes of the other threads' work arrays. Replayed here, those would
+     *          queue chunks on this rank's candidate list: two ranks would then have used
+     *          such an array, and its owner, destroying it, would walk every rank's list
+     *          while the ranks append to them.
+     */
+    void flush_deferred_ops_of_array(this Derived& self);
 
   protected:
     // The core's members (dependent base), for unqualified use.
