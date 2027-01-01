@@ -1278,7 +1278,8 @@ foreach(_vi RANGE ${_rt_nvar_last})
       add_test(NAME mdspan_tile_ops_misaligned
                COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=misaligned
                        "-DEXPECT=two threads would share a chunk" -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_stop.cmake)
-      set_tests_properties(mdspan_tile_ops_misaligned PROPERTIES ENVIRONMENT OMP_NUM_THREADS=4 LABELS validation)
+      set_tests_properties(mdspan_tile_ops_misaligned PROPERTIES ENVIRONMENT OMP_NUM_THREADS=4 LABELS validation
+                           SKIP_REGULAR_EXPRESSION "expect_stop: skipped \\(exit 77\\)")
     endif()
   endif()
 endforeach()
@@ -1327,7 +1328,8 @@ foreach(_vi RANGE ${_rt_nvar_last})
       add_test(NAME mdspan_stencil_alias
                COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${_tgt}> -DARGS=alias
                        "-DEXPECT=the source and the destination are one array" -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_stop.cmake)
-      set_tests_properties(mdspan_stencil_alias PROPERTIES LABELS validation)
+      set_tests_properties(mdspan_stencil_alias PROPERTIES LABELS validation
+                           SKIP_REGULAR_EXPRESSION "expect_stop: skipped \\(exit 77\\)")
     endif()
   endif()
 endforeach()

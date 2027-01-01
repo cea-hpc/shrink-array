@@ -254,7 +254,7 @@ jobs:
         run: |
           # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
           ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          cmake --build build --target getting_started simple_array_chunk multi_mat multi_mat_md vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
       # What a user project does: the library alone, installed, and
       # examples/getting_started configured on its own with find_package(shrink_array).
@@ -452,6 +452,54 @@ jobs:
           cmake --install "$src/build"
       - name: formal/run_genmc.sh
         run: GENMC="$RUNNER_TEMP/genmc/bin/genmc" formal/run_genmc.sh
+
+  # The cpp23 branch's mdspan layer (chunk/mdspan.h, chunk/mdspan_tile_ops.h), in the official gcc
+  # image: libstdc++ has <mdspan> from GCC 16 on, and without it (build-test: GCC 14) the layer is
+  # compiled out and its harnesses exit 77, skipped. Only those harnesses and the two examples are
+  # built here; the rest of the library is build-test's. md::submdspan needs C++26 or
+  # kokkos/mdspan: its harnesses stay skipped here, and are the only ones allowed to.
+  gcc16-mdspan:
+    if: github.ref_name == 'cpp23'
+    name: gcc 16, mdspan
+    runs-on: ubuntu-24.04
+    # pinned by digest, as gcc16-cpp26
+    container: gcc:16.2.0-trixie@sha256:5c2f83335c97e233c80d2bc754bd5c46b2d9c32f236a765a4ac40a59f216c064
+    timeout-minutes: 60
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          apt-get update -q
+          apt-get install -y -q cmake ninja-build libbz2-dev
+          g++ --version
+          cmake --version
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCHUNK_OPENMP=ON
+          -DCHUNK_CHECK_OPTIM=ON
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_BUILD_DYN=ON
+      - name: Build the mdspan harnesses and examples
+        run: |
+          targets=$(ninja -C build -t targets all | sed -n 's/^\(mdspan[a-z_0-9]*\|multi_mat_md\):.*/\1/p')
+          test -n "$targets"
+          cmake --build build --target $targets
+      - name: Run them, none skipped but md::submdspan's
+        run: |
+          # No pipe: the container's shell has no pipefail, and ctest's status must stop the step.
+          ctest --test-dir build -R '^(mdspan|multi_mat_md)' --no-tests=error --output-on-failure > mdspan.log 2>&1 ||
+            { cat mdspan.log; exit 1; }
+          cat mdspan.log
+          if grep -E 'Skipped|Not Run' mdspan.log | grep -v submdspan; then
+            echo "::error::an mdspan test did not run: the layer is compiled out in this build"
+            exit 1
+          fi
 
   # The cpp26 branch, in the official gcc image: GCC 16 (-freflection, the
   # contracts) on Debian. OpenMP and serial only: ThreadSanitizer needs the

@@ -117,6 +117,12 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- cpp23: nothing in the CI ran the mdspan layer -- libstdc++ has `<mdspan>` from GCC 16 on, so with
+  GCC 14 the layer was compiled out and its harnesses skipped. A job `gcc 16, mdspan` now builds and
+  runs them on the cpp23 branch, and fails if one is skipped (`md::submdspan`'s excepted: C++26 or
+  kokkos/mdspan). `mdspan_tile_ops_misaligned` and `mdspan_stencil_alias` passed without checking
+  anything in such a build: reported as skipped now. The `multi_mat_md_*` tests had no label, so no
+  job ran them: they are `examples` now.
 - cpp23: `fill_range()`, `copy_range()` and `fill_range_mt()` over a whole chunk of a `zero_any::Array`,
   with a value that found no second-value identifier left (more than `CHUNK_SECOND_VALUE_MAX_IDS`
   distinct constants alive, or `CHUNK_SECOND_VALUE_ID_LIMIT`), stored a null values pointer in a
