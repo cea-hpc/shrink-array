@@ -77,6 +77,10 @@ the tag's checksum to the recipe.
   The CI builds and installs the library with GCC 12. GCC 11 stays out: its `std::vector` cannot be
   constant-initialised, which the library's static objects rely on.
 - The CI builds and tests `CHUNK_PHASES=between` with GCC 14: only `compile_all.sh` did.
+- The versioned interface catches up with `docs/api.md`: `replay_deferred_writes()`, `written(i)` and
+  the members `handed_out`, `in_use()` and `exhausted` of `SecondValueStats` are in
+  `scripts/public_api.txt`. `docs/api.md` names the members of `RechunkPolicy` and the result types it
+  left out, and `check_public_api` compares the two.
 
 ### Changed
 

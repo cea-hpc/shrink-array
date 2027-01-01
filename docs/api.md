@@ -108,7 +108,7 @@ const auto registered = Array<double>::second_value_stats().handed_out - before;
 ```
 
 `written(i)` tells whether the chunk holding element `i` holds a buffer. `second_value_stats()`
-counts per element type, over every `zero_any::Array<double>` and `pattern::Array<double>` of the
+returns a `SecondValueStats`, which counts per element type, over every `zero_any::Array<double>` and `pattern::Array<double>` of the
 program: `handed_out` is the number of identifiers handed out so far, `in_use()` those some chunk
 may still hold, `capacity` the limit, and `exhausted` the new values refused for lack of an
 identifier (their chunks stayed materialised). The benchmark prints both at the end of the run
@@ -229,7 +229,7 @@ depend on how the library encodes the chunk inside.
 |---|---|
 | `export_chunk(a, c)` | sequential: chunk `c`'s state; `data` points into `a`, valid until `a` is written |
 | `import_chunk(a, c, state)` | sequential: chunk `c` takes `state`, a constant without a buffer; `false` if the chunk was written |
-| `export_array(a)` | sequential: size, `chunk_size()`, zero_or_value's second value, every chunk's state |
+| `export_array(a)` | sequential: an `ArrayState<T>`: size, `chunk_size()`, zero_or_value's second value, every chunk's state |
 | `import_array(a, state)` | sequential: `a` becomes the array `state` describes, whatever it held; `false` (and `a` unchanged) at another chunk size; the chunks past `state`'s size (a `reserve()`) are not imported |
 
 Every variant and element type but `Bit` (BitArray). Call them after the phase, as
@@ -295,7 +295,7 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 
 | call | header | what it does |
 |---|---|---|
-| `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estimates the array's memory at each candidate size; read-only, at a quiescent point |
+| `ChunkSizeAdvisor<T>::analyze(a)` | `chunk/chunk_size_advisor.h` | estimates the array's memory at each candidate size: a `ChunkSizeReport`, its `table` one `ChunkSizeEstimate` per size, `best` and `cur` the rows of the best size and of the present one; read-only, at a quiescent point |
 | `RechunkDecider` with `RechunkPolicy` | `chunk/rechunk_decider.h` | decides, tick after tick, whether a re-chunk is worth it |
 | `decider.consider<T>(a, tick, iter, "name")` | | analyses the array and applies the re-chunk if the policy agrees **(S)**, outside any region; `RechunkPolicy::dry_run` is `true` by default: only the verdict is logged until the program sets it to `false` |
 | `decider.print_rechunk_log()` | | the table of the re-chunks performed |
@@ -304,6 +304,19 @@ threads with these rather than with `omp_get_*`, so that the program builds with
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the process-wide chunk size, before `Runtime::init()`: the first geometry |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | the size the calling thread's next chunk allocations are routed to; the library sets it before each allocation. Not a new array's geometry: arrays are born at `set_active_chunk_size()`, `a.set_chunk_size(n)` sets an empty one's |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | the metadata of one chunk, for the advisor's options |
+
+The members of `RechunkPolicy` (their defaults are at the declaration, `chunk/rechunk_decider.h`):
+
+| members | what they set |
+|---|---|
+| `dry_run` | `true`: log the verdict, change nothing |
+| `stability_ticks`, `cooldown_ticks`, `anti_reversal_ticks` | how many ticks the best size must hold, the wait between two re-chunks of an array, and before it returns to a size it left |
+| `min_gain_bytes`, `min_gain_frac` | the smallest gain worth a re-chunk, in bytes and as a fraction of the present memory |
+| `max_coarsen_factor`, `coarsen_gain_multiple`, `coarsen_min_meta_gain_bytes`, `coarsen_min_meta_rate`, `coarsen_trust_ratio` | larger chunks only: the largest step, the gain required against that of smaller chunks, the metadata it must save (in bytes, and per second of rebuild), and the measured share of the forecast gain below which the array's chunks grow no more |
+| `max_backoff_ticks` | an array with nothing to gain is analysed less and less often, every that many ticks at most |
+| `advisor_grid_bits` | the candidate sizes between the powers of two |
+| `trace_array` | the only array whose analyses are traced (empty: all) |
+| `force_size`, `force_at`, `force_toggle`, `force_alt` | tests: re-chunks whatever the analysis says, ignored under `dry_run` |
 
 The policy, its defaults and the measured results: [adaptive_rechunk.md](adaptive_rechunk.md).
 
