@@ -77,9 +77,17 @@ the tag's checksum to the recipe.
   The CI builds and installs the library with GCC 12. GCC 11 stays out: its `std::vector` cannot be
   constant-initialised, which the library's static objects rely on.
 - The CI builds and tests `CHUNK_PHASES=between` with GCC 14: only `compile_all.sh` did.
+- The versioned interface catches up with `docs/api.md`: `replay_deferred_writes()`, `written(i)` and
+  the members `handed_out`, `in_use()` and `exhausted` of `SecondValueStats` are in
+  `scripts/public_api.txt`. `docs/api.md` names the members of `RechunkPolicy` and the result types it
+  left out, and `check_public_api` compares the two.
 
 ### Changed
 
+- Run-time geometry: `import_array()` gives the array the chunk size of the export. It returned
+  false when that size was not the one a new array takes -- the export of an array re-chunked by
+  `rechunk_to()` or by a `RechunkDecider`, which could not even be imported back into itself. A static
+  build still refuses another size than its own (`differential_validation`).
 - Element writes are faster. With GCC 16, which left the small functions of the write path out of
   line, 12 to 35 % less time per write at 1 thread and 6 to 23 % at 12 (Ryzen 9900X); with clang,
   the read-modify-writes of `zero`, whose body was passed by value, take 58 % less at 1 thread.
@@ -110,9 +118,17 @@ the tag's checksum to the recipe.
   it reached the caller: a program could catch at one thread what ended it at eight. OpenMP already
   stopped in both cases; a serial build still hands the exception to the caller
   (`exceptions_validation`).
+- `bench_and_test.py`: the speedup against the baseline is on the computation time, the timed
+  iterations, when both runs print it. It was on the wall time, whose fill and process start, common
+  to every variant, pulled it towards 1. `bench_summary.csv` has that time in a last column,
+  `AvgCompute_s`; `AvgTime_s` is still the wall time. Speedups of earlier campaigns do not compare.
 
 ### Fixed
 
+- Run-time geometry: `rechunk_to()` of an array that holds elements lost the capacity a `reserve()`
+  had given it -- the array came back with the chunks of its size only, and the next growth
+  reallocated its tables. The capacity is kept, as it already was for an empty array
+  (`rechunk_validation`, `reserved-capacity`).
 - OMPT and `CHUNK_PHASES=auto` builds: the end of an outermost parallel region opened by another
   thread of the program -- a threaded BLAS on a `std::thread` -- ended the library's phase while the
   main thread wrote the arrays outside any region: deferred writes replayed and a compression pass
@@ -132,6 +148,10 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
   warning at the start. A program that makes the phase calls itself runs without the tool
   (`phase_protocol_validation`, which now runs in OMPT builds too).
+- `thread_speedup.py`: a point that printed no computation time was read on the wall time against a
+  base on the computation time; the whole curve is then on the wall time. `--merge` labelled every
+  speedup with the smallest thread count of the runs, even those measured against another: they are
+  recomputed against a count that all the curves measured.
 - `a.set_chunk_size(n)` on an empty array no longer changes the size the arrays built after it are born
   at, `set_active_chunk_size()`'s, as `docs/api.md` said.
 - `CHUNK_THREAD_CAPACITY`: a value that is not entirely a number (`300abc`) is refused by the std

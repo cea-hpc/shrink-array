@@ -24,7 +24,7 @@ def _memory_guard_errors(norm, baseline_variant,
                          zero_any_vs_zero_or_value_max, vs_baseline_max):
     """Turn the memory figures flush_summary already computes into verdicts.
 
-    norm maps (cfg, var, tc) -> (avg_time_s, peak_mem_mo_or_None).
+    norm maps (cfg, var, tc) -> (avg_time_s, peak_mem_mo_or_None, compute_s_or_None).
 
     Two guards, both on the same (cfg, tc) and same size declination so the
     runs processed identical data:
@@ -47,7 +47,8 @@ def _memory_guard_errors(norm, baseline_variant,
 
     # (cfg, tc, size) -> mem, per bare variant
     by_key = {}
-    for (cfg, var, tc), (_avg, mem) in norm.items():
+    for (cfg, var, tc), point in norm.items():
+        mem = point[1]
         if mem is None or mem <= 0:
             continue
         by_key[(cfg, tc, _size_of(var), _variant_base(var))] = mem
@@ -93,8 +94,20 @@ def _memory_guard_errors(norm, baseline_variant,
 
 
 def _normalise(results):
-    """@p results ((cfg, var, tc) -> (avg, mem), or avg alone) with every value a pair."""
-    return {k: (v if isinstance(v, tuple) else (v, None)) for k, v in results.items()}
+    """@p results ((cfg, var, tc) -> (avg, mem, compute), (avg, mem) or avg alone)
+    with every value a triple."""
+    return {k: ((v if isinstance(v, tuple) else (v,)) + (None, None))[:3] for k, v in results.items()}
+
+
+def time_speedup(ref, point):
+    """(speedup, on_compute) of @p point over the baseline's @p ref, both (wall,
+    compute or None) in seconds: on the computation time (the timed iterations)
+    when both have it, else on the wall time, never one against the other. The
+    wall time holds the fill and the process's start and exit, the same for every
+    variant: they pull its ratio towards 1. None without a positive time."""
+    on_compute = ref[1] is not None and point[1] is not None
+    a, b = (ref[1], point[1]) if on_compute else (ref[0], point[0])
+    return (a / b if b > 0 else None), on_compute
 
 
 def write_summary_csv(results, summary_csv, baseline_variant=DEFAULT_BASELINE):
@@ -107,22 +120,24 @@ def write_summary_csv(results, summary_csv, baseline_variant=DEFAULT_BASELINE):
         w = csv.writer(f)
         w.writerow(["Config", "Variant", "Threads", "AvgTime_s", "PeakMem_Mo",
                     "Speedup_vs_baseline", "MemRatio_vs_baseline",
-                    "MemSaved_Mo_vs_baseline"])
-        for (cfg, var, tc), (avg, mem) in sorted(norm.items()):
+                    "MemSaved_Mo_vs_baseline", "AvgCompute_s"])
+        for (cfg, var, tc), (avg, mem, compute) in sorted(norm.items()):
             mem_str = f"{mem:.1f}" if mem is not None else ""
             speedup_str = mem_ratio_str = mem_saved_str = ""
             ref = _baseline_of(base, cfg, tc) if var != baseline_variant else None
             if ref is not None:
-                base_time, base_mem = ref
+                base_time, base_mem, base_compute = ref
                 # Time speedup (>1 = faster than baseline).
-                if avg > 0:
-                    speedup_str = f"{base_time / avg:.3f}"
+                speedup, _ = time_speedup((base_time, base_compute), (avg, compute))
+                if speedup is not None:
+                    speedup_str = f"{speedup:.3f}"
                 # Memory ratio (>1 = uses less memory than baseline) + absolute saving.
                 if mem is not None and base_mem is not None and mem > 0:
                     mem_ratio_str = f"{base_mem / mem:.3f}"
                     mem_saved_str = f"{base_mem - mem:.1f}"
             w.writerow([short_config_label(cfg), var, tc, f"{avg:.6f}", mem_str,
-                        speedup_str, mem_ratio_str, mem_saved_str])
+                        speedup_str, mem_ratio_str, mem_saved_str,
+                        f"{compute:.6f}" if compute is not None else ""])
     os.replace(tmp, summary_csv)
 
 
@@ -142,9 +157,10 @@ def flush_summary(results, errors, summary_csv, errors_log, elapsed_min,
                   mem_zero_any_vs_zero_or_value_max=None, mem_vs_baseline_max=None):
     """Write CSV + log — called even when interrupted.
 
-    results maps (cfg, var, tc) -> (avg_time_s, peak_mem_mo_or_None).
-    The CSV also carries, for non-baseline variants, the time speedup and the
-    memory ratio vs the baseline variant (same cfg + thread count).
+    results maps (cfg, var, tc) -> (avg_time_s, peak_mem_mo_or_None, compute_s_or_None).
+    The CSV also carries, for non-baseline variants, the time speedup (see
+    time_speedup) and the memory ratio vs the baseline variant (same cfg +
+    thread count).
 
     Memory guards (see _memory_guard_errors) are evaluated here, once every
     run is in, and appended to `errors` so they count as real failures.

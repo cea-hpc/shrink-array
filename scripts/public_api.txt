@@ -11,6 +11,8 @@
 #   - every name of a section must still be reachable from its header -- a
 #     word of the header or of a chunk/ or fast_allocators/ header it
 #     includes, directly or not: a public name removed or renamed fails.
+#   - docs/api.md and docs/api_fr.md name all of them, and call in their tables
+#     nothing that this file does not list.
 # A change to this file is an interface change: record it in CHANGELOG.md
 # (before 1.0 a MINOR release, after it a MAJOR one, or a deprecated alias).
 #
@@ -22,7 +24,7 @@
 zero::Array
 size empty capacity at front back resize reserve clear shrink_to_fit
 push_back emplace_back pop_back assign swap begin end cbegin rbegin rend
-compress stats written_chunk_count chunk_size rechunk_to element_proxy set_chunk_size
+compress stats written written_chunk_count chunk_size rechunk_to element_proxy set_chunk_size
 alloc_chunk make_block_compression
 
 [chunk/zero_or_value_array.h]
@@ -32,6 +34,7 @@ set_second_value second_value
 [chunk/zero_any_array.h]
 zero_any::Array
 reclaim_second_values second_value_stats SecondValueStats
+SecondValueStats::handed_out SecondValueStats::in_use SecondValueStats::exhausted
 CompressOnly compress_only_values
 zero_any::Chunk
 
@@ -108,7 +111,7 @@ release_chunk_pools Runtime::shutdown
 
 [chunk/phases.h]
 begin_parallel_phase finalize_parallel_phase finalize_parallel_phase_only_flush
-finalize_parallel_phase_after_flush finalize_barrier_phase parallel_phase compress_all
+finalize_parallel_phase_after_flush finalize_barrier_phase parallel_phase compress_all replay_deferred_writes
 pmp::current_team for_static for_static_chunks
 
 [chunk/tbb_adaptor.h]
