@@ -132,6 +132,10 @@ the tag's checksum to the recipe.
   (`TCSlab: element size 0`): the call had reset its allocator's element size. The buffers now go
   back to their slabs and the emptied slabs to the system, and the serial allocator serves again
   (`pool_release_validation`).
+- `CHUNK_STATS`: a second `Runtime::init()` (the program's own after a first array, which runs
+  one) no longer resets the counters already accumulated. A rank at or past
+  `CHUNK_STATS_MAX_THR` (1,024) counted in rank 0's slot without a word: the first one now says
+  so on stderr, once, the figures being approximate from there.
 - Run-time geometry: `rechunk_to()` of an array that holds elements lost the capacity a `reserve()`
   had given it -- the array came back with the chunks of its size only, and the next growth
   reallocated its tables. The capacity is kept, as it already was for an empty array
