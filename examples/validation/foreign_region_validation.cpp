@@ -47,6 +47,7 @@
 // ============================================================================
 
 #include <atomic>  // std::atomic (B: the helper's stop flag)
+#include <cstddef> // std::size_t
 #include <cstdint> // std::int64_t
 #include <cstdio>  // std::fflush, stdout
 #include <thread>  // std::thread (the helper)
@@ -69,12 +70,22 @@ using namespace shrink_array;
 
 /// @brief The chunks of @p arr that hold a buffer, counted without a region: written_chunk_count()
 ///        opens one of the library's own, a phase boundary.
-static int materialised(const Array<int>& arr)
+///        A template: the branch a variant has no member for is discarded only in one.
+template <typename Arr>
+static int materialised(const Arr& arr)
 {
     int count = 0;
     for (int k = 0; k < arr.chunk_count_; ++k)
     {
-        count += arr.chunk_list_[k].written() ? 1 : 0;
+        const auto& chunk = arr.chunk_ref(static_cast<std::size_t>(k));
+        if constexpr (requires { chunk.owns_live_buffer(); })
+        {
+            count += chunk.owns_live_buffer() ? 1 : 0; // zero_or_value: written() asks for a second-value index
+        }
+        else
+        {
+            count += chunk.written() ? 1 : 0;
+        }
     }
     return count;
 }
