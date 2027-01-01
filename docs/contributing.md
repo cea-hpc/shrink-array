@@ -110,7 +110,7 @@ The source checks run with the others (`ctest -R check_`):
 
 ## 3. Code rules
 
-- **C++20.** The `cpp23` branch carries the same code with C++23 required.
+- **C++23** on this branch. `develop` carries the same code in C++20.
 - **English** for code, comments and commit messages.
 - **No fixup commit is pushed.** A `fixup!`, `squash!` or `amend!` commit is squashed into its
   target before the push (`git rebase -i --autosquash origin/<branch>`): once published it can

@@ -111,7 +111,7 @@ Les vérifications des sources tournent avec les autres (`ctest -R check_`) :
 
 ## 3. Règles de code
 
-- **C++20.** La branche `cpp23` porte le même code avec C++23 obligatoire.
+- **C++23** sur cette branche. `develop` porte le même code en C++20.
 - **Anglais** pour le code, les commentaires et les messages de commit.
 - **Aucun commit de fixup n'est poussé.** Un commit `fixup!`, `squash!` ou `amend!` est fusionné
   dans sa cible avant le push (`git rebase -i --autosquash origin/<branche>`) : une fois publié,

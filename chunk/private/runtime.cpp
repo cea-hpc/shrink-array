@@ -379,10 +379,6 @@ void Runtime::chunk_stats()
         }
         // Scan yield and cost (scan_read is kept out of `read`, which counts the
         // application's own accesses).
-        if (stats.still_compressed_at_exit != 0)
-        {
-            std::println("  still compressed (at exit) = {}", stats.still_compressed_at_exit);
-        }
         if (stats.compress_attempt != 0)
         {
             std::println("    attempts     = {}  ({:.1f}% succeed)", stats.compress_attempt,
