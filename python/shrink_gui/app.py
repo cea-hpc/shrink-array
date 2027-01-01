@@ -532,6 +532,8 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         self.t_tail.stop()
         self.t_clock.stop()
         self.t_watch.stop()
+        self.t_fetch.stop()
+        self.remote.closed = True        # no call from here on
         # The runs live on inti: only the pending ssh calls are dropped here.
         for p in list(self.remote.procs):
             p.finished.disconnect()
@@ -877,7 +879,9 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         if self.prev_status is not None:
             for r in self.runs:
                 before = self.prev_status.get(r["id"])
-                if before in self.ACTIVE and r["status"] not in self.ACTIVE:
+                if before in self.ACTIVE and r["status"].startswith(("inconnu", "en cours ?", "suspendu")):
+                    now[r["id"]] = before        # not known to be over (squeue failed): as it was
+                elif before in self.ACTIVE and r["status"] not in self.ACTIVE:
                     st = status_text(r)
                     msg = T(f"{r['meta'].get('program', '')} sur {r['meta'].get('partition', '')} : ") + st
                     self.statusBar().showMessage(f"{r['id']} : {st}" if i18n.LANG == "fr" else f"{r['id']}: {st}", 10000)

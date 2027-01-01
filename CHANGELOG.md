@@ -148,6 +148,17 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
   warning at the start. A program that makes the phase calls itself runs without the tool
   (`phase_protocol_validation`, which now runs in OMPT builds too).
+- `shrink_gui` could lose data. "git pull" during a merge resolved by hand aborted it: refused now.
+  Deleting a run with its outputs took the logs another run had written in the same directory while
+  this one waited in the queue, and, when `squeue` did not answer, the files of a run still writing.
+- `shrink_gui`, states and numbers: "après ... si elle réussit" started the run even when the
+  compilation had failed (the batch script always exited 0); an error count read while `squeue`
+  failed stayed for good, and told the end of a run that was still going; "Récupérer" brings the
+  outputs of every node of a job of several; a QoS without a time limit was ignored; `sinfo`'s
+  columns, which are not aligned, were misread.
+- `shrink_gui`, the window: "Reprendre ses options" and a replay of failures keep the duration;
+  an answer of the machine just left is dropped, and a submission of several jobs stops there; an
+  unclosed quote in an option is reported; a closed window makes no more calls.
 - Multi-config generators (Visual Studio, Xcode, Ninja Multi-Config): the debug checks and the target
   flags follow the configuration built. They followed `CMAKE_BUILD_TYPE`, which these generators
   ignore: a Debug build had no debug check and was compiled with `-march=native`. The installed
