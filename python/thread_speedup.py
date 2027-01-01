@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """thread_speedup.py -- thread speedup curves of shrink_bench executables on one
 build target (Grace, Milan, or this machine), whatever runs the threads: OpenMP

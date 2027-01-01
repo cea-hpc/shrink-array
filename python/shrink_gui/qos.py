@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """QoS of the batch jobs (ccc_msub -Q, sbatch --qos): the limits the site's
 QoS command prints (ccc_mqinfo, sacctmgr show qos), and the choice of a QoS
