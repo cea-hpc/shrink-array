@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 #
 # The per-push CI: the source checks (clang-format 23 included), the Python
@@ -44,6 +44,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history: check_headers compares each file's copyright
+          # with the year of its last commit, which a shallow clone hides.
+          fetch-depth: 0
       # check_format needs clang-format 23 (another version formats
       # differently), and one fixed release: apt.llvm.org's llvm-toolchain-23
       # follows the release branch, a new point release lands there with no
@@ -198,6 +202,12 @@ jobs:
           - name: OpenMP, automatic phases
             runner: ubuntu-24.04
             cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_PHASES=auto
+          # No compression during a region, a pass at its end (the same entry points):
+          # chunk_config::embedded_compression is false in this build alone, and
+          # explicit_compression_validation skipped in every other.
+          - name: OpenMP, compression between the regions
+            runner: ubuntu-24.04
+            cmake_args: -DCHUNK_OPENMP=ON -DCHUNK_PHASES=between
           # The std backend (the library's own std::jthread team, no OpenMP) and
           # the TBB adaptor: std_thread_validation and tbb_validation. Installed
           # too: the std backend's headers (pmp_std*.h) and its Threads
@@ -353,6 +363,8 @@ jobs:
           cmake --install build-fc --prefix "$RUNNER_TEMP/consumer-prefix"
           find "$RUNNER_TEMP/consumer-prefix" -type f
           [ "$(find "$RUNNER_TEMP/consumer-prefix" -type f | wc -l)" = 1 ]
+      - name: The caller's CMAKE_CXX_FLAGS_<CONFIG> reach the compiler
+        run: scripts/check_caller_flags.sh
 
   # The std backend runs its own threads (std::jthread team, thread-rank registry,
   # the TBB adaptor on top): ThreadSanitizer sees those as it does not see OpenMP's.

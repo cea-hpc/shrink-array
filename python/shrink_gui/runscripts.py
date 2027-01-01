@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """The shell scripts a run is made of: run.sh (compute node), node.sh (each
 node of a job of several nodes), launch.sh (detached mode: the site's

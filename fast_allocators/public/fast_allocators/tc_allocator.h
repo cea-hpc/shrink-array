@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -187,7 +187,7 @@ template <FreeLinks Links>
 class alignas(64) TCSlab
 {
   public:
-    /// @brief The links live in #array_first_free_ rather than in the elements.
+    /// @brief The links live in `array_first_free_` rather than in the elements.
     static constexpr bool side_links = Links == FreeLinks::side_array;
 
     /// @brief An element index on the free list.
@@ -761,7 +761,7 @@ class TCSlabPool
     void init(size_t element_size, uintptr_t requested_slab_bytes, int n_max_block_emptyl = 5);
 
     /**
-     * @brief Hand out room for #element_size_ elements.
+     * @brief Hand out room for `element_size_` elements.
      * @return Memory with unspecified contents; the caller initialises it (see
      *         TCSlab's @warning). Zero-filled under FAST_ALLOC_STD_ALLOC if
      *         `Derived::zero_std_alloc`.
@@ -1056,7 +1056,7 @@ class TCTypeAllocator final : public VTCTypeAllocator, public TCSlabPool<TCTypeA
      *        first sizeof(void*) bytes are overwritten with a link.
      * @return True when the slab names an owner and the block is on its remote
      *         list; false otherwise (the caller drops the block).
-     * @details Lock-free push on the owner's #remote_head_ (TCSlab::owner of the
+     * @details Lock-free push on the owner's `remote_head_` (TCSlab::owner of the
      *          slab found from THIS instance's geometry, the same in every
      *          thread's pool of one type). The owner takes the whole list at once
      *          with take_remote(): no pop, so no ABA.

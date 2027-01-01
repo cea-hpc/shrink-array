@@ -1,4 +1,4 @@
-# Copyright 2024-2026 CEA (www.cea.fr)
+# Copyright 2024-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # CMakeLists.txt for the shrink_bench bench component.
 #

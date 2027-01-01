@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """Run on the cluster by shrink_gui: `python3 - <action> <args...>`, this file on stdin.
 

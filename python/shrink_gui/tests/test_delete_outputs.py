@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """'Supprimer' with the program outputs: the run's own output directory
 (multi_launch_stress.py), or the logs a run rewrites in a SHARED one

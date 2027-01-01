@@ -1,5 +1,5 @@
 /*
- * Copyright 2025-2026 CEA (www.cea.fr)
+ * Copyright 2025-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.

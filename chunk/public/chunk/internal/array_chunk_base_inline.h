@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -211,7 +211,7 @@ void ArrayChunkBase<Derived>::set_chunk_size([[maybe_unused]] unsigned int new_c
         }
         // An array that has chunks keeps its geometry: the new size would only
         // change how indices map onto chunks laid out at the old one (a[i]
-        // reads another element), and become every later array's birth size.
+        // reads another element).
         // rechunk_to() moves the elements. The same size stays accepted: it
         // changes no mapping.
         if (chunk_count_ != 0 && new_chunk_size != size_policy_.size()) [[unlikely]]
@@ -874,14 +874,24 @@ CHUNK_FORCE_INLINE ArrayChunkBase<Derived>::ProxyType ArrayChunkBase<Derived>::e
 }
 
 template <typename Derived>
+void ArrayChunkBase<Derived>::flush_deferred_ops_of_array()
+{
+    if constexpr (chunk_config::use_fast_block_compression) // else nothing is deferred
+    {
+        const int array_id = ProxyType::array_registry->get_array_id(this->registry_key());
+        derived().flush_pending_deferred_ops(/*force=*/true, this->teardown_on_own_rank(array_id));
+    }
+}
+
+template <typename Derived>
 void ArrayChunkBase<Derived>::swap_storage_and_identity(Derived& other)
 {
     if (&derived() == &other)
     {
         return;
     }
-    derived().flush_pending_deferred_ops(/*force=*/true);
-    other.flush_pending_deferred_ops(/*force=*/true);
+    derived().flush_deferred_ops_of_array();
+    other.flush_deferred_ops_of_array();
     invalidate_proxies();
     other.invalidate_proxies();
 

@@ -82,6 +82,7 @@ the tag's checksum to the recipe.
   (`fast_allocators/internal/format_lib.h`); an installed package asks for it (`find_dependency`).
   The CI builds and installs the library with GCC 12. GCC 11 stays out: its `std::vector` cannot be
   constant-initialised, which the library's static objects rely on.
+- The CI builds and tests `CHUNK_PHASES=between` with GCC 14: only `compile_all.sh` did.
 
 ### Changed
 
@@ -110,12 +111,43 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()`, stop the program with a message, in every build, as with OpenMP. They
   gave wrong values without one (`zero`) or a segfault. Threads that write there one after the
   other hand over with `finalize_parallel_phase()`, or by exiting (`foreign_threads_validation`).
+- Std backend: an exception that leaves the body of a parallel region or loop stops the program at any
+  team size, with a message that gives its text. With one thread, or on a loop too short for a team,
+  it reached the caller: a program could catch at one thread what ended it at eight. OpenMP already
+  stopped in both cases; a serial build still hands the exception to the caller
+  (`exceptions_validation`).
 
 ### Fixed
 
+- A thread that resized, swapped or bulk-filled a work array of its own inside a region also replayed
+  the deferred writes of the other threads' work arrays, whose destruction then walked every thread's
+  candidate list without a lock while the threads appended to them: a possible memory corruption, and
+  a stop in the check builds. It took a write deferred at that moment, by a compression pass on the
+  same chunk. The thread now replays its own only (`array_id_reuse_validation`). Found by the stress
+  tests.
+- OMPT builds (clang with libomp, oneAPI) whose tool the OpenMP runtime did not load
+  (`OMP_TOOL=disabled`, another tool found first) stop at the first write deferred in a region that
+  `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
+  warning at the start. A program that makes the phase calls itself runs without the tool
+  (`phase_protocol_validation`, which now runs in OMPT builds too).
+- `a.set_chunk_size(n)` on an empty array no longer changes the size the arrays built after it are born
+  at, `set_active_chunk_size()`'s, as `docs/api.md` said.
+- `CHUNK_THREAD_CAPACITY`: a value that is not entirely a number (`300abc`) is refused by the std
+  backend's rank registry too, which took the 300; a negative one is warned about. The variable is
+  read once, with one warning.
+- `CHUNK_PHASES=between`, check builds: a write that overlaps the destruction of a shared array or a new
+  second value inside a region stops the program, as in the other modes. The direct write path of
+  that mode did not test it.
 - `CHUNK_STD_ALLOC=ON`: the chunks' buffers are aligned on the element type. They were on 32 bytes
   whatever the type, too little for `alignas(64)` and above: undefined behaviour, and a stop in the
   check builds. The default allocator was right (`overaligned_validation`).
+- `CMAKE_CXX_FLAGS_RELEASE`, `CMAKE_CXX_FLAGS_RELWITHDEBINFO` and `CMAKE_CXX_FLAGS_DEBUG` given by the
+  caller (a package, a preset, a project that includes this one) are used: the library replaced them
+  with its own without a word.
+  Its own flags are unchanged when none is given. `scripts/check_caller_flags.sh` checks it in the CI.
+- Clang builds: the constant block that compressed chunks share is aligned on the element type. It was
+  on 8 bytes whatever the type, and reading a compressed chunk of an `alignas(32)` type (or above)
+  crashed, with either allocator. GCC builds were right.
 - `zero::Array`: a compression pass that rank 0 ran before another thread of its team had reached the
   library was not guarded, and could lose a write that thread made during the pass. It took
   `OMP_NUM_THREADS=1` and a first region opened with `num_threads(n)`. A pass is now guarded

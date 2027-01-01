@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # Fake squeue -h -u USER -o "%i %T" (or -j ID): the fake jobs still alive,
 # PENDING while they wait for a dependency / a begin time (fake ccc_msub),

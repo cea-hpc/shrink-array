@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -364,7 +364,8 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      *
      * @details No-op with StaticChunkSize. With DynamicChunkSize it also
      *          registers the value allocators of that size and makes it the
-     *          calling thread's active size.
+     *          calling thread's active size. This array only: the arrays built
+     *          later are born at set_active_chunk_size()'s.
      *
      * @param new_chunk_size the new chunk size: a power of two or a multiple of
      *        64, at most const_buffer_size (chunk_size_error); refused otherwise,
@@ -761,6 +762,18 @@ class ArrayChunkBase : public CRTPSupport<Derived>,
      * @return the write proxy for that element, armed as operator[]'s
      */
     ProxyType element_proxy(IndexType index) noexcept;
+
+    /**
+     * @brief The forced drain of the deferred writes before this array's chunks change
+     *        (resize(), swap(), a range operation).
+     * @details Every rank's queue, but for a work array of the calling thread's inside a
+     *          region (teardown_on_own_rank()): its own rank's only. The other queues hold
+     *          the writes of the other threads' work arrays. Replayed here, those would
+     *          queue chunks on this rank's candidate list: two ranks would then have used
+     *          such an array, and its owner, destroying it, would walk every rank's list
+     *          while the ranks append to them.
+     */
+    void flush_deferred_ops_of_array();
 
   protected:
     // The core's members (dependent base), for unqualified use.

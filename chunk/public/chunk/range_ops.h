@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -642,7 +642,7 @@ void for_each_chunk_span(Arr& arr, std::size_t first, std::size_t last, bool dra
 
     if (drain)
     {
-        arr.flush_pending_deferred_ops(/*force=*/true);
+        arr.flush_deferred_ops_of_array();
     }
 
     const unsigned int chunk_sz     = arr.chunk_size();

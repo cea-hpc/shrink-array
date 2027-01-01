@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -361,6 +361,7 @@ ProxyBase<Derived, T, ChunkT>::write_with_optional_lock_impl(WriteCallable&&    
         // No pass runs next to a write (config.h, embedded_compression): nothing to
         // announce, wait for or defer. The body queues the chunk it may have made
         // uniform; compress_all() drains the queues between the regions.
+        internal::ExclusiveStep<ChunkT>::check_write(); // check builds
         lbd_info();
         std::forward<WriteCallable>(write_body)();
         return false;

@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """Start conditions of a run -- after another run (Slurm dependency, or the
 detached mode's wait), not before a delay -- and the up-to-date check of the

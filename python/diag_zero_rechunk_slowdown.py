@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """diag_zero_rechunk_slowdown.py -- why does dynamic zero run slower after its
 re-chunk than static 1024 (docs/adaptive_rechunk.md, "Known limitations")?

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # shrink_bench int64 binaries (zero@dyn by default), the scaling guard's workload,
 # with/without numactl --interleave, and with the environment sets of ENVS.

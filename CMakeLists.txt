@@ -1,4 +1,4 @@
-# Copyright 2024-2026 CEA (www.cea.fr)
+# Copyright 2024-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 cmake_minimum_required(VERSION 3.20)
 # set(CACHE) keeps a normal variable of the same name (CMake 3.21+): a
@@ -438,25 +438,34 @@ else()
     set(_chunk_cxx_optimised "-O3 ${_chunk_opt_g}${_chunk_ndebug}")
 endif()
 
-# Top level: in the cache, as before. Consumed by another project: plain
-# variables of this subtree -- the cache is the consumer's.
-if(SHRINK_ARRAY_IS_TOP_LEVEL)
-    set(CMAKE_CXX_FLAGS_DEBUG
-        "${_chunk_cxx_debug}"
-        CACHE STRING "Debug flags" FORCE)
-
-    set(CMAKE_CXX_FLAGS_RELEASE
-        "${_chunk_cxx_optimised}"
-        CACHE STRING "Release flags" FORCE)
-
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO
-        "${_chunk_cxx_optimised}"
-        CACHE STRING "RelWithDebInfo flags" FORCE)
-else()
-    set(CMAKE_CXX_FLAGS_DEBUG "${_chunk_cxx_debug}")
-    set(CMAKE_CXX_FLAGS_RELEASE "${_chunk_cxx_optimised}")
-    set(CMAKE_CXX_FLAGS_RELWITHDEBINFO "${_chunk_cxx_optimised}")
-endif()
+# The library's flags replace CMake's own defaults, never flags the caller chose:
+# -DCMAKE_CXX_FLAGS_RELEASE=... (_DEBUG, CMAKE_CXX_FLAGS_RELWITHDEBINFO), a preset,
+# the project that includes this one. What tells them apart: the value is CMake's default, or the
+# one a previous configure of this build tree put in the cache.
+# Top level: in the cache. Consumed by another project: plain variables of this
+# subtree -- the cache is the consumer's.
+function(_chunk_default_flags config flags)
+    set(_var CMAKE_CXX_FLAGS_${config})
+    string(STRIP "${${_var}}" _current)
+    string(STRIP "${${_var}_INIT}" _cmake_default)
+    if(NOT _current STREQUAL "" AND NOT _current STREQUAL _cmake_default
+       AND NOT _current STREQUAL "${CHUNK_SET_CXX_FLAGS_${config}}")
+        string(TOUPPER "${CMAKE_BUILD_TYPE}" _build_type)
+        if(_build_type STREQUAL config)
+            message(STATUS "${_var} kept as given: ${_current} (the library's: ${flags})")
+        endif()
+        return()
+    endif()
+    if(SHRINK_ARRAY_IS_TOP_LEVEL)
+        set(${_var} "${flags}" CACHE STRING "Flags of the ${config} builds" FORCE)
+        set(CHUNK_SET_CXX_FLAGS_${config} "${flags}" CACHE INTERNAL "The ${_var} the library chose")
+    else()
+        set(${_var} "${flags}" PARENT_SCOPE)
+    endif()
+endfunction()
+_chunk_default_flags(DEBUG "${_chunk_cxx_debug}")
+_chunk_default_flags(RELEASE "${_chunk_cxx_optimised}")
+_chunk_default_flags(RELWITHDEBINFO "${_chunk_cxx_optimised}")
 
 # ── Runtime RPATH: embed the compiler's own runtime libraries ─────────────────
 # Binaries built with a module compiler (llvm/20.1.8, gcc/15.2.0) depend on that

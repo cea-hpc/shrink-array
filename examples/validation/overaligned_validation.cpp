@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -31,6 +31,7 @@
 //     deferred writes;
 //   - the address of every element of every materialised chunk (a(i), the raw
 //     reference), and of the elements a const read or an export gives;
+//   - the block that the chunks compressed to T{} share;
 //   - a copy, a resize, an assignment between arrays.
 //
 // Exit status: 0 when every address is aligned and every value right, 1 otherwise.
@@ -162,6 +163,13 @@ int run_type()
     Array<T>       a(count);
     std::vector<T> ref(static_cast<std::size_t>(count));
     maybe_set_second_value(a, value_of<T>(7));
+    // The block every chunk compressed to T{} points at: an alignas() weaker than T's own
+    // lowers its alignment with Clang, not with GCC.
+    if (!aligned(Array<T>::ChunkType::first_value_ptr()))
+    {
+        println("[{}] alignas({}): the constant block of T{{}} is misaligned", variant_name(), alignof(T));
+        ++fails;
+    }
     for (int phase = 0; phase < 8; ++phase)
     {
 #pragma omp parallel

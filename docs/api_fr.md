@@ -162,7 +162,11 @@ rien libéré. `resize()`, `reserve()`, `push_back()` et les constructeurs lève
 les tables par chunk du tableau ne peuvent pas être allouées ; il garde alors ses éléments, sa taille
 et sa capacité. Réduire un tableau ne lève pas d'exception. `rechunk_to()` la lève aussi, le tableau
 gardant ses éléments, sa taille et sa taille de chunk (un tableau vide peut perdre la capacité
-réservée) ; un rechunk décidé par `RechunkDecider` est abandonné, avec un avertissement.
+réservée) ; un rechunk décidé par `RechunkDecider` est abandonné, avec un avertissement. **Une
+exception ne doit pas sortir du corps d'une région parallèle**, `parallel_phase()` comprise : le
+programme s'arrête, quel que soit le nombre de threads, un seul compris, comme avec OpenMP ; il faut
+l'attraper dans le corps. Dans un build série elle arrive à l'appelant. Le corps de
+`shrink_array::tbb::parallel_for()` peut lever une exception : oneTBB la transmet à l'appelant.
 
 ## 4. Le proxy d'écriture
 
@@ -309,7 +313,7 @@ tous les backends.
 | `decider.consider<T>(a, tick, iter, "name")` | | analyse le tableau et applique le rechunk si la politique est d'accord **(S)**, hors de toute région ; `RechunkPolicy::dry_run` vaut `true` par défaut : seul le verdict est journalisé tant que le programme ne le met pas à `false` |
 | `decider.print_rechunk_log()` | | la table des rechunks effectués |
 | `a.rechunk_to(n)` **(S)** | | rechunke un tableau à `n` éléments par chunk, hors de toute région |
-| `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; une taille qu'aucun tableau n'a encore utilisée est refusée (avertissement) dans une région parallèle ; sans effet dans un build statique |
+| `a.set_chunk_size(n)` | | la géométrie d'un tableau VIDE, avant son premier `resize()` ; refusé (avertissement) sur un tableau qui a des chunks -- `rechunk_to()` déplace les éléments ; une taille qu'aucun tableau n'a encore utilisée est refusée (avertissement) dans une région parallèle ; ce tableau seulement : ceux construits ensuite naissent à `set_active_chunk_size()` ; sans effet dans un build statique |
 | `set_active_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille de chunk du processus, avant `Runtime::init()` : la première géométrie |
 | `set_thread_chunk_size(n)` | `chunk/chunk_size_advisor.h` | la taille vers laquelle sont aiguillées les prochaines allocations de chunk du thread appelant ; la bibliothèque la fixe avant chaque allocation. Pas la géométrie d'un nouveau tableau : les tableaux naissent à `set_active_chunk_size()`, `a.set_chunk_size(n)` fixe celle d'un tableau vide |
 | `sizeof(zero_any::Chunk<T>)` | `chunk/zero_any_array.h` | les métadonnées d'un chunk, pour les options du conseiller |

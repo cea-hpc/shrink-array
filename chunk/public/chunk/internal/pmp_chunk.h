@@ -1,5 +1,5 @@
 /*
- * Copyright 2024-2026 CEA (www.cea.fr)
+ * Copyright 2024-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -109,11 +109,6 @@ namespace shrink_array
 /// @brief Least capacity chunk_thread_capacity() returns.
 inline constexpr int capacity_floor = 256;
 
-/// @brief CHUNK_THREAD_CAPACITY at or past this is a typo, ignored with a warning (at about 1 KiB
-///        per rank and type it would end in a bad_alloc with no message). Same bound as
-///        std_backend::env_threads().
-inline constexpr int capacity_limit = 65536;
-
 /**
  * @brief How many thread ranks the per-thread structures are sized for.
  * @details Per-rank structures (allocators, candidate lists, deferred-op maps,
@@ -139,16 +134,8 @@ inline constexpr int capacity_limit = 65536;
 {
     static const int capacity = []
     {
-        int cap = std::max({::fast_alloc::pmp::max_threads(), ::fast_alloc::pmp::num_procs(), capacity_floor});
-        if (const int requested = shrink_array::env_number<int>("CHUNK_THREAD_CAPACITY", 0); requested < capacity_limit)
-        {
-            cap = std::max(cap, requested);
-        }
-        else
-        {
-            CHUNK_LOG(warn, env, "CHUNK_THREAD_CAPACITY={} is not below {}: ignored, the default ({}) is kept",
-                      requested, capacity_limit, cap);
-        }
+        const int cap = std::max({::fast_alloc::pmp::max_threads(), ::fast_alloc::pmp::num_procs(), capacity_floor,
+                                  ::fast_alloc::pmp::requested_thread_capacity()});
         if constexpr (::fast_alloc::pmp::backend == ::fast_alloc::pmp::BackendKind::std_threads)
         {
             // false when the registry already exists (the allocator asked a rank

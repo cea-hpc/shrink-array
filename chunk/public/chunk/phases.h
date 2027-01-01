@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -186,6 +186,8 @@ extern bool finalize_barrier_phase();
  * another tool first in OMP_TOOL_LIBRARIES, ompt_start_tool not found) they
  * silently never happen. This forces the runtime's initialisation, then prints
  * one line to stderr if the tool is not active (aborts with CHUNK_REQUIRE_OMPT=1).
+ * From then on the phases must be made by call, as without OMPT: a write deferred in a
+ * region that no begin_parallel_phase() began stops the program (phase_guard.h).
  *
  * Called by the TypeStateRegistry constructor. A no-op without the OMPT tool.
  *
