@@ -125,6 +125,23 @@ the tag's checksum to the recipe.
   from the first use of an array by one of its threads, and its end ends a phase only then; a region
   at whose end another thread has taken the arrays ends none (`foreign_region_validation`,
   `docs/getting_started.md` section 5).
+- cpp23: nothing in the CI ran the mdspan layer -- libstdc++ has `<mdspan>` from GCC 16 on, so with
+  GCC 14 the layer was compiled out and its harnesses skipped. A job `gcc 16, mdspan` now builds and
+  runs them on the cpp23 branch, and fails if one is skipped (`md::submdspan`'s excepted: C++26 or
+  kokkos/mdspan). `mdspan_tile_ops_misaligned` and `mdspan_stencil_alias` passed without checking
+  anything in such a build: reported as skipped now. The `multi_mat_md_*` tests had no label, so no
+  job ran them: they are `examples` now.
+- cpp23: `fill_range()`, `copy_range()` and `fill_range_mt()` over a whole chunk of a `zero_any::Array`,
+  with a value that found no second-value identifier left (more than `CHUNK_SECOND_VALUE_MAX_IDS`
+  distinct constants alive, or `CHUNK_SECOND_VALUE_ID_LIMIT`), stored a null values pointer in a
+  compressed chunk -- the next read of it crashed -- and gave a materialised one the constant it held
+  before. The chunk is now stored through a buffer and stays materialised, as after an element write
+  of that value (`second_value_registry_validation`, the identifier limit).
+- cpp23: the tile operations (`md::fill_box`, `md::update_tiles`, `md::copy_box_in`,
+  `md::stencil_tiles` and their `_mt` forms) lost the sign of a zero: a tile at `+0.0` filled in part
+  with `-0.0` was left alone, a kernel that turned a `+0.0` tile into `-0.0` wrote nothing, and a tile
+  of both zeros came back as one. They compared with `==`; they now use `same_value()`, as the range
+  operations do (`mdspan_tile_ops_validation`).
 - A thread that resized, swapped or bulk-filled a work array of its own inside a region also replayed
   the deferred writes of the other threads' work arrays, whose destruction then walked every thread's
   candidate list without a lock while the threads appended to them: a possible memory corruption, and
