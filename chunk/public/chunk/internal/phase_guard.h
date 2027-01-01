@@ -257,9 +257,14 @@ inline void outer_team_begin() noexcept
 }
 
 /// @brief A top-level region ended (OMPT parallel_end).
-inline void outer_team_end() noexcept
+/// @param release_level0 false when another host thread took level 0 while the region ran: it
+///        keeps it (region_events.h, foreign regions).
+inline void outer_team_end(bool release_level0 = true) noexcept
 {
-    chunk_level0_release();
+    if (release_level0)
+    {
+        chunk_level0_release();
+    }
     outer_active.fetch_sub(1, std::memory_order_acq_rel);
 }
 
@@ -291,10 +296,9 @@ inline void manual_begin(int rank) noexcept
     holder.store(me, std::memory_order_release); // no array yet: nothing shared, take it over
 }
 
-/// @brief The phase ended (no OMPT): every rank is free for the next one.
-inline void manual_end() noexcept
+/// @brief Every rank is free for the next phase's team (no OMPT).
+inline void release_ranks() noexcept
 {
-    chunk_level0_release(); // level 0 too: the next phase may be another host thread's (pmp_chunk.h)
     // Every rank handed out so far (serial builds: 1), a seq_cst load of the registry's high-water mark.
     const int   bound   = CHUNK_PMP_RANK_BOUND;
     auto* const holders = rank_holders();
@@ -303,6 +307,13 @@ inline void manual_end() noexcept
         holders[r].store(nullptr, std::memory_order_relaxed);
     }
     std::atomic_thread_fence(std::memory_order_release);
+}
+
+/// @brief The phase ended (no OMPT): every rank is free for the next one.
+inline void manual_end() noexcept
+{
+    chunk_level0_release(); // level 0 too: the next phase may be another host thread's (pmp_chunk.h)
+    release_ranks();
 }
 } // namespace teams
 } // namespace shrink_array::phase_guard

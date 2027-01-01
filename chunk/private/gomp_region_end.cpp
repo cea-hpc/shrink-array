@@ -175,6 +175,16 @@ struct AfterBarrier
     AfterBarrier& operator=(AfterBarrier&&)      = delete ("a scope guard: a copy would run the barrier work twice");
 };
 
+/// @brief internal::t_first_use of a foreign region's threads (region_events.h): the region is a
+///        phase from the first use of an array.
+/// @param begin also begin the phase on the calling thread (false: the program's own
+///        begin_parallel_phase() is doing it).
+void foreign_first_use(bool begin)
+{
+    (void)region_events::foreign::note_used();
+    in_phase = begin ? region_events::thread_begins() : true;
+}
+
 /// @brief A region of the program: its body, and what the library does around it.
 class Region
 {
@@ -187,6 +197,7 @@ class Region
         , is_phase_(build_config::automatic_phases && omp_get_level() == 0 && region_events::region_may_be_phase())
         , in_open_phase_(build_config::automatic_phases && in_phase && omp_get_active_level() == 0 &&
                          region_events::region_may_be_phase())
+        , foreign_(is_phase_ && region_events::foreign::open())
     {
     }
 
@@ -195,7 +206,7 @@ class Region
     {
         if (is_phase_)
         {
-            return &run_phase;
+            return foreign_ ? &run_foreign : &run_phase;
         }
         return in_open_phase_ ? &run_in_open_phase : body_;
     }
@@ -211,8 +222,24 @@ class Region
         {
             region_end();
         }
+        else if (foreign_)
+        {
+            // The end of a phase only if one of its threads used an array.
+            if (region_events::foreign::close())
+            {
+                region_events::region_ends();
+            }
+        }
         else if (is_phase_)
         {
+            // Another host thread took level 0 while the region ran: it may be writing, and the
+            // region was none of the arrays' business. No phase ends here; the ranks its threads
+            // took at their start are free again.
+            if (region_events::foreign::end_is_foreign())
+            {
+                phase_guard::teams::release_ranks();
+                return;
+            }
             region_events::region_ends();
         }
     }
@@ -224,6 +251,22 @@ class Region
         in_phase           = region_events::thread_begins();
         region.body_(region.data_);
         at_barrier(); // the region's own, implicit: the runtime's, after this
+        in_phase = false;
+        region_events::thread_ends();
+    }
+
+    /// @brief A foreign region (region_events.h): no phase begins until the thread uses an array.
+    static void run_foreign(void* self)
+    {
+        const auto& region = *static_cast<const Region*>(self);
+        region_events::thread_ends();
+        internal::t_first_use = &foreign_first_use;
+        region.body_(region.data_);
+        internal::t_first_use = nullptr;
+        if (in_phase)
+        {
+            at_barrier(); // as run_phase()
+        }
         in_phase = false;
         region_events::thread_ends();
     }
@@ -243,6 +286,7 @@ class Region
     void* data_;
     bool  is_phase_;      ///< an outermost region: a phase
     bool  in_open_phase_; ///< nested in one, no team of several threads around it
+    bool  foreign_;       ///< an outermost region that is no phase until a thread uses an array
 };
 
 } // namespace

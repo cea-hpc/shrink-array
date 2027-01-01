@@ -42,6 +42,7 @@
 
 #include <algorithm>   // std::min, std::max (the reference boxes), std::minmax_element
 #include <array>       // std::array (the boxes)
+#include <cmath>       // std::signbit
 #include <cstddef>     // std::size_t
 #include <string_view> // std::string_view (the argument)
 #include <type_traits> // std::conditional_t
@@ -672,6 +673,65 @@ void fill_box_row_major_mt()
     }
 }
 
+// The sign of a zero through the tile operations: "uniform", "already at the value" and
+// "unchanged" are same_value() decisions, as in the range operations -- a -0.0 is no +0.0.
+void signed_zero()
+{
+    const auto negative = [](const auto& f, long i, long j) { return std::signbit(static_cast<double>(f[i, j])); };
+    const auto lo_hi    = [](long a, long b) { return std::array<long, 2>{a, b}; };
+    {
+        Array<double> a(static_cast<long>(md::tiled_size<16, 16>(nx, ny)));
+        auto          f  = md::tiled_view<16, 16>(a, nx, ny);
+        const auto    cf = md::as_const(f);
+        md::fill_box(f, lo_hi(0, 0), lo_hi(8, 8), -0.0);     // a tile partly covered, at +0.0
+        md::fill_box(f, lo_hi(32, 32), lo_hi(48, 48), -0.0); // a whole tile
+        expect(negative(cf, 0, 0) && negative(cf, 7, 7), "fill_box(-0.0) on a part of a +0.0 tile");
+        expect(!negative(cf, 8, 8) && !negative(cf, 0, 8), "fill_box(-0.0): a cell outside the box changed sign");
+        expect(negative(cf, 32, 32) && negative(cf, 47, 47), "fill_box(-0.0) on a whole tile");
+        parallel_phase([&] { md::fill_box_mt(f, lo_hi(64, 16), lo_hi(72, 24), -0.0); });
+        expect(negative(cf, 64, 16) && !negative(cf, 72, 24), "fill_box_mt(-0.0) on a part of a +0.0 tile");
+    }
+    {
+        // b = -b on +0.0 tiles: every cell becomes -0.0, with and without on_uniform.
+        Array<double> a(static_cast<long>(md::tiled_size<16, 16>(nx, ny)));
+        auto          f      = md::tiled_view<16, 16>(a, nx, ny);
+        const auto    cf     = md::as_const(f);
+        const auto    negate = [](const auto& t, auto b)
+        {
+            for (long i = 0; i < static_cast<long>(t.extent[0]); ++i)
+            {
+                for (long j = 0; j < static_cast<long>(t.extent[1]); ++j)
+                {
+                    b[i, j] = -b[i, j];
+                }
+            }
+        };
+        md::update_tiles(f, negate);
+        expect(negative(cf, 5, 5) && negative(cf, nx - 1, ny - 1), "update_tiles(b = -b) on +0.0 tiles");
+        md::update_tiles(f, negate,
+                         [](const auto&, double& v)
+                         {
+                             v = -v;
+                             return true;
+                         });
+        expect(!negative(cf, 5, 5) && !negative(cf, nx - 1, ny - 1), "update_tiles(v = -v) on -0.0 tiles");
+        // A tile of both zeros, left as it is by the kernel: it keeps its signs.
+        f[16, 16] = -0.0;
+        md::update_tiles(f, [](const auto&, auto) {});
+        expect(negative(cf, 16, 16) && !negative(cf, 16, 17), "update_tiles: a tile of +0.0 and -0.0 lost its signs");
+    }
+    {
+        // copy_box_in of a whole tile: -0.0 everywhere but the first cell.
+        Array<double>       a(static_cast<long>(md::tiled_size<16, 16>(nx, ny)));
+        auto                f  = md::tiled_view<16, 16>(a, nx, ny);
+        const auto          cf = md::as_const(f);
+        std::vector<double> src(16 * 16, -0.0);
+        src[0] = 0.0;
+        md::copy_box_in(f, lo_hi(16, 16), lo_hi(32, 32), src.data());
+        expect(!negative(cf, 16, 16) && negative(cf, 16, 17) && negative(cf, 31, 31), "copy_box_in: +0.0 then -0.0");
+    }
+}
+
 // Tiles of 64 elements on chunks of more: fine serially, refused in a region.
 int misaligned()
 {
@@ -711,6 +771,7 @@ int main(int argc, char** argv)
     fill_box_tiled_mt<16, 16>();
     fill_box_tiled_mt<16, 32>();
     fill_box_row_major_mt();
+    signed_zero();
     release_chunk_pools();
     Runtime::shutdown();
     if (fails != 0)

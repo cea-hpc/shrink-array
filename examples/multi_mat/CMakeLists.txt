@@ -111,6 +111,7 @@ function(multi_mat_md_test name exe)
              COMMAND ${exe} --nx 200 --ny 328 --mat 6 --iter 24 --option 3 --pc-chunk 8 --pc-vector 8
                      --freq-rtz 5 --freq-compress 4 --seed 7 --verify ${ARGN})
     set_property(TEST ${name} PROPERTY ENVIRONMENT OMP_NUM_THREADS=8)
+    set_property(TEST ${name} PROPERTY LABELS examples)
 endfunction()
 multi_mat_md_test(multi_mat_md_tiles multi_mat_md --chunk-mode tiles)
 multi_mat_md_test(multi_mat_md_elements multi_mat_md --chunk-mode elements)
@@ -123,10 +124,13 @@ add_test(NAME multi_mat_md_balance
                  --max-imbalance 1.25)
 set_property(TEST multi_mat_md_balance PROPERTY ENVIRONMENT OMP_NUM_THREADS=16)
 set_property(TEST multi_mat_md_balance PROPERTY SKIP_RETURN_CODE 77) # std backend: one thread, nothing to check
+set_property(TEST multi_mat_md_balance PROPERTY LABELS examples)
 
 if (CHUNK_HAVE_OMPT)
     add_executable(multi_mat_md-embedded ${_mm_md_sources} manage_ompt.cpp)
     multi_mat_md_test(multi_mat_md_embedded multi_mat_md-embedded)
+    # Built by `check`, as multi_mat_embedded: its test has the `examples` label.
+    set_property(GLOBAL APPEND PROPERTY SHRINK_CHECK_TARGETS multi_mat_md-embedded)
 else ()
     add_executable(multi_mat_md-embedded EXCLUDE_FROM_ALL ${_mm_md_sources} manage_ompt.cpp)
 endif ()

@@ -290,7 +290,7 @@ jobs:
         run: |
           # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
           ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          cmake --build build --target getting_started simple_array_chunk multi_mat multi_mat_md vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # The OpenMP backend under ThreadSanitizer: every other TSan job is the std
@@ -445,7 +445,7 @@ jobs:
         run: |
           # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
           ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          cmake --build build --target getting_started simple_array_chunk multi_mat multi_mat_md vectorisation_demo $ompt
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # UndefinedBehaviorSanitizer (CHUNK_SANITIZER=undefined), OpenMP: signed overflow in

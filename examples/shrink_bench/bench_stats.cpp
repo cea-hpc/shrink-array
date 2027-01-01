@@ -65,6 +65,9 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
         constexpr bool is_not_bool = !shrink_array::is_bool_like_v<value_type>; // bool, Bit
         constexpr bool is_complex  = std::is_same_v<value_type, ComplexDouble>;
 
+        // In the array's own type: the baseline's bool arrays hold short.
+        [[maybe_unused]] const auto second = static_cast<value_type>(sec_val);
+
         const Int ssz = arr.size();
 
         // `omp parallel for schedule(static) reduction(+ : ...)` with OpenMP.
@@ -80,7 +83,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
                                                                             {
                                                                                 n_zero++;
                                                                             }
-                                                                            else if (arr[k] == sec_val)
+                                                                            else if (arr[k] == second)
                                                                             {
                                                                                 n_values++;
                                                                             }
@@ -98,7 +101,7 @@ void bench_stats(BenchArrays& bench_arr, bool stats)
                                                                             {
                                                                                 n_zero++;
                                                                             }
-                                                                            else if (arr[k] == sec_val)
+                                                                            else if (arr[k] == second)
                                                                             {
                                                                                 n_values++;
                                                                             }

@@ -72,6 +72,7 @@
 #include <format>  // std::format
 #include <limits>  // std::numeric_limits
 #include <string>  // std::string, std::to_string, std::getline
+#include <vector>  // std::vector (copy_range source)
 
 #include "chunk/internal/chunk_traits.h" // forward decls (zero_any::Chunk) + default IntType = int
 #include "chunk/zero_any_array.h"        // zero_any::Array, zero_any::Chunk complete (its registry types)
@@ -81,6 +82,7 @@
 #include "chunk/phases.h"                // finalize_parallel_phase
 #include "chunk/internal/env_parse.h"    // arg_number (checked, not atoi)
 #include "chunk/print.h"                 // shrink_array::println
+#include "chunk/range_ops.h"             // fill_range, copy_range, fill_range_mt
 
 #include "validation_harness.h" // run_self; run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, begin_phase
@@ -227,8 +229,46 @@ static int run_id_limit_child()
     println("[id-limit] 40 distinct values, limit 16: {} wrong, {} identifiers handed out, {} chunks "
             "materialised, {} refusals{}",
             bad, st.handed_out, written, st.exhausted, ok ? "" : "  <-- WRONG");
+
+    // Whole-chunk range operations with the identifiers exhausted: a new value has no constant
+    // to switch to (zero_any::Chunk::fill_constant_st returns false), so the chunk is stored
+    // through a buffer and stays materialised -- it must not take a null values pointer.
+    Arr                       ranges(static_cast<int>(6 * chunk_sz));
+    const auto                at = [chunk_sz](long k) { return static_cast<std::size_t>(k * chunk_sz); };
+    const std::vector<double> uniform(static_cast<std::size_t>(chunk_sz), 502.);
+    fill_range(ranges, at(0), at(1), 500.); // a compressed chunk, a new value
+    ranges[static_cast<int>(at(1)) + 1] = 1.;
+    fill_range(ranges, at(1), at(2), 501.);            // a materialised chunk, a new value
+    copy_range(ranges, at(2), at(3), uniform.begin()); // a uniform source span, a new value
+#pragma omp parallel
+    {
+        begin_phase();
+#pragma omp single
+        fill_range_mt(ranges, at(3), at(4), 503.); // in a phase
+    }
+    end_phase();
+    // A value that has its identifier (that of a chunk of arr the pass compressed): a constant.
+    long held = 0;
+    while (held < 39 && arr.chunk_list_[held].written())
+    {
+        ++held;
+    }
+    const double registered = 100. + static_cast<double>(held);
+    fill_range(ranges, at(4), at(5), registered);
+    long       range_bad  = 0;
+    const auto range_size = static_cast<int>(6 * chunk_sz);
+    for (int i = 0; i < range_size; ++i)
+    {
+        const long   k        = i / chunk_sz;
+        const double expected = k < 4 ? 500. + static_cast<double>(k) : (k == 4 ? registered : 0.);
+        range_bad += ranges[i] != expected ? 1 : 0;
+    }
+    const int  range_written = ranges.written_chunk_count();
+    const bool range_ok      = range_bad == 0 && range_written == 4;
+    println("[id-limit] range operations past the limit: {} wrong, {} chunks materialised (4 expected){}", range_bad,
+            range_written, range_ok ? "" : "  <-- WRONG");
     println("[id-limit] RAN TO THE END");
-    return ok ? 0 : 1;
+    return ok && range_ok ? 0 : 1;
 }
 
 /// @brief Re-run this executable with --id-limit under a lowered identifier

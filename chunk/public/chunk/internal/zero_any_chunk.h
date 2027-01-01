@@ -489,7 +489,9 @@ class ChunkImpl : public ChunkThreadPolicy<T, Derived>,
     ///        uniform copy_range span). Non-bool T only.
     /// @pre   Serial contract (no concurrent writer, reader or pass on the
     ///        array); the array's deferred writes drained.
-    void fill_constant_st(this Derived& self, int thr_rank, int chunk_index, int array_id, InT<T> v);
+    /// @return false, the chunk unchanged, when the registry has no
+    ///         identifier left for @p v: the caller fills through a buffer.
+    [[nodiscard]] bool fill_constant_st(this Derived& self, int thr_rank, int chunk_index, int array_id, InT<T> v);
 
     static void compress_queued(bool apply);
 
