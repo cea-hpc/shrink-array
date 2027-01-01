@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """The naming convention of docs/contributing.md section 3, as far as a line
 can show it.

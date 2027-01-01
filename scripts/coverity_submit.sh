@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # Coverity Scan: capture a clean build with cov-build, then submit it to
 # scan.coverity.com (project cea-hpc-shrink-array) in the three steps of the

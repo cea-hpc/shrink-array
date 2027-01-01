@@ -102,8 +102,8 @@ compress finely, then grow them when the metadata dominates.
 | zero or equal to **one** other dominant value, known to the array | **`zero_or_value`** |
 | made of many **uniform areas, each with its own value** | **`zero_any`** |
 
-Order of magnitude on `shrink_bench` (arrays of 10⁹ elements, 64 threads), memory at the end
-of the run:
+Order of magnitude on `shrink_bench` (arrays of 10⁹ elements, Grace, 64 threads, September 2026), memory at
+the end of the run, not its peak:
 
 | variant | static 256 | dynamic (start at 64, all arrays handed to the decider) |
 |---|---|---|

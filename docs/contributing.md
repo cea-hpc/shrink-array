@@ -62,7 +62,7 @@ checks it, and the nightly job `x86-openmp-tsan` runs the harnesses that way.
 The harnesses run at 1, 4 or 8 threads: on a big machine the library takes paths that such a
 run hardly ever reaches -- a compression `start()` giving up past its yield budget, writes
 deferred past the writer's wait, the per-rank tables beyond 64 ranks. Configure with
-`-DCHUNK_VALIDATION_STRESS=ON` for the `stress` tests, out of `ctest` and of the CI otherwise:
+`-DCHUNK_VALIDATION_STRESS=ON` for the `stress` tests, which `ctest` does not have otherwise:
 every harness registered with thread counts also runs at each count of
 `CHUNK_VALIDATION_STRESS_THREADS` (`32;64` by default), and at 8 threads with one write in 5
 deferred and one `start()` in 3 given up (`CHUNK_TEST_FORCE_DEFER_EVERY`,

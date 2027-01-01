@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 # ============================================================================
 # Validation harnesses: exit 0 / 1 programs registered with ctest. Most of
@@ -144,6 +144,8 @@
 #                           export / import, parallel phases, rechunk_to at
 #                           dyn. A difference prints the seed and the last
 #                           operations.
+#   exceptions_validation   at(), front(), back() and a negative size: the
+#                           documented exception, the array unchanged.
 #   overaligned_validation  element types aligned on 32, 64 and 128 bytes: the
 #                           address of every buffer and the values.
 #   transform_ranges_validation transform_ranges_mt(), dst[i] = op(a[i], b[i],
@@ -367,10 +369,12 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         signed_zero_validation no_init_release_validation nan_check_validation alloc_chunk_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
                         automatic_phases_validation compress_unqueued_validation
-                        late_rank_pass_validation contract_checks_validation overaligned_validation)
+                        late_rank_pass_validation contract_checks_validation overaligned_validation
+                        exceptions_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
-                        transform_ranges_validation compress_unqueued_validation overaligned_validation)
+                        transform_ranges_validation compress_unqueued_validation overaligned_validation
+                        exceptions_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)
@@ -434,7 +438,7 @@ if (CHUNK_SANITIZER STREQUAL "thread")
                               COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU,Clang,AppleClang,IntelLLVM>:-fno-inline>")
 endif()
 
-# The `stress` tests: OFF by default, out of `ctest` and of the CI. The ordinary
+# The `stress` tests: OFF by default; two nightly builds run them. The ordinary
 # tests run at 1, 4 or 8 threads; the paths a big machine takes -- a compression
 # start() giving up past its yield budget, writes deferred past the writer's wait,
 # the per-rank tables beyond 64 ranks -- hardly ever run there. With

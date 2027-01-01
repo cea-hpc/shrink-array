@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """bench_runner: a failed run records its complete output (failed_cases.jsonl
 "log"), a timeout keeps what it printed, --rerun-failed points to the newest."""

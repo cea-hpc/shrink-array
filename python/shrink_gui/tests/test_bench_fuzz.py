@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """bench_runner/phases/fuzz.py: the verdict on the two runs' long_val_sum."""
 import types

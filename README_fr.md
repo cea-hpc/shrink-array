@@ -11,8 +11,9 @@
 **shrink-array** donne aux codes de calcul C++ des tableaux qui se lisent et s'écrivent comme un
 `std::vector` -- mêmes `[]`, mêmes boucles, mêmes threads OpenMP (ou `std::thread`, TBB) -- mais ne paient plus la mémoire
 des parties qui contiennent une même valeur. Sur le banc de référence, un cas test d'un milliard
-d'éléments qui demande **125,9 Go** en `std::vector` tient dans **6 à 7,3 Go** : jusqu'à 20 fois
-moins de mémoire, sans toucher aux boucles.
+d'éléments qui demande **125,9 Go** en `std::vector` finit à **6 à 7,3 Go** avec `zero_any`, la
+variante qui compresse le plus : jusqu'à 20 fois moins de mémoire ([en chiffres](#en-chiffres)),
+sans toucher aux boucles.
 
 - **Remplacement direct** : `a[i] = v`, `a[i] += x`, `resize`, `push_back`, range-for. Pas de
   nouvelle indexation, pas d'étape de reconstruction, aucune perte : un élément se relit avec
@@ -300,7 +301,7 @@ mutations qu'il doit refuser contrôlent la fidélité.
 `shrink_bench` ([examples/shrink_bench](examples/shrink_bench), `--mode perf`) : des tableaux
 d'environ 10⁹ éléments d'une douzaine de types, surtout zéro ou quelques valeurs répétées,
 réécrits par morceaux pendant 2 000 itérations. Mémoire du processus entier à la fin, sur
-Grace, 64 threads ([comment c'est mesuré](docs/mesures_performance_fr.md)) :
+Grace, 64 threads, septembre 2026 ([comment c'est mesuré](docs/mesures_performance_fr.md)) :
 
 | | chunks statiques de 256 (`_256`) | chunks dynamiques (`_dyn`) |
 |---|---|---|
@@ -309,10 +310,23 @@ Grace, 64 threads ([comment c'est mesuré](docs/mesures_performance_fr.md)) :
 | `zero` | 40,2 Go | 40,3 Go |
 | `std::vector` | 125,9 Go | — |
 
+Pour refaire la mesure (ici `zero_any`, chunks statiques) :
+
+```shell
+OMP_NUM_THREADS=64 OMP_PROC_BIND=close OMP_PLACES=cores shrink_bench_omp_zero_any_256 --mode perf --no_io
+```
+
+Pour dimensionner un nœud, regardez le pic, pas la fin : un run `_dyn` part avec de petits chunks et
+redescend quand ils grossissent (`zero_any` : 11,6 Go après son initialisation, 6,0 Go à la fin). Les
+pics des builds statiques, mesurés sur Turin, sont dans
+[mesures_performance_fr.md](docs/mesures_performance_fr.md), section 2.6.
+
 Le prix est le temps d'accès. Dans des boucles qui ne font qu'accéder (le pire cas,
 [examples/access_cost](examples/access_cost)), une lecture coûte environ 1,9 fois celle d'un
 vector, une réécriture 7 à 16 fois selon la variante ; dans un vrai code, le calcul autour des
-accès en absorbe une partie.
+accès en absorbe une partie. Ces rapports sont un ordre de grandeur : ils datent d'avant la 0.4.1,
+qui a accéléré les lectures, et leur machine n'a pas été notée. `python3 python/access_cost.py
+--build <dossier de build>` donne ceux de la vôtre.
 
 Montée en threads, à trois fois la taille (`--multiply 3`, 3·10⁹ éléments : les builds à index
 64 bits `shrink_bench_*_int64_*`), clang/libomp, Grace (288 cœurs), temps de calcul par rapport
@@ -394,6 +408,8 @@ Un build du dépôt lui-même est optimisé pour la machine qui compile (`-march
 processeur plus ancien, il s'arrête sur une instruction illégale. Pour installer à destination
 d'autres machines, les nœuds de calcul d'un cluster par exemple, ajoutez
 `-DCHUNK_NATIVE_TUNING=OFF`, avec votre propre `-march=` dans `CMAKE_CXX_FLAGS` si besoin.
+Les builds optimisés sont en `-O3 -g1 -DNDEBUG`, sauf si vous donnez `CMAKE_CXX_FLAGS_RELEASE` (ou celui
+d'un autre type de build) : les vôtres sont alors utilisés tels quels.
 
 Puis, dans votre projet :
 

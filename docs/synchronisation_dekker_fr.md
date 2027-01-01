@@ -8,6 +8,9 @@
 > vol) est décrite dans [algo_zero_or_value_fr.md](algo_zero_or_value_fr.md) §7 et §8. Les noms cités sont
 > ceux de l'arbre actuel ; en cas de doute, c'est le code qui fait foi, et en particulier les
 > commentaires de `internal/write_compress_sync_policy.h`, qui portent la preuve d'ordonnancement.
+>
+> Les chiffres donnés sans machine ni date ont été mesurés pendant le développement, avant la 0.3.0, et
+> leurs conditions n'ont pas été notées : à lire comme des ordres de grandeur.
 
 ***
 

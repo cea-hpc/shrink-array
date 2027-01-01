@@ -1,4 +1,4 @@
-# Copyright 2026 CEA (www.cea.fr)
+# Copyright 2026-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 """The "Où et comment" part of the window: this machine or the cluster, the
 connection check, the partition, the QoS.

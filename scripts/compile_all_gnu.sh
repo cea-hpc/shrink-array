@@ -1,5 +1,5 @@
 #!/bin/bash
-# Copyright 2025-2026 CEA (www.cea.fr)
+# Copyright 2025-2027 CEA (www.cea.fr)
 # SPDX-License-Identifier: Apache-2.0
 
 # NOTE: CMAKE_BUILD_PARALLEL_LEVEL is no longer hard-coded here. It is derived

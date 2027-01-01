@@ -63,7 +63,7 @@ Les tests de validation tournent à 1, 4 ou 8 threads : sur une grosse machine, 
 prend des chemins qu'un tel run n'atteint presque jamais -- un `start()` de compression qui
 abandonne au-delà de son budget de *yields*, des écritures différées au-delà de l'attente de
 l'écrivain, les tables par rang au-delà de 64 rangs. Configurer avec
-`-DCHUNK_VALIDATION_STRESS=ON` pour les tests `stress`, hors de `ctest` et de la CI sinon :
+`-DCHUNK_VALIDATION_STRESS=ON` pour les tests `stress`, absents de `ctest` sinon :
 chaque test enregistré avec des nombres de threads tourne aussi à chaque nombre de
 `CHUNK_VALIDATION_STRESS_THREADS` (`32;64` par défaut), et à 8 threads avec une écriture sur 5
 différée et un `start()` sur 3 abandonné (`CHUNK_TEST_FORCE_DEFER_EVERY`,

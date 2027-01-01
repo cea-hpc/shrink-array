@@ -475,7 +475,8 @@ the phase contract in force is that of [chunk/phases.h](../chunk/public/chunk/ph
 ## 14. Known limits
 
 - **Access cost**: in loops that only access, a read costs about 1.9 times a vector's and a
-  rewrite 7 to 16 times; the computation around the accesses absorbs part of it. Data whose every
+  rewrite 7 to 16 times (an order of magnitude, from before the optimistic reads); the computation
+  around the accesses absorbs part of it. Data whose every
   chunk holds varied values gain nothing and cost a little more than a `std::vector`.
 - **Serial points**: anything that rebuilds the storage (`resize`, `shrink_to_fit`, a rechunk) runs
   with no concurrent access.

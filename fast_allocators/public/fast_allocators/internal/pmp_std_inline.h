@@ -1,5 +1,5 @@
 /*
- * Copyright 2026 CEA (www.cea.fr)
+ * Copyright 2026-2027 CEA (www.cea.fr)
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  */
 
 #pragma once
-#include <exception> // std::terminate (a body that throws), std::exception (a worker that cannot start)
+#include <exception> // std::terminate (a body that throws), std::exception (its message, a worker that cannot start)
 #include <atomic> // std::memory_order_acq_rel, std::memory_order_acquire, std::memory_order_relaxed, std::memory_order_release
 #include <chrono>  // std::chrono::microseconds (the pause of a TSan build)
 #include <cstddef> // std::size_t
@@ -23,7 +23,7 @@
 #include <mutex>   // std::try_to_lock, std::unique_lock
 #include <thread>  // std::this_thread::yield (a dynamic slot still in use)
 
-#include "fast_allocators/internal/log_core.h" // CHUNK_LOG_FIRST_N
+#include "fast_allocators/internal/log_core.h" // CHUNK_LOG_FIRST_N, CHUNK_LOG_ALWAYS
 #include "fast_allocators/internal/pmp_std.h"  // the class these bodies belong to
 
 namespace fast_alloc
@@ -97,6 +97,30 @@ inline pmp::std_backend::DynSlot& pmp::std_backend::TeamCtx::enter_dynamic(int r
             }
         }
     }
+}
+
+[[noreturn]] inline void pmp::std_backend::exception_left_region() noexcept
+{
+    const auto report = [](const char* what)
+    {
+        CHUNK_LOG_ALWAYS(general,
+                         "an exception left the body of a parallel region or loop ({}): the program stops, as with "
+                         "OpenMP. Catch it inside the body.",
+                         what);
+    };
+    try
+    {
+        throw; // the one being handled (run_region_body)
+    }
+    catch (const std::exception& e)
+    {
+        report(e.what());
+    }
+    catch (...)
+    {
+        report("not a std::exception");
+    }
+    std::terminate();
 }
 
 // ---------------------------------------------------------------------------
@@ -234,14 +258,7 @@ inline void pmp::std_backend::Pool::join_task(std::uint64_t gen) noexcept
 
 inline void pmp::std_backend::Pool::call(int rank) noexcept
 {
-    try
-    {
-        fn_(arg_, rank);
-    }
-    catch (...)
-    {
-        std::terminate(); // as OpenMP: an exception must not leave a region
-    }
+    run_region_body([this, rank] { fn_(arg_, rank); });
 }
 
 inline void pmp::std_backend::Pool::worker_loop(int rank, std::uint64_t seen) noexcept
