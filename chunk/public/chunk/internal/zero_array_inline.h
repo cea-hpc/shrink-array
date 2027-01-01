@@ -20,7 +20,6 @@
 #include <array>     // std::array (the residual's sample)
 #include <cstdint>   // std::int64_t
 #include <vector>    // std::vector
-#include <cstddef>   // std::size_t
 #include <ostream>   // std::ostream
 
 #include "chunk/internal/type_state_registry.h"         // ensure_manager's body (array_chunk_base calls it)

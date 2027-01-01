@@ -445,6 +445,13 @@ shrink-array, par exemple -- partagent tout cela, ce qui impose quelques règles
   ne fait rien dans une région active. Les tableaux peuvent être écrits dans une région imbriquée
   tant qu'elle est sérialisée (`OMP_MAX_ACTIVE_LEVELS=1`, le défaut) ; avec deux niveaux actifs,
   une écriture arrête le programme.
+- **Une région qui n'a rien à voir avec les tableaux**, ouverte par un autre thread du programme
+  pendant qu'un thread utilise les tableaux hors de toute région -- un BLAS multi-thread sur un
+  `std::thread` à vous -- est laissée tranquille là où la bibliothèque voit les régions (OMPT,
+  `CHUNK_PHASES=auto`) : elle ne devient une phase que lorsqu'un de ses threads utilise un
+  tableau. Cela vaut pour un thread qui a utilisé les tableaux hors région depuis la dernière
+  frontière de phase ; ne pas compter dessus ailleurs, et ne jamais laisser une telle région
+  tourner pendant qu'une équipe écrit les tableaux (le cas ci-dessus).
 - **Le premier tableau fixe la capacité en threads** (ci-dessus) : au moins 256 threads, ou les
   cœurs, ou `OMP_NUM_THREADS` ; un composant qui ouvre des équipes plus grandes demande
   `CHUNK_THREAD_CAPACITY` fixé avant le premier tableau.
