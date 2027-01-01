@@ -63,7 +63,7 @@
 #include <vector>      // std::vector
 #include <cmath>       // std::floor, std::sin
 #include <type_traits> // std::is_same_v
-#include <utility>     // std::pair (try_set_active_chunk_size's cases)
+#include <utility>     // std::pair (try_set_active_chunk_size's cases), std::cmp_not_equal
 
 #include "chunk/internal/chunk_traits.h"      // forward decls + default IntType = int
 #include "chunk/runtime.h"                    // Runtime::register_chunk_size, init
@@ -506,6 +506,54 @@ int check_range_ops(const char* label, long count)
     if (!bad)
     {
         println("[{}/{}] OK: {} elements, range ops match the element path", variant_name(), label, count);
+    }
+    return bad ? 1 : 0;
+}
+
+/// @brief A re-chunk keeps the capacity a reserve() gave an array that holds elements -- to a
+///        larger chunk size, then to a smaller one -- and its elements; the array then grows
+///        up to that capacity.
+int check_reserved_capacity(const char* label)
+{
+    const std::string lab_s = pass_label(label);
+    label                   = lab_s.c_str();
+
+    const long    count    = 1000;
+    const long    reserved = 1000000;
+    Array<double> arr;
+    arr.reserve(static_cast<int>(reserved));
+    for (long i = 0; i < count; ++i)
+    {
+        arr.push_back(static_cast<double>(i % 7));
+    }
+    const unsigned start = arr.chunk_size();
+    int            bad   = 0;
+    for (const unsigned to : {start * 2U, start / 2U})
+    {
+        const auto before = arr.capacity();
+        arr.rechunk_to(to);
+        const long mism = count_if_index(count, [&](long i) { return arr[i] != static_cast<double>(i % 7); });
+        if (arr.chunk_size() != to || arr.capacity() < static_cast<std::size_t>(reserved) ||
+            std::cmp_not_equal(arr.size(), count) || mism != 0)
+        {
+            println("[{}/{}] FAIL: re-chunk to {}: chunk size {}, capacity {} -> {} (reserved {}), size {}, {} "
+                    "element(s) changed",
+                    variant_name(), label, to, arr.chunk_size(), before, arr.capacity(), reserved, arr.size(), mism);
+            ++bad;
+        }
+    }
+    arr.resize(static_cast<int>(reserved));
+    arr[static_cast<int>(reserved) - 1] = 3.;
+    const long mism = count_if_index(count, [&](long i) { return arr[i] != static_cast<double>(i % 7); });
+    if (mism != 0 || static_cast<double>(arr[static_cast<int>(reserved) - 1]) != 3.)
+    {
+        println("[{}/{}] FAIL: grown to the reserved capacity: {} element(s) changed", variant_name(), label, mism);
+        ++bad;
+    }
+    if (!bad)
+    {
+        println("[{}/{}] OK: capacity {} kept across two re-chunks of {} elements", variant_name(), label, reserved,
+                count);
     }
     return bad ? 1 : 0;
 }
@@ -1113,6 +1161,7 @@ static int run_body(int argc, char** argv)
          }},
         // A size that is neither a power of two nor a multiple of 64: refused, nothing changed.
         {"invalid-size-refused", 512, [] { return check_non_pow2_refused("invalid-size-refused"); }},
+        {"reserved-capacity", 512, [] { return check_reserved_capacity("reserved-capacity"); }},
         {"empty-ambient", 64, [] { return check_empty_rechunk_ambient("empty-ambient"); }},
         // set_active_chunk_size: 0, 100 and a size over const_buffer_size refused in every build.
         {"active-size-refused", 512, [] { return check_active_size_refused("active-size-refused"); }},
