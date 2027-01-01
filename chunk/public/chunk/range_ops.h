@@ -918,9 +918,12 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                 {
                     if (s.whole() && (value_is_first || Arr::ProxyType::allows_second_value(arr.array_id_, value)))
                     {
-                        ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(s.c_begin / s.chunk_sz),
-                                            arr.array_id_, value);
-                        return;
+                        // False: no identifier left for this value. The paths below store it.
+                        if (ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(s.c_begin / s.chunk_sz),
+                                                arr.array_id_, value))
+                        {
+                            return;
+                        }
                     }
                 }
 
@@ -1043,9 +1046,12 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
                         if (!span_mixed && (same_value(v0, static_cast<T>(Arr::ChunkType::first_value)) ||
                                             Arr::ProxyType::allows_second_value(arr.array_id_, v0)))
                         {
-                            ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(s.c_begin / s.chunk_sz),
-                                                arr.array_id_, v0);
-                            return;
+                            // False: no identifier left for this value. The copy below stores it.
+                            if (ch.fill_constant_st(get_thr_rank_fast(), static_cast<int>(s.c_begin / s.chunk_sz),
+                                                    arr.array_id_, v0))
+                            {
+                                return;
+                            }
                         }
                     }
                 }
@@ -1410,12 +1416,10 @@ void store_range_mt(Arr& arr, std::size_t first, std::size_t last, ValueAt&& val
                         Mgr::wait_out_compressor(ch);
                     }
                     Policy::announce_write(thr, &ch);
+                    // Not switched either when no identifier is left for v0: the store below.
                     const bool switched =
-                        !Mgr::must_defer_write(ch) && !ch.pending_any() && !materialised(arr, ch, second_index);
-                    if (switched)
-                    {
+                        !Mgr::must_defer_write(ch) && !ch.pending_any() && !materialised(arr, ch, second_index) &&
                         ch.fill_constant_st(thr, static_cast<int>(ci), arr.array_id_, static_cast<T>(v0));
-                    }
                     Policy::end_write(thr);
                     if (switched)
                     {

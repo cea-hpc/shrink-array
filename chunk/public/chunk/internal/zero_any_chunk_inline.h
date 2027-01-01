@@ -449,13 +449,19 @@ void zero_any::ChunkImpl<T, Derived>::compress(this Derived&         self,
  *          records no reference to it (reclaim_second_values() frees what no
  *          chunk points at any more).
  *
+ *          The registry may have no identifier left for a new @p v
+ *          (find_or_register_second_value() then returns a null pointer): the
+ *          chunk is left as it was and the caller fills it as any other span,
+ *          through a buffer, as a write of that value would.
+ *
  * @param thr_rank  Rank whose pool takes a released buffer.
  * @param chunk_index Index of this chunk in its array.
  * @param array_id   Table number of the owning array.
  * @param v         The value of every element.
+ * @return false when @p v could not be registered: nothing was changed.
  */
 template <typename T, typename Derived>
-void zero_any::ChunkImpl<T, Derived>::fill_constant_st(this Derived& self,
+bool zero_any::ChunkImpl<T, Derived>::fill_constant_st(this Derived& self,
                                                        int           thr_rank,
                                                        int           chunk_index,
                                                        int           array_id,
@@ -469,33 +475,42 @@ void zero_any::ChunkImpl<T, Derived>::fill_constant_st(this Derived& self,
 
     if (self.written())
     {
+        T* const second_ptr = to_first ? nullptr : self.find_or_register_second_value(v, second_value_slot);
+        if (!to_first && second_ptr == nullptr)
+        {
+            return false; // no identifier left: compress_to_constant() would read the slot's old value
+        }
         // CHUNK_STATS: a compression reached without a scan, its attempt
         // counted with it (as fill_range does on zero).
         inc_chunk_compress_attempt<Derived>();
-        T* second_ptr = to_first ? nullptr : self.find_or_register_second_value(v, second_value_slot);
         self.compress_to_constant(to_first ? 0 : 1, const_slot, second_value_slot, thr_rank, second_ptr);
-        return;
+        return true;
     }
 
     if (to_first)
     {
         if (self.is_first_value())
         {
-            return;
+            return true;
         }
         second_value_slot.reset();
         set_to_first_value(const_slot);
         self.values_store(self.first_value_ptr());
-        return;
+        return true;
     }
 
-    T* second_ptr = self.find_or_register_second_value(v, second_value_slot);
+    T* const second_ptr = self.find_or_register_second_value(v, second_value_slot);
+    if (second_ptr == nullptr)
+    {
+        return false; // no identifier left: the slot and the chunk are as they were
+    }
     if (self.values_load() == second_ptr)
     {
-        return; // already at v
+        return true; // already at v
     }
     set_to_second_value(const_slot);
     self.values_store(second_ptr);
+    return true;
 }
 
 /**
