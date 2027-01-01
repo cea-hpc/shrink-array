@@ -19,7 +19,6 @@
 #include <algorithm> // std::fill_n, std::count_if (resize: the tail past the new size)
 #include <array>     // std::array (the residual's sample)
 #include <cstdint>   // std::int64_t
-#include <cstddef>   // std::size_t
 #include <ostream>   // print_compression_stats(std::ostream&)
 #include <vector>    // std::vector
 

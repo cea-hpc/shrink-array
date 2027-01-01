@@ -343,6 +343,36 @@ inline void chunk_level0_release() noexcept
     internal::g_level0_holder.store(nullptr, std::memory_order_release);
 }
 
+/// @brief Does another live thread hold level 0: has it taken a rank outside any region since
+///        the last phase boundary? It may be writing there now (region_events.h, foreign regions).
+[[nodiscard]] inline bool chunk_level0_held_by_another() noexcept
+{
+    const void* const cur = internal::g_level0_holder.load(std::memory_order_acquire);
+    return cur != nullptr && cur != internal::level0_thread_id();
+}
+
+namespace internal
+{
+// ── A region that is not a phase yet (region_events.h, foreign regions) ─────
+// A top-level region opened while another host thread holds level 0 may be none of
+// the arrays' business: a threaded BLAS on a thread of the program's own, while the
+// main thread writes outside any region. Its threads begin no phase when they start;
+// the first of them that uses an array (takes its rank, or calls
+// begin_parallel_phase() itself) calls this hook, which makes the region a phase.
+
+/// What a thread of such a region calls at its first use of the arrays, or null.
+/// @p begin: also begin the phase on the calling thread (false from begin_parallel_phase()).
+inline thread_local void (*t_first_use)(bool begin) = nullptr;
+
+/// @brief The calling thread uses the arrays: its region becomes a phase, once.
+[[gnu::noinline, gnu::cold]] inline void first_use(bool begin)
+{
+    auto* const hook = t_first_use;
+    t_first_use      = nullptr;
+    hook(begin);
+}
+} // namespace internal
+
 namespace internal
 {
 /// @brief The calling thread takes level 0 until a phase boundary or its exit.
@@ -428,6 +458,10 @@ namespace internal
 /// @param rank  Its rank in the active team.
 [[gnu::noinline, gnu::cold]] inline void cache_new_rank(int& cache, int rank) noexcept
 {
+    if (t_first_use != nullptr) [[unlikely]]
+    {
+        first_use(true); // a region that was no phase yet: it is one from here
+    }
     cache = ::shrink_array::chunk_pmp_checked_rank(rank);
     chunk_level0_claim();
 }
@@ -471,6 +505,13 @@ CHUNK_FORCE_INLINE int get_thr_rank_fast() noexcept
         // First use on this thread, or a cache cleared by a team change.
         if (rank == -1) [[unlikely]]
         {
+            if constexpr (build_config::use_openmp)
+            {
+                if (internal::t_first_use != nullptr) [[unlikely]]
+                {
+                    internal::first_use(true); // a region that was no phase yet: it is one from here
+                }
+            }
             rank = cache = ::shrink_array::chunk_pmp_checked_rank(::shrink_array::chunk_pmp_library_rank());
             if constexpr (build_config::use_openmp)
             {
@@ -559,6 +600,20 @@ inline void chunk_pmp_set_max_active_levels(int) noexcept {}
 
 /// @copydoc chunk_level0_release -- serial build: no host threads to tell apart.
 inline void chunk_level0_release() noexcept {}
+
+/// @copydoc chunk_level0_held_by_another -- serial build: no host threads to tell apart.
+[[nodiscard]] inline bool chunk_level0_held_by_another() noexcept
+{
+    return false;
+}
+
+namespace internal
+{
+/// @brief Serial build: no region, never set.
+inline constexpr void (*t_first_use)(bool begin) = nullptr;
+/// @brief Serial build: never called.
+inline void first_use(bool /*begin*/) noexcept {}
+} // namespace internal
 
 /// @copydoc chunk_host_write_claim -- serial build: no host threads to tell apart.
 inline void chunk_host_write_claim() noexcept {}

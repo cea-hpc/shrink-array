@@ -424,6 +424,12 @@ all of it. What that asks of them:
   end is a phase boundary, and `finalize_parallel_phase()` does nothing inside an active
   region. The arrays may be written in a nested region while it is serialised
   (`OMP_MAX_ACTIVE_LEVELS=1`, the default); with two active levels a write stops the program.
+- **A region that has nothing to do with the arrays**, opened by another thread of the program
+  while one thread uses the arrays outside any region -- a threaded BLAS on a `std::thread` of
+  your own -- is left alone where the library sees the regions (OMPT, `CHUNK_PHASES=auto`): it
+  becomes a phase only when one of its threads uses an array. This holds for a thread that has
+  used the arrays outside a region since the last phase boundary; do not count on it elsewhere,
+  and never let such a region run while a team writes the arrays (the case above).
 - **The first array fixes the thread capacity** (above): at least 256 threads, or the cores, or
   `OMP_NUM_THREADS`; a component that opens larger teams needs `CHUNK_THREAD_CAPACITY` set
   before the first array.
