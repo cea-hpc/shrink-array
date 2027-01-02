@@ -1105,8 +1105,8 @@ void ChunkBase<T, Derived>::free_values(T* ptr, [[maybe_unused]] int thr_rank)
 }
 
 template <typename T, typename Derived>
-auto& ChunkBase<T, Derived>::get_chunk_allocator([[maybe_unused]] int          thr_rank,
-                                                 [[maybe_unused]] unsigned int key) noexcept
+decltype(auto) ChunkBase<T, Derived>::get_chunk_allocator([[maybe_unused]] int          thr_rank,
+                                                          [[maybe_unused]] unsigned int key) noexcept
 {
     if constexpr (build_config::use_fast_alloc)
     {

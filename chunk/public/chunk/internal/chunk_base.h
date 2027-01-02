@@ -816,8 +816,8 @@ class ChunkBase : public CRTPSupport<Derived>,
     /// @return Reference to the allocator to use for this thread/build mode.
     /// @param key Affinity key of the array being served (0 = shared rank pool);
     ///            only the dynamic threaded registry honours it.
-    static auto& get_chunk_allocator([[maybe_unused]] int          thr_rank,
-                                     [[maybe_unused]] unsigned int key = thread_alloc_key()) noexcept;
+    static decltype(auto) get_chunk_allocator([[maybe_unused]] int          thr_rank,
+                                              [[maybe_unused]] unsigned int key = thread_alloc_key()) noexcept;
 
     /// @brief The (read-only) buffer every compressed-to-first-value chunk
     ///        points at.
