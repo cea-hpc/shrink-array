@@ -383,7 +383,7 @@ peuvent mieux convenir : [docs/alternatives_fr.md](docs/alternatives_fr.md) les 
 
 ## Installer
 
-Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++23** (GCC 14 ou plus, Clang 18
+Prérequis : **Linux** (x86-64 ou aarch64), un compilateur **C++23** (GCC 14 ou plus, Clang 19
 ou plus, oneAPI ; NVHPC et AOCC 5 n'ont pas de C++23 utilisable), **CMake 3.20**, et en option
 **OpenMP**.
 Le banc, construit par défaut avec les exemples, demande les en-têtes de **bzip2** (`libbz2-dev`,
@@ -485,7 +485,7 @@ Deux branches de développement, pas encore dans une version, et la suite :
 - **`cpp23` -- C++23 et `mdspan`.** Une vue multidimensionnelle sur n'importe quel tableau :
   `f[i, j]` passe par le même proxy d'écriture, et une disposition en tuiles (tuiles de 16 x 16
   pour des chunks de 256 éléments) fait qu'une région 2D ou 3D uniforme se compresse quelle que
-  soit sa largeur. Demande GCC 14 ou Clang 18, et pour les vues un `mdspan` : celui de la
+  soit sa largeur. Demande GCC 14 ou Clang 19, et pour les vues un `mdspan` : celui de la
   bibliothèque standard (libstdc++ 16, libc++ 17) ou kokkos/mdspan dans le chemin d'inclusion.
   Sans l'un des deux, les vues ne sont pas compilées et leurs tests sont sautés.
   [docs/mdspan_fr.md](https://github.com/cea-hpc/shrink-array/blob/cpp23/docs/mdspan_fr.md).
@@ -543,8 +543,8 @@ et, sur x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, les plus
 compilateurs pris en charge (GCC 13, Clang 18) et la recette Spack installée depuis le dépôt
 ([nightly](.github/workflows/nightly.yml)). La CI de chaque push vérifie aussi les modèles sous
 GenMC lui-même (`formal/run_genmc.sh`).
-Le nightly tourne sur `develop` ; cette branche, `cpp23`, demande le C++23 : GCC 14 ou Clang 18 au
-moins.
+Le nightly tourne sur `develop` ; cette branche, `cpp23`, demande le C++23 : GCC 14 ou Clang 19 au
+moins (sa propre CI passe les deux).
 
 Le retour le plus utile est un essai sur vos données : si la bibliothèque économise de
 la mémoire dans votre code -- ou n'en économise pas --

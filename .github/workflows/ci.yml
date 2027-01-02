@@ -503,6 +503,38 @@ jobs:
             exit 1
           fi
 
+  # The oldest Clang of the cpp23 branch. Clang 18 is develop's (nightly.yml, oldest-compilers), and
+  # no job saw that cpp23 did not compile with it: libstdc++ has std::expected only for a compiler
+  # whose __cpp_concepts is 202002, Clang 19. Same switches as the nightly's job.
+  clang19-cpp23:
+    if: github.ref_name == 'cpp23'
+    name: clang 19, cpp23, OpenMP
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CC: clang-19
+      CXX: clang++-19
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Toolchain
+        run: |
+          # libstdc++-14-dev: clang takes the newest libstdc++ installed.
+          .github/apt_install.sh clang-19 libomp-19-dev libstdc++-14-dev ninja-build libbz2-dev
+          clang++-19 --version
+          cmake --version
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DCHUNK_OPENMP=ON
+          -DCHUNK_USE_LIBCXX=OFF
+          -DCHUNK_CHECK_OPTIM=ON
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_BUILD_DYN=OFF
+      - name: Build and run the validation harnesses (check target)
+        run: cmake --build build --target check
+
   # The cpp26 branch, in the official gcc image: GCC 16 (-freflection, the
   # contracts) on Debian. OpenMP and serial only: ThreadSanitizer needs the
   # host's vm.mmap_rnd_bits lowered, which a container cannot do, and the

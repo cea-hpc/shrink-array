@@ -370,7 +370,7 @@ formats, hash tables, zfp / Blosc2 or OpenVDB may fit better:
 
 ## Install
 
-Requirements: **Linux** (x86-64 or aarch64), a **C++23** compiler (GCC 14 or later, Clang 18
+Requirements: **Linux** (x86-64 or aarch64), a **C++23** compiler (GCC 14 or later, Clang 19
 or later, oneAPI; NVHPC and AOCC 5 have no usable C++23), **CMake 3.20**, and optionally
 **OpenMP**.
 The benchmark, built by default with the examples, needs the **bzip2** headers (`libbz2-dev`,
@@ -467,7 +467,7 @@ Two development branches, not in a release yet, and what comes next:
 
 - **`cpp23` -- C++23 and `mdspan`.** A multidimensional view on any array: `f[i, j]` goes
   through the same write proxy, and a tiled layout (16 x 16 tiles for 256-element chunks) makes
-  a uniform 2D or 3D region compress regardless of its width. Needs GCC 14 or Clang 18, and
+  a uniform 2D or 3D region compress regardless of its width. Needs GCC 14 or Clang 19, and
   for the views an `mdspan`: the standard library's (libstdc++ 16, libc++ 17) or kokkos/mdspan
   on the include path. Without either the views are compiled out and their tests skipped.
   [docs/mdspan.md](https://github.com/cea-hpc/shrink-array/blob/cpp23/docs/mdspan.md).
@@ -526,7 +526,8 @@ and, on x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, the olde
 supported (GCC 13, Clang 18) and the Spack recipe installed from the checkout
 ([nightly](.github/workflows/nightly.yml)). The CI of every push also checks the models under
 GenMC itself (`formal/run_genmc.sh`).
-The nightly runs on `develop`; this branch, `cpp23`, needs C++23: GCC 14 or Clang 18 at least.
+The nightly runs on `develop`; this branch, `cpp23`, needs C++23: GCC 14 or Clang 19 at least
+(its own CI runs both).
 
 Trying it on your own data is the most useful feedback: if it saves memory in your code -- or
 does not -- [open an issue](https://github.com/cea-hpc/shrink-array/issues) with the type, the

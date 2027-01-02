@@ -129,6 +129,8 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- cpp23: the oldest Clang is 19, not 18 as the README, the docs and the recipe said. With Clang 18 the
+  library does not compile: libstdc++ has no `std::expected` for it. The branch's CI now runs Clang 19.
 - cpp23: the statistics report printed the line `still compressed (at exit)` twice.
 - `release_chunk_pools()` in a program that goes on using the library. With the fast allocator
   and threads, it forgot the buffers that the destroyed arrays had parked instead of giving them
