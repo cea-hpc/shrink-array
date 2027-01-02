@@ -518,7 +518,7 @@ shrink-array is at version 0.5.0: before 1.0, a minor release may change the int
 ([versioning policy](CHANGELOG.md)). Every push runs the source checks, the GCC 14 builds
 (OpenMP, serial and std threads with oneTBB), the validation harnesses, the std backend under
 ThreadSanitizer, the OpenMP build on x86-64 and on AArch64, the models of the handshakes as native
-programs, a project that consumes the library with `FetchContent`
+programs, a project that consumes the library with `FetchContent`, the std build on Windows (MSVC)
 ([CI](.github/workflows/ci.yml)); every night, the
 AArch64 builds too slow for a push -- the std backend under ThreadSanitizer, the `_dyn` build --
 and, on x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, the oldest compilers

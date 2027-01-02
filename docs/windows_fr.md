@@ -9,8 +9,10 @@
 
 ## 1. Ce qui marche
 
-Le portage est récent. Il est testé à la main avec Visual Studio 2026 (MSVC 19.52, x64), sur une
-machine de bureau ; aucun job de CI ne le couvre encore.
+Le portage est récent. Il a été développé avec Visual Studio 2026 (MSVC 19.52, x64). La CI le
+compile avec le Visual Studio le plus récent des machines `windows-2025` de GitHub : à chaque push
+le backend std, les exemples et une bibliothèque installée puis utilisée par un programme, chaque
+nuit les tests de validation.
 
 | | sous Windows |
 |---|---|
@@ -35,6 +37,7 @@ cmake --build build --config Release
 cmake --install build --config Release
 ```
 
+- **Un autre Visual Studio** : sans `-G`, CMake prend le plus récent qu'il trouve.
 - **La configuration se choisit à la compilation**, par `--config`, et non par
   `CMAKE_BUILD_TYPE`. Sans elle, `cmake --build` prend Debug.
 - **Les builds optimisés demandent AVX2** (`/arch:AVX2`). Pour un processeur plus ancien, ajouter

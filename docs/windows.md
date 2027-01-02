@@ -8,8 +8,9 @@
 
 ## 1. What works
 
-The port is recent. It is tested by hand with Visual Studio 2026 (MSVC 19.52, x64), on a desktop
-machine; no CI job covers it yet.
+The port is recent. It was developed with Visual Studio 2026 (MSVC 19.52, x64). The CI builds it
+with the newest Visual Studio of GitHub's `windows-2025` machines: on every push the std backend,
+the examples and an installed library used from a program, every night the validation harnesses.
 
 | | on Windows |
 |---|---|
@@ -33,6 +34,7 @@ cmake --build build --config Release
 cmake --install build --config Release
 ```
 
+- **Another Visual Studio**: without `-G`, CMake takes the newest one it finds.
 - **The configuration is chosen at build time**, by `--config`, not by `CMAKE_BUILD_TYPE`.
   Without it `cmake --build` takes Debug.
 - **The optimised builds need AVX2** (`/arch:AVX2`). For an older processor, add

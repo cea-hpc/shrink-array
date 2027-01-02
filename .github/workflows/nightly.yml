@@ -28,6 +28,7 @@
 # the standard allocator with the run-time chunk sizes (CHUNK_STD_ALLOC, _dyn).
 # The reader-vs-reclaim race widened by the read-delay hook (read-delay), on
 # AArch64 and x86: the one test that makes an optimistic read lose its race.
+# On Windows (windows-2025), MSVC: the harnesses in serial, with the std backend, and _dyn.
 # GenMC itself runs on every push (ci.yml).
 
 name: Nightly
@@ -55,6 +56,46 @@ env:
 # here reaches the nightly runs once it is merged into main.
 
 jobs:
+  # Windows, MSVC: the validation harnesses, which ci.yml's Windows job leaves out. Two
+  # build jobs: a unity file of the harnesses takes gigabytes, and the runner has 16.
+  windows-msvc:
+    name: Windows, MSVC, ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: serial
+            cmake_args: -DCHUNK_THREADS=serial -DCHUNK_BUILD_DYN=OFF
+          - name: std threads
+            cmake_args: -DCHUNK_THREADS=std -DCHUNK_BUILD_DYN=OFF
+          - name: std threads, _dyn
+            cmake_args: -DCHUNK_THREADS=std -DCHUNK_BUILD_DYN=ON
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NIGHTLY_REF }}
+      - name: Configure
+        run: >
+          cmake -S . -B build -A x64
+          -DCHUNK_CHECK_OPTIM=ON
+          -DCHUNK_STATIC_SIZES=256
+          -DCHUNK_VALIDATION_UNITY_BATCH=2
+          ${{ matrix.cmake_args }}
+      # Everything, then the harnesses that `all` leaves out: ctest runs the tests of both.
+      - name: Build
+        run: |
+          cmake --build build --config Release
+          cmake --build build --config Release --target check_build
+      - name: Tests
+        run: ctest --test-dir build -C Release -j 3 --timeout 900 --output-on-failure
+
   # ThreadSanitizer on AArch64. No vm.mmap_rnd_bits sysctl here: the
   # address-space randomisation TSan refuses is the x86-64 runners' (ci.yml);
   # the AArch64 kernel's default fits TSan's 48-bit VA layout.

@@ -537,7 +537,8 @@ shrink-array en est à la version 0.5.0 : avant la 1.0, une version mineure peut
 l'interface ([politique de versions](CHANGELOG.md)). Chaque push lance les vérifications des
 sources, les builds GCC 14 (OpenMP, série et threads std avec oneTBB), les tests de validation, le backend std
 sous ThreadSanitizer, le build OpenMP sur x86-64 et sur AArch64, les modèles des protocoles compilés
-en programmes natifs, un projet qui consomme la bibliothèque par `FetchContent`
+en programmes natifs, un projet qui consomme la bibliothèque par `FetchContent`, le build std sous
+Windows (MSVC)
 ([CI](.github/workflows/ci.yml)) ; chaque nuit, les
 builds AArch64 trop longs pour un push -- le backend std sous ThreadSanitizer, le build `_dyn` --
 et, sur x86-64, AddressSanitizer, UndefinedBehaviorSanitizer, Clang 23, les plus anciens

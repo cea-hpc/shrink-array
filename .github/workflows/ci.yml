@@ -16,9 +16,10 @@
 # (formal/run_genmc.sh) and the std backend under
 # ThreadSanitizer. The OpenMP build runs on AArch64 as well (ubuntu-24.04-arm,
 # Neoverse): the lock-free handshakes were written for that weak memory model,
-# and x86 cannot see them fail. The long builds -- the other sanitizers, the
+# and x86 cannot see them fail. On Windows (windows-2025), MSVC: the std backend, the
+# examples, the library installed and used from a program. The long builds -- the other sanitizers, the
 # OpenMP _dyn build, clang, the oldest compilers, the Spack recipe, the
-# AArch64 ThreadSanitizer and _dyn builds -- belong to nightly.yml, not here.
+# AArch64 ThreadSanitizer and _dyn builds, the harnesses on Windows -- belong to nightly.yml, not here.
 
 name: CI
 
@@ -368,6 +369,52 @@ jobs:
         run: scripts/check_caller_flags.sh
       - name: The configuration of a multi-config generator, and CHUNK_SIZE
         run: scripts/check_build_config.sh
+
+  # Windows, MSVC (docs/windows.md): the std backend, the examples and their tests, then
+  # what a user does -- install, and a program that finds the library with
+  # find_package(), at a static size and _dyn, in Release and in Debug (whose settings
+  # differ: _ITERATOR_DEBUG_LEVEL). No -G: CMake takes the newest Visual Studio of the
+  # image, and the first step says which. The validation harnesses are nightly.yml's.
+  # Not on cpp23 and cpp26, which have not been built with MSVC.
+  windows-msvc:
+    if: ${{ !contains(fromJSON('["cpp23", "cpp26"]'), github.ref_name) }}
+    name: Windows, MSVC, std threads
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Configure
+        run: |
+          cmake --version
+          cmake -S . -B build -A x64 -DCHUNK_THREADS=std -DCHUNK_STATIC_SIZES=256 -DCHUNK_BUILD_DYN=OFF
+      - name: Build (Release)
+        run: cmake --build build --config Release
+      - name: Tests of the examples and of the benchmark
+        run: ctest --test-dir build -C Release -j 2 --timeout 600 --output-on-failure
+      # One prefix per configuration: the libraries have the same names in both.
+      - name: Install the libraries, Release and Debug
+        run: |
+          cmake -S . -B build-lib -A x64 -DCHUNK_THREADS=std -DCHUNK_STATIC_SIZES=256 -DSHRINK_ARRAY_BUILD_EXAMPLES=OFF
+          for config in Release Debug; do
+            cmake --build build-lib --config $config
+            cmake --install build-lib --config $config --prefix "$PWD/prefix-$config"
+          done
+      - name: A program against the installed libraries
+        run: |
+          for config in Release Debug; do
+            for lib in zero_any zero_any_dyn; do
+              dir=build-gs-$config-$lib
+              cmake -S examples/getting_started -B $dir -A x64 \
+                    -DCMAKE_PREFIX_PATH="$PWD/prefix-$config" -DGETTING_STARTED_LIB=shrink_array::$lib
+              cmake --build $dir --config $config
+              $dir/$config/getting_started.exe
+            done
+          done
 
   # The std backend runs its own threads (std::jthread team, thread-rank registry,
   # the TBB adaptor on top): ThreadSanitizer sees those as it does not see OpenMP's.
