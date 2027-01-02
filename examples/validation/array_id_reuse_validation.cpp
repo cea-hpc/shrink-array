@@ -333,7 +333,7 @@ int run(int /*argc*/, char** /*argv*/)
 {
     Runtime::init(true);
     println("=== array_id_reuse_validation ({}) ===", variant_name());
-    int fails = run_sequential() + run_exchanges() + run_rechunk() + run_region(0) + run_region(5) + run_users();
+    const int fails = run_sequential() + run_exchanges() + run_rechunk() + run_region(0) + run_region(5) + run_users();
     // Destroyed after main returns: the free ids must still be there.
     static Arr at_exit(static_cast<Index>(3));
     at_exit[0] = 1.0;

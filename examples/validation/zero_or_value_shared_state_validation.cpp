@@ -407,7 +407,7 @@ int run_owner_gone()
     const OwnerRun control = owner_run(Gone::control);
     println("[shared-state/owner-gone] control: v1 registered {}, {}/{} chunks of c compressed", control.registered,
             control.compressed, n_chunks);
-    for (Gone g :
+    for (const Gone g :
          {Gone::destroyed, Gone::cleared, Gone::copy_assigned, Gone::move_assigned, Gone::swapped_then_destroyed})
     {
         const OwnerRun r = owner_run(g);

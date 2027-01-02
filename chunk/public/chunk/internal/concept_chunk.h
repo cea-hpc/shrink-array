@@ -60,10 +60,6 @@ concept IsZeroAnyFamily = is_zero_any_family_v<ChunkT<T>>;
 template <template <typename> typename ChunkT, typename T>
 concept IsZeroOrValue = std::is_same_v<ChunkT<T>, zero_or_value::Chunk<T>>;
 
-/// @brief ChunkT<T> is zero_or_value::Chunk<T> or of the zero_any family.
-template <template <typename> typename ChunkT, typename T>
-concept IsSecondValueFamily = IsZeroOrValue<ChunkT, T> || IsZeroAnyFamily<ChunkT, T>;
-
 /// @brief The chunk template of a chunk type (specialised below).
 template <typename>
 struct ChunkTemplateOf;

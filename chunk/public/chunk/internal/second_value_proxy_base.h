@@ -167,7 +167,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @details Same test as mark_for_compression_if_needed() above, except that
      *          the memory check expects the OLD value: before the store memory
      *          still holds it, and expecting the new one would queue the chunk on
-     *          every write that changes the value, whatever should_mark said.
+     *          every write that changes the value, whatever the pre-check said.
      * @param second_val  The second constant value
      * @param new_value   The value about to be stored
      * @param first_value The first constant value

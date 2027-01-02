@@ -254,8 +254,7 @@ class RechunkPhaseTrace
         return static_cast<std::size_t>(at);
     }
 
-    /// The tmp teardown phase, split (teardown_probe.h; the step names are
-    /// teardown_step_names, in this order).
+    /// The tmp teardown phase, split by TeardownStep (teardown_probe.h).
     void log_teardown_split(unsigned int old_size, unsigned int new_size) const;
 
     static constexpr std::size_t n_marks = static_cast<std::size_t>(Mark::count); ///< marks per re-chunk

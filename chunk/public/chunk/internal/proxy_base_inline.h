@@ -1060,7 +1060,7 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
                                 const uint32_t info =
                                     (chunk_id & 0x00FFFFFFU) | (static_cast<uint32_t>(ctx->elem_offset & 0xFF) << 24);
 
-                                // Race detector: values pointing to const_val here means a
+                                // Race detector: values pointing to a shared constant here means a
                                 // re-compression since create_value.
                                 T* const first_ptr = chunk_ref.first_value_ptr();
 
@@ -1075,7 +1075,7 @@ void ProxyBase<Derived, T, ChunkT>::arithmetic_assign(InT<U> operand, Op operati
                                 if (values == first_ptr || is_second)
                                 {
                                     ring_log(get_tid(), EventCode::values_load_is_const, info);
-                                    return; // skip the write: keep const_val clean
+                                    return; // skip the write: keep the shared constant clean
                                 }
                                 ring_log(get_tid(), EventCode::lambda_async_arith, info);
                             }

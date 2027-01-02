@@ -44,7 +44,7 @@ namespace shrink_array
  * @details Chunks a write left eligible for compression, queued per rank and
  *          processed in batches by the compression passes. Since the store is
  *          shared across arrays, a destroyed or re-chunked array must remove
- *          its own entries -- see the remove_from_compress_list_* helpers. The
+ *          its own entries -- see the remove_from_*_candidates_by_* helpers. The
  *          variants keep them in different containers (see
  *          compress_candidates_inline.h).
  *
@@ -93,7 +93,7 @@ class CompressCandidates
      * @brief Drop from @p candidates every queued candidate that belongs to @p array_id.
      *
      * @details The one place that knows a candidate tuple names its owning array
-     *          in field <2>; the remove_from_compress_list_*_by_array_id helpers
+     *          in field <2>; the remove_from_*_candidates_by_array_id helpers
      *          differ only in their traversal.
      *
      * @tparam Vec any sequence of candidate tuples.

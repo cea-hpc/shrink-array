@@ -367,7 +367,7 @@ class ArrayChunkCore : public DirtyBitsetSupport<ArrayChunkCore<ChunkT>>
 
     /**
      * @brief Chunk-size policy, the single home for chunk geometry: use-sites go
-     *        through size_policy_.shift()/modulo()/size().
+     *        through its size(), chunk_of() and offset_of().
      */
     [[no_unique_address]] ActiveSizePolicy size_policy_{};
 

@@ -81,11 +81,11 @@ The chunk size is held **by each array** (`size_policy_`, see
   run time and can **change during the lifetime of the array** (`rechunk_to()`, section 9),
   up to `chunk_dyn_max_size` (4096 by default).
 
-The global index `i` is split by two single-cycle operations:
+The global index `i` is split by a shift and a mask when the size is a power of two, by a multiplication otherwise:
 
 ```cpp
-const int chunk_index = i >> size_policy_.shift();   // chunk number
-const int elem_offset       = i &  size_policy_.modulo();     // position in the chunk
+const int chunk_index = size_policy_.chunk_of(i);    // chunk number
+const int elem_offset = size_policy_.offset_of(i);   // position in the chunk
 ```
 
 ---
@@ -145,8 +145,8 @@ The read operator returns a **value**, never a reference:
 ```cpp
 CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
 {
-    const int chunk_index = i >> size_policy_.shift();
-    const int elem_offset       = i & size_policy_.modulo();
+    const int chunk_index = size_policy_.chunk_of(i);
+    const int elem_offset = size_policy_.offset_of(i);
     const auto& chunk_t = chunk_list[chunk_index];
     sync_chunk(chunk_t, chunk_index, elem_offset);      // read barrier (threaded builds)
     return chunk_t[elem_offset];
@@ -178,8 +178,8 @@ the buffer: **use it only on a materialised chunk**, since it bypasses the proxy
 ```cpp
 ProxyType element_proxy(IndexType i) noexcept      // operator[] returns it, wrapped in an ElementRef
 {
-    const int chunk_index = i >> size_policy_.shift();
-    const int elem_offset       = i & size_policy_.modulo();
+    const int chunk_index = size_policy_.chunk_of(i);
+    const int elem_offset = size_policy_.offset_of(i);
     ProxyType val = chunk_list[chunk_index][elem_offset];
     val.set_this_and_chunk_index(registry_key(), chunk_index, array_id_); // array, chunk, array_id
     val.arm_array_info(derived().registry_mirror());                // zero_or_value: the mirror

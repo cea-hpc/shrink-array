@@ -24,7 +24,7 @@
 //   * size()     — elements per chunk (a power of two or a multiple of 64,
 //                  is_valid_chunk_size),
 //   * chunk_of(i) / offset_of(i) — i / size() and i % size(),
-//   * modulo()   — size - 1; shift() is log2(size), for a power of two only.
+//   * modulo()   — size - 1, the offset mask of a power of two.
 //
 //   * StaticChunkSize  — compile-time (-DCHUNK_SIZE), constexpr. The default.
 //   * DynamicChunkSize — run-time, changed by set_size() (rechunk_to,
@@ -308,11 +308,6 @@ struct StaticChunkSize
     {
         return static_chunk_size;
     }
-    /// @brief log2(size()): the shift that turns an element index into a chunk index.
-    CHUNK_HD static constexpr unsigned int shift() noexcept
-    {
-        return static_chunk_shift;
-    }
     /// @brief size() - 1: the mask that turns an element index into an offset in its chunk.
     CHUNK_HD static constexpr unsigned int modulo() noexcept
     {
@@ -356,11 +351,6 @@ class DynamicChunkSize
     [[nodiscard]] unsigned int size() const noexcept
     {
         return size_;
-    }
-    /// @brief log2(size()): the shift that turns an element index into a chunk index.
-    [[nodiscard]] unsigned int shift() const noexcept
-    {
-        return shift_;
     }
     /// @brief size() - 1: the mask that turns an element index into an offset in its chunk.
     [[nodiscard]] unsigned int modulo() const noexcept

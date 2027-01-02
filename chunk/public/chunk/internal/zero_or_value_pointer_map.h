@@ -246,7 +246,7 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>
     ///        array @p key.
     [[nodiscard]] ArrayInfo get_info_second_value(Key key) const noexcept;
 
-    // erase(), swap_entries(), exists(), size() and for_each_key() come from
+    // erase(), swap_entries(), size() and for_each_key() come from
     // PointerMapBase (shared with zero::PointerMap).
 };
 

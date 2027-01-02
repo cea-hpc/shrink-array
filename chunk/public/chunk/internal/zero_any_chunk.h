@@ -108,11 +108,6 @@ class ChunkConcurrentOps
     {
         return static_cast<Base*>(self());
     }
-    /// @brief `this` as a pointer to the SecondValueRegistry base.
-    Holder* holder() noexcept
-    {
-        return static_cast<Holder*>(self());
-    }
 
     /// @brief Compact identity of this chunk for the ring log: its address past
     ///        the alignment bits. Callers mask it to 24 bits and pack a tag into
@@ -187,10 +182,6 @@ class ChunkStateQueries
     [[nodiscard]] const Base* base() const noexcept
     {
         return static_cast<const Base*>(self());
-    }
-    [[nodiscard]] const Holder* holder() const noexcept
-    {
-        return static_cast<const Holder*>(self());
     }
 
     /// @brief Complement of is_second_value().

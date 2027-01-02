@@ -411,7 +411,7 @@ static std::vector<long> round_trip(const char* vname, const char* tname, long n
         expect_same("D  original untouched", arr, ref);
 
         // E: a move.
-        Arr moved(std::move(copy));
+        const Arr moved(std::move(copy));
         expect_same("E  moved", moved, ref2);
         expect_eq("E  source left empty", static_cast<long>(copy.size()), 0); // NOLINT(bugprone-use-after-move)
     }

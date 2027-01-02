@@ -122,7 +122,7 @@ class DeferredReadGate; // primary left undefined: only the 2 specializations ex
 // ── Pending-visibility protocol: THE invariants ──────────────────────────────
 // Only this policy touches pending_ops_ (stored in ChunkBase, so that the object
 // layout does not depend on the policy).
-//   pending_publish()   +1 RELEASE, BEFORE the map insert (to_be_queued), so
+//   pending_publish()   +1 RELEASE, BEFORE the map insert (to_be_queued_for_deferred_processing), so
 //                       pending_any() spans a pending op's ENTIRE lifetime. The
 //                       flushers find the op in the map, under the rank's shard lock.
 //   pending_retire(n)   -n RELEASE, AFTER the ops' write bodies ran

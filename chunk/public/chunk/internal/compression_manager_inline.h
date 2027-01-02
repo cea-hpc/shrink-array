@@ -91,7 +91,7 @@ inline void flush_probe_op([[maybe_unused]] const DeferredOperationBase* raw,
 // No build guard: everything below belongs to the PRIMARY CompressionManagerThreadPolicy
 // template, instantiated only with Enabled=true (threaded builds).
 
-// ── Per-rank flush lock (sharded xflush_lock) ─────────────────────────────
+// ── Per-rank flush lock (xflush_lock_rank) ─────────────────────────────
 // Spin-acquire the flush lock of rank r. Guards the per-rank op-map arr[r] against
 // structural mutation by another flusher.
 template <typename T, typename ChunkT, bool Enabled>
