@@ -47,4 +47,11 @@
 // expr must be side-effect free; the compiler treats it as UB-if-false and may
 // choose not to evaluate it.
 // ---------------------------------------------------------------------------
-#define CHUNK_ASSUME(expr) [[assume(expr)]]
+#if defined(__has_cpp_attribute) && !defined(__NVCOMPILER) && (__cplusplus >= 202302L)
+    #if __has_cpp_attribute(assume) >= 202207L
+        #define CHUNK_ASSUME(expr) [[assume(expr)]]
+    #endif
+#endif
+#ifndef CHUNK_ASSUME
+    #define CHUNK_ASSUME(expr) ((void)0)
+#endif

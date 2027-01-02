@@ -489,7 +489,9 @@ Deux branches de développement, pas encore dans une version, et la suite :
 - **`cpp23` -- C++23 et `mdspan`.** Une vue multidimensionnelle sur n'importe quel tableau :
   `f[i, j]` passe par le même proxy d'écriture, et une disposition en tuiles (tuiles de 16 x 16
   pour des chunks de 256 éléments) fait qu'une région 2D ou 3D uniforme se compresse quelle que
-  soit sa largeur. Demande GCC 14 ou Clang 18.
+  soit sa largeur. Demande GCC 14 ou Clang 18, et pour les vues un `mdspan` : celui de la
+  bibliothèque standard (libstdc++ 16, libc++ 17) ou kokkos/mdspan dans le chemin d'inclusion.
+  Sans l'un des deux, les vues ne sont pas compilées et leurs tests sont sautés.
   [docs/mdspan_fr.md](https://github.com/cea-hpc/shrink-array/blob/cpp23/docs/mdspan_fr.md).
 
 - **`cpp26` -- l'essai du C++26.** Partie de `cpp23`, pour mesurer ce que la nouvelle norme

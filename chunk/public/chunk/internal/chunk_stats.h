@@ -152,6 +152,11 @@ inline const std::chrono::steady_clock::time_point g_chunk_stats_t0 = std::chron
 ///        build only: the other builds never name it outside a discarded statement.
 extern std::array<std::array<ChunkStatsThr, CHUNK_STATS_MAX_THR>, chunk_stats_n_variant> g_chunk_stats;
 
+/// @brief A rank at or past CHUNK_STATS_MAX_THR counts in rank 0's slot, which two threads then
+///        write with no synchronisation: the counts are approximate from there. Says so once,
+///        on stderr. Defined in chunk_std.cpp, in a CHUNK_STATS build only.
+void note_stats_rank_beyond_table(int rank) noexcept;
+
 /**
  * @brief Current thread's counter slot for the variant of a chunk type.
  * @tparam C Chunk type (selects the variant, C::stat_variant).
@@ -166,8 +171,12 @@ template <typename C>
 [[nodiscard]] ChunkStatsThr& chunk_stats_slot() noexcept
 {
     int rank = get_thr_rank_fast();
-    if (rank < 0 || rank >= CHUNK_STATS_MAX_THR)
+    if (rank < 0 || rank >= CHUNK_STATS_MAX_THR) [[unlikely]]
     {
+        if (rank >= CHUNK_STATS_MAX_THR)
+        {
+            note_stats_rank_beyond_table(rank);
+        }
         rank = 0;
     }
     return g_chunk_stats[C::stat_variant][rank];
@@ -475,20 +484,6 @@ void inc_chunk_write([[maybe_unused]] V v) noexcept
 }
 
 // ---- reduction / lifecycle -------------------------------------------------
-
-/// @brief Reset every (variant, thread) counter slot to zero.
-inline void init_all_stats() noexcept
-{
-#if CHUNK_OPT_STATS
-    for (auto& per_variant : g_chunk_stats)
-    {
-        for (ChunkStatsThr& slot : per_variant)
-        {
-            slot = ChunkStatsThr{};
-        }
-    }
-#endif
-}
 
 #if CHUNK_OPT_STATS
 

@@ -130,6 +130,17 @@ the tag's checksum to the recipe.
 ### Fixed
 
 - cpp23: the statistics report printed the line `still compressed (at exit)` twice.
+- `release_chunk_pools()` in a program that goes on using the library. With the fast allocator
+  and threads, it forgot the buffers that the destroyed arrays had parked instead of giving them
+  back: the memory of every array destroyed before a call stayed resident, call after call. In a
+  serial build with the fast allocator, the first array written after a call stopped the program
+  (`TCSlab: element size 0`): the call had reset its allocator's element size. The buffers now go
+  back to their slabs and the emptied slabs to the system, and the serial allocator serves again
+  (`pool_release_validation`).
+- `CHUNK_STATS`: a second `Runtime::init()` (the program's own after a first array, which runs
+  one) no longer resets the counters already accumulated. A rank at or past
+  `CHUNK_STATS_MAX_THR` (1,024) counted in rank 0's slot without a word: the first one now says
+  so on stderr, once, the figures being approximate from there.
 - Run-time geometry: `rechunk_to()` of an array that holds elements lost the capacity a `reserve()`
   had given it -- the array came back with the chunks of its size only, and the next growth
   reallocated its tables. The capacity is kept, as it already was for an empty array
@@ -170,6 +181,31 @@ the tag's checksum to the recipe.
   `begin_parallel_phase()` did not begin. Nothing replayed those writes: wrong values, with one
   warning at the start. A program that makes the phase calls itself runs without the tool
   (`phase_protocol_validation`, which now runs in OMPT builds too).
+- Memory that grew without bound in a multi-threaded build whose program opens no phase: an array
+  written by one thread and released by a team left most of its buffers on the lists of threads that
+  take none, and only a phase end put them back (25 MB a round for 4 M doubles at 4 threads). The
+  release does it now. Without the fast allocator the memory settles at about one array per thread.
+- `shrink_gui` could lose data. "git pull" during a merge resolved by hand aborted it: refused now.
+  Deleting a run with its outputs took the logs another run had written in the same directory while
+  this one waited in the queue, and, when `squeue` did not answer, the files of a run still writing.
+- `shrink_gui`, states and numbers: "après ... si elle réussit" started the run even when the
+  compilation had failed (the batch script always exited 0); an error count read while `squeue`
+  failed stayed for good, and told the end of a run that was still going; "Récupérer" brings the
+  outputs of every node of a job of several; a QoS without a time limit was ignored; `sinfo`'s
+  columns, which are not aligned, were misread.
+- `shrink_gui`: closing the window while the jobs of a submission are still being sent, or stopped,
+  asks first; it left the jobs already submitted to do the whole campaign without a word.
+- `shrink_gui`, the window: "Reprendre ses options" and a replay of failures keep the duration;
+  an answer of the machine just left is dropped, and a submission of several jobs stops there; an
+  unclosed quote in an option is reported; a closed window makes no more calls.
+- Multi-config generators (Visual Studio, Xcode, Ninja Multi-Config): the debug checks and the target
+  flags follow the configuration built. They followed `CMAKE_BUILD_TYPE`, which these generators
+  ignore: a Debug build had no debug check and was compiled with `-march=native`. The installed
+  headers are those of the configuration installed: one configuration per prefix.
+- `-DCHUNK_SIZE=N` builds that static size alone, unless `CHUNK_STATIC_SIZES` is given. It was defined
+  on top of each library's own size, and which one won depended on their digits: with 128,
+  `chunk_zero_1024` had chunks of 128. `compile_all.sh --llvm-cs=N` has `_N` targets now.
+  `scripts/check_build_config.sh` checks both in the CI.
 - `thread_speedup.py`: a point that printed no computation time was read on the wall time against a
   base on the computation time; the whole curve is then on the wall time. `--merge` labelled every
   speedup with the smallest thread count of the runs, even those measured against another: they are

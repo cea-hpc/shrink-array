@@ -6,6 +6,7 @@ import json
 import pathlib
 import shlex
 
+import shiboken6
 from PySide6.QtCore import QProcess, QTimer
 
 from shrink_gui.config import LOCAL, LOCAL_SHELL, NEWEST_PY, SSH
@@ -33,6 +34,7 @@ class Remote:
         self.host_fn = host_fn
         self.on_error = on_error
         self.procs = set()
+        self.closed = False          # the window is: no new call, no answer delivered
 
     def is_local(self):
         return self.host_fn() == LOCAL
@@ -41,6 +43,8 @@ class Remote:
         """quiet: a failure only gives done(None), not on_error. timeout_ms:
         the process is killed after that long (a dead network leaves ssh
         waiting), which counts as a failure."""
+        if self.closed:
+            return
         program = program or SSH
         p = QProcess(self.parent)
         self.procs.add(p)
@@ -54,6 +58,9 @@ class Remote:
             t.start(timeout_ms)
 
         def finished(code, status):
+            if self.closed or not shiboken6.isValid(p):      # the window went, and p with it
+                self.procs.discard(p)
+                return
             out.extend(bytes(p.readAllStandardOutput()))
             err = bytes(p.readAllStandardError()).decode("utf-8", "replace").strip()
             self.procs.discard(p)
@@ -70,7 +77,7 @@ class Remote:
             done(bytes(out) if binary else bytes(out).decode("utf-8", "replace"))
 
         def failed(e):
-            if e != QProcess.FailedToStart:      # the others end in finished()
+            if self.closed or e != QProcess.FailedToStart:      # the others end in finished()
                 return
             self.procs.discard(p)
             p.deleteLater()

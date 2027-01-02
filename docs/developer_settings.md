@@ -138,6 +138,14 @@ Tuning values for which the headers give a default, and test hooks. The variant 
 and how the shared options reach the headers, are in
 [environment_variables.md](environment_variables.md) §3.
 
+The build does not pass these macros to the programs: give a macro the same value to every
+translation unit of a program, and to every shared object that includes the headers. The
+link check (`chunk/internal/link_check.h`) refuses a program whose value differs from the
+library's for the macros it lists; `CHUNK_DYN_MAX_SIZE`, `CHUNK_ALLOC_AFFINITY_MIN_BYTES`,
+`CHUNK_NO_LEDGER` and `CHUNK_NO_FREE_GUARD` are not among them. Two values of `CHUNK_DYN_MAX_SIZE`,
+which sizes the shared constant buffers, define inline entities differently: a compressed chunk
+can then be read past its buffer.
+
 | macro | effect |
 |---|---|
 | `CHUNK_DYN_MAX_SIZE=<n>` | dynamic geometry: largest chunk size a rechunk can reach, a power of two (4096); sizes the shared buffers of the constant values, `const_buffer_size × sizeof(T)` per distinct second value |
@@ -205,7 +213,7 @@ The options of [environment_variables.md](environment_variables.md) §2 are not 
 | `CHUNK_FORCE_DEFER_EVERY` | 0 | one write in N through the deferred path, across the whole tree (validation; 32 threads at most). The writes of the sequential code too, which no pass ever defers: `ctest` runs the harnesses that check what this postpones with the hook off (`_validation_no_forced_defer`, `examples/validation/CMakeLists.txt`) |
 | `CHUNK_VALIDATION_STRESS` | `OFF` | registers the `stress` tests (`ctest -L stress`): every harness with thread counts at each count of `CHUNK_VALIDATION_STRESS_THREADS`, and at 8 threads with forced deferrals and forced give-ups of `start()` ([contributing.md](contributing.md), section 2) |
 | `CHUNK_VALIDATION_STRESS_THREADS` | `32;64` | the thread counts of the `stress` tests; on a big node, its core count |
-| `CHUNK_DEBUG` | depends on the build | the library's debug checks; `ON` with `CMAKE_BUILD_TYPE=Debug` (not cached: follows the current configuration) |
+| `CHUNK_DEBUG` | depends on the build | the library's debug checks; `ON` with `CMAKE_BUILD_TYPE=Debug` (not cached: follows the current configuration), and in the Debug configuration of a multi-config generator |
 | `CHUNK_OPTIMISTIC_READS` | `ON` | pure reads re-checked against the reclaim epoch instead of announced (`read_reclaim.h`); in effect on x86-64 and AArch64 with the fast allocator, outside ThreadSanitizer only. `OFF`: every pure read announces itself |
 | `CHUNK_POOL_NO_REUSE` | `OFF` | deferred-op pools without free list: every block a real `new` / `delete` (ASan, TSan) |
 | `CHUNK_DO_CHECK` | `OFF` | every written value checked for NaN |

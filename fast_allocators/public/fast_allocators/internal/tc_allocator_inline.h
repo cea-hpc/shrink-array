@@ -516,7 +516,8 @@ void TCSlabPool<Derived, ElemT, Slab>::destroy()
 
     decltype(block_empty_)().swap(block_empty_); // releases the reserve's storage
 
-    element_size_  = 0;
+    // element_size_ is kept: a pool that has given its slabs back serves the next
+    // allocation from a new one (an array created after release_chunk_pools(), serial).
     block_full     = nullptr;
     block          = nullptr;
     n_block_empty_ = 0;

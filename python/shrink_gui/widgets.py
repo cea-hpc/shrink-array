@@ -434,8 +434,16 @@ class OptionsForm(QWidget):
                     out[dest] = t.strip()
         return out
 
+    @staticmethod
+    def words(dest, text):
+        """The values typed in the field of @p dest; ValueError, in French, when a quote is not closed."""
+        try:
+            return shlex.split(text)
+        except ValueError:
+            raise ValueError(f"option {dest} : guillemet ou apostrophe non fermé dans « {text} »") from None
+
     def args(self):
-        """The command-line arguments of values()."""
+        """The command-line arguments of values() (ValueError: words())."""
         opts, pos = [], []
         vals = self.values()
         for dest, (ac, _w, _lab) in self.widgets.items():
@@ -443,7 +451,7 @@ class OptionsForm(QWidget):
                 continue
             v = vals[dest]
             if not ac["flags"]:
-                pos += [shq(x) for x in shlex.split(v)]
+                pos += [shq(x) for x in self.words(dest, v)]
                 continue
             long_flag = max(ac["flags"], key=len)
             if ac["kind"] == "BooleanOptionalAction":
@@ -458,7 +466,7 @@ class OptionsForm(QWidget):
                 opts.append(f"{long_flag}={shq(v)}")
             elif ac["nargs"] in ("+", "*") or isinstance(ac["nargs"], int):
                 opts.append(long_flag)
-                opts += [shq(x) for x in shlex.split(v)]
+                opts += [shq(x) for x in self.words(dest, v)]
             else:
                 opts += [long_flag, shq(v)]
         return opts + pos

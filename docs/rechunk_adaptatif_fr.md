@@ -12,7 +12,7 @@
 
 ## 1. Le principe
 
-En **géométrie statique** (`-DCHUNK_SIZE=…`, ou les cibles `_64`, `_256`, `_1024` du banc),
+En **géométrie statique** (les cibles `_256`, `_1024`, ou la seule taille de `-DCHUNK_SIZE=…`),
 la taille des chunks est une constante de compilation. En **géométrie dynamique**
 (`-DCHUNK_DYNAMIC`, cibles `_dyn`), chaque tableau a sa propre taille, qu'il peut changer en
 cours de run par un **rechunk** : la reconstruction complète de son stockage à une autre

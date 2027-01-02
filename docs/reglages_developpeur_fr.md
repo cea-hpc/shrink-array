@@ -141,6 +141,15 @@ Valeurs de réglage auxquelles les en-têtes donnent un défaut, et crochets de 
 variante et de géométrie, et la façon dont les options communes parviennent aux en-têtes, sont
 dans [variables_environnement_fr.md](variables_environnement_fr.md) §3.
 
+Le build ne transmet pas ces macros aux programmes : donner à une macro la même valeur dans toutes
+les unités de traduction d'un programme, et dans tout objet partagé qui inclut les en-têtes. Le
+contrôle de lien (`chunk/internal/link_check.h`) refuse un programme dont la valeur diffère de
+celle de la bibliothèque pour les macros qu'il liste ; `CHUNK_DYN_MAX_SIZE`,
+`CHUNK_ALLOC_AFFINITY_MIN_BYTES`, `CHUNK_NO_LEDGER` et `CHUNK_NO_FREE_GUARD` n'en font pas partie.
+Deux valeurs de `CHUNK_DYN_MAX_SIZE`, qui dimensionne les tampons partagés des constantes,
+définissent différemment des entités inline : un chunk compressé peut alors être lu au-delà de son
+tampon.
+
 | macro | effet |
 |---|---|
 | `CHUNK_DYN_MAX_SIZE=<n>` | géométrie dynamique : plus grande taille de chunk qu'un rechunk peut atteindre, puissance de deux (4096) ; dimensionne les tampons partagés des valeurs constantes, `const_buffer_size × sizeof(T)` par seconde valeur distincte |
@@ -208,7 +217,7 @@ Les options de [variables_environnement_fr.md](variables_environnement_fr.md) §
 | `CHUNK_FORCE_DEFER_EVERY` | 0 | une écriture sur N par le chemin différé, dans tout l'arbre (validation ; 32 threads au plus). Y compris les écritures du code séquentiel, qu'aucune passe ne diffère jamais : `ctest` lance sans le crochet les tests qui vérifient ce que cela retarde (`_validation_no_forced_defer`, `examples/validation/CMakeLists.txt`) |
 | `CHUNK_VALIDATION_STRESS` | `OFF` | enregistre les tests `stress` (`ctest -L stress`) : chaque test avec des nombres de threads à chaque nombre de `CHUNK_VALIDATION_STRESS_THREADS`, et à 8 threads avec écritures différées et abandons de `start()` forcés ([contributing_fr.md](contributing_fr.md), section 2) |
 | `CHUNK_VALIDATION_STRESS_THREADS` | `32;64` | les nombres de threads des tests `stress` ; sur un gros nœud, son nombre de cœurs |
-| `CHUNK_DEBUG` | selon le build | les vérifications de mise au point de la bibliothèque ; `ON` avec `CMAKE_BUILD_TYPE=Debug` (non mis en cache : suit la configuration courante) |
+| `CHUNK_DEBUG` | selon le build | les vérifications de mise au point de la bibliothèque ; `ON` avec `CMAKE_BUILD_TYPE=Debug` (non mis en cache : suit la configuration courante), et dans la configuration Debug d'un générateur multi-config |
 | `CHUNK_OPTIMISTIC_READS` | `ON` | lectures simples revérifiées contre l'époque de récupération au lieu d'être annoncées (`read_reclaim.h`) ; effectif sur x86-64 et AArch64 avec le fast allocator, hors ThreadSanitizer seulement. `OFF` : chaque lecture simple s'annonce |
 | `CHUNK_POOL_NO_REUSE` | `OFF` | pools d'opérations différées sans liste libre : chaque bloc un vrai `new` / `delete` (ASan, TSan) |
 | `CHUNK_DO_CHECK` | `OFF` | chaque valeur écrite vérifiée contre NaN |
