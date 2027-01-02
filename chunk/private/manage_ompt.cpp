@@ -194,6 +194,27 @@ void ompt_finalize(ompt_data_t*)
     }
 }
 
+/// @brief Marks, in a region's tool data, a region counted as top-level.
+constexpr std::uint64_t outer_region_tag = 0x5348524bU; // "SHRK"
+
+/// @brief Marks a top-level region that is no phase yet (region_events.h, foreign regions).
+constexpr std::uint64_t foreign_region_tag = 0x53484b46U; // "SHKF"
+
+/// @brief internal::t_first_use of a foreign region's threads: the region is a phase from the
+///        first use of an array. The first thread counts it as the top-level team it now is.
+/// @param begin also begin the phase on the calling thread.
+void foreign_first_use(bool begin)
+{
+    if (shrink_array::region_events::foreign::note_used())
+    {
+        shrink_array::phase_guard::teams::outer_team_begin();
+    }
+    if (begin)
+    {
+        shrink_array::region_events::thread_begins();
+    }
+}
+
 /**
  * @brief `ompt_callback_implicit_task`: start/end of a thread's implicit task.
  *
@@ -206,7 +227,12 @@ void ompt_finalize(ompt_data_t*)
  *
  * @param endpoint Which side of the implicit task is being reported.
  */
-void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*, unsigned int, unsigned int, int flags)
+void on_implicit_task(ompt_scope_endpoint_t endpoint,
+                      ompt_data_t*          parallel_data,
+                      ompt_data_t*,
+                      unsigned int,
+                      unsigned int,
+                      int flags)
 {
     // The INITIAL task is the program's own thread: no phase to begin. Do not
     // seed the rank cache here: libomp reports it from inside the program's first
@@ -223,11 +249,17 @@ void on_implicit_task(ompt_scope_endpoint_t endpoint, ompt_data_t*, ompt_data_t*
         shrink_array::region_events::thread_ends();
         return;
     }
+    // A foreign region (region_events.h), or a region nested in the one that runs: no phase
+    // begins until the thread uses an array.
+    if ((parallel_data != nullptr && parallel_data->value == foreign_region_tag) ||
+        (shrink_array::region_events::foreign::g_open.load(std::memory_order_acquire) && omp_get_level() > 1))
+    {
+        shrink_array::region_events::thread_ends();
+        shrink_array::internal::t_first_use = &foreign_first_use;
+        return;
+    }
     shrink_array::region_events::thread_begins();
 }
-
-/// @brief Marks, in a region's tool data, a region counted as top-level.
-constexpr std::uint64_t outer_region_tag = 0x5348524bU; // "SHRK"
 
 /// @brief The top-level regions the calling thread has open: more than one in a host `teams`.
 thread_local int t_outer_depth = 0;
@@ -255,6 +287,15 @@ void on_parallel_begin(ompt_data_t*, const ompt_frame_t*, ompt_data_t* parallel_
 {
     if (parallel_data != nullptr && omp_get_level() == 0)
     {
+        // Another host thread holds level 0: this region may be none of the arrays' business.
+        // Nothing is counted and level 0 stays its holder's until a thread of the region uses
+        // an array (foreign_first_use()).
+        if (t_outer_depth == 0 && shrink_array::region_events::region_may_be_phase() &&
+            shrink_array::region_events::foreign::open())
+        {
+            parallel_data->value = foreign_region_tag;
+            return;
+        }
         parallel_data->value = outer_region_tag;
         if (t_outer_depth++ == 0)
         {
@@ -272,12 +313,32 @@ void on_parallel_end(ompt_data_t* parallel_data, ompt_data_t*, int, const void*)
 {
     // Before the suspension check: every region counted at its begin is
     // uncounted at its end (phase_guard::teams).
-    const bool top_level = parallel_data != nullptr && parallel_data->value == outer_region_tag;
-    if (top_level)
+    bool top_level = parallel_data != nullptr && parallel_data->value == outer_region_tag;
+    if (parallel_data != nullptr && parallel_data->value == foreign_region_tag)
+    {
+        // A foreign region: the end of a phase only if one of its threads used an array.
+        parallel_data->value                = 0;
+        shrink_array::internal::t_first_use = nullptr;
+        if (!shrink_array::region_events::foreign::close())
+        {
+            return;
+        }
+        shrink_array::phase_guard::teams::outer_team_end(); // counted by foreign_first_use()
+        top_level = true;
+    }
+    else if (top_level)
     {
         parallel_data->value = 0;
         if (--t_outer_depth == 0) // a region ends on the thread that began it
         {
+            // Another host thread took level 0 while the region ran: it may be writing, and
+            // the region was none of the arrays' business. No phase ends here, and level 0
+            // stays that thread's.
+            if (shrink_array::region_events::foreign::end_is_foreign())
+            {
+                shrink_array::phase_guard::teams::outer_team_end(false);
+                return;
+            }
             shrink_array::phase_guard::teams::outer_team_end();
         }
     }

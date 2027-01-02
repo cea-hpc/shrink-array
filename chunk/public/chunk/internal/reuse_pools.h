@@ -222,6 +222,17 @@ class ReusePools
      */
     static void rehome_parked() noexcept;
 
+    /**
+     * @brief rehome_parked() after a team has released an array or a part of one, outside any
+     *        region: a program that opens no phase has no phase end to do it.
+     * @details Written by one thread and released by a team, its buffers pile up on the lists of
+     *          ranks that take none: a loop of such arrays grew at every round. Only once more
+     *          than a quarter of the buffers parked are misplaced: it looks at them all, and many
+     *          arrays released in a row must not each pay for the whole pool.
+     * @pre Sequential point, as rehome_parked().
+     */
+    static void rehome_after_release() noexcept;
+
     /// @brief Count @p blocks more buffers parked away from their owner's list, and ask for a
     ///        rehome_parked() at the next phase end once there are more than the reuse budget.
     static void note_misplaced(std::int64_t blocks) noexcept;

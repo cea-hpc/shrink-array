@@ -87,7 +87,7 @@ def _int(text):
 def parse_mqinfo(text):
     """ccc_mqinfo's output -> rows {name, partition ("*" = all), priority,
     max_cpus, sum_cpus (all the user's jobs), max_sub, max_run (None = no
-    limit), max_time (seconds)}.
+    limit), max_time (seconds; None = no limit)}.
     [] when nothing usable is found (empty, unknown format): the caller keeps
     what it had."""
     lines = [ln.rstrip() for ln in (text or "").splitlines()]
@@ -119,8 +119,9 @@ def parse_mqinfo(text):
             k = _key(names[i])
             if k:
                 cells[k] = (cells.get(k, "") + " " + ln[a:b]).strip()
-        t = parse_time(cells.get("max_time", ""))
-        if not cells.get("name") or t is None:
+        wall = cells.get("max_time", "")
+        t = parse_time(wall)
+        if not cells.get("name") or (t is None and wall.lower() not in ("", "unlimited", "infinite")):
             continue
         part = cells.get("partition") or "*"
         rows.append({"name": cells["name"], "partition": part,
@@ -202,7 +203,7 @@ def choose(rows, partition, cpus, seconds, wanted="auto"):
     lang = i18n.LANG
 
     def check(row, name):
-        if seconds > row["max_time"]:
+        if row["max_time"] is not None and seconds > row["max_time"]:
             return (f"{fmt(seconds, lang)} dépasse le maximum de la QoS {name} sur {partition} "
                     f"({fmt(row['max_time'], lang)})")
         if row["max_cpus"] and cpus and cpus > row["max_cpus"]:
@@ -224,9 +225,10 @@ def choose(rows, partition, cpus, seconds, wanted="auto"):
         # nodes: 48 h on milan-bxi fits xlong's time, not its 128 cores).
         sized = [r for r in open_rows if not ((r["max_cpus"] and cpus and cpus > r["max_cpus"])
                                               or (r.get("sum_cpus") and cpus and cpus > r["sum_cpus"]))]
-        most = max((r["max_time"] for r in sized), default=None)
+        times = [r["max_time"] for r in sized]
+        most = max(times) if times and None not in times else None
         for_cpus = f" pour {cpus} cœurs" if len(sized) < len(open_rows) else ""
         return None, None, (f"aucune QoS n'accepte {fmt(seconds, lang)} sur {partition}{for_cpus}"
                             + (f" (au plus {fmt(most, lang)})" if most else ""))
-    best = sorted(fits, key=lambda r: (-r["priority"], r["max_time"]))[0]
+    best = sorted(fits, key=lambda r: (-r["priority"], r["max_time"] is None, r["max_time"] or 0))[0]
     return best["name"], best, None

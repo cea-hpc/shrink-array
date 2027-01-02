@@ -5,7 +5,8 @@ project(fast_allocators LANGUAGES CXX)
 
 # Built on its own only: inside shrink_array, or inside a consuming project, the
 # build type is the top level's.
-if(NOT CMAKE_BUILD_TYPE AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+get_property(_fa_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if(NOT CMAKE_BUILD_TYPE AND NOT _fa_multi_config AND CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build" FORCE)
 endif ()
 
@@ -96,7 +97,7 @@ endif()
 # an installed consumer compiles them exactly as the library was. Defaults for
 # a standalone build of this directory: Debug checks with a Debug build, slab
 # reclaim on, no list walking.
-if (NOT DEFINED CHUNK_DEBUG)
+if (NOT DEFINED CHUNK_DEBUG AND NOT _fa_multi_config)
   if (CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(CHUNK_DEBUG ON)
   else()
@@ -130,8 +131,22 @@ foreach(_fa_opt OPENMP:ALLOCATORS_OMP THREADED:ALLOCATORS_THREADED STD_THREADS:A
   endif()
 endforeach()
 set(FAST_ALLOC_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-configure_file(public/fast_allocators/build_options.h.in
-  ${FAST_ALLOC_GENERATED_INCLUDE_DIR}/fast_allocators/build_options.h @ONLY)
+if (_fa_multi_config AND NOT DEFINED CHUNK_DEBUG)
+  # One header per configuration, as chunk/CMakeLists.txt's.
+  foreach(_config IN LISTS CMAKE_CONFIGURATION_TYPES)
+    string(TOUPPER "${_config}" _config_upper)
+    set(FAST_ALLOC_OPT_DEBUG 0)
+    if (_config_upper STREQUAL "DEBUG")
+      set(FAST_ALLOC_OPT_DEBUG 1)
+    endif()
+    configure_file(public/fast_allocators/build_options.h.in
+      ${FAST_ALLOC_GENERATED_INCLUDE_DIR}/${_config}/fast_allocators/build_options.h @ONLY)
+  endforeach()
+  string(APPEND FAST_ALLOC_GENERATED_INCLUDE_DIR "/$<CONFIG>")
+else()
+  configure_file(public/fast_allocators/build_options.h.in
+    ${FAST_ALLOC_GENERATED_INCLUDE_DIR}/fast_allocators/build_options.h @ONLY)
+endif()
 
 # CMAKE_INSTALL_INCLUDEDIR: the INSTALL_INTERFACE below names it.
 include(GNUInstallDirs)

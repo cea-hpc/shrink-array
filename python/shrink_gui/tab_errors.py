@@ -322,3 +322,4 @@ class ErrorsTab:
         finally:
             self.time_s.setValue(old)
             self.time_s.blockSignals(False)
+            self.save()                         # launch() saved the replay's duration

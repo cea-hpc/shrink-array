@@ -27,12 +27,12 @@
 #ifndef CHUNK_PRIVATE_REGION_EVENTS_H
 #define CHUNK_PRIVATE_REGION_EVENTS_H
 
-#include <atomic> // std::memory_order
+#include <atomic> // std::atomic, std::memory_order
 #include <omp.h>  // omp_get_active_level, omp_get_level, omp_in_parallel
 
 #include "chunk/config.h"                       // g_ompt_suspended, g_in_rechunk_rebuild
 #include "chunk/internal/churn_counters.h"      // churn::note_phase_end
-#include "chunk/internal/pmp_chunk.h"           // chunk_pmp_library_rank, chunk_thread_capacity
+#include "chunk/internal/pmp_chunk.h"           // chunk_pmp_library_rank, chunk_thread_capacity, internal::t_first_use
 #include "chunk/internal/type_state_registry.h" // TypeStateRegistry
 #include "chunk/phases.h"                       // begin_parallel_phase, finalize_*
 #if !CHUNK_OPT_STD_ALLOC
@@ -57,6 +57,68 @@ inline thread_local bool ending = false;
     return !ending && !suspended() && !g_in_rechunk_rebuild.load(std::memory_order_acquire);
 }
 
+// ── Foreign regions: an outermost region that may be none of the arrays' business ──────────
+// A host thread of the program's own runs a threaded BLAS or a solver while the main thread
+// writes the arrays outside any region. The end of such a region must end no phase: the phase
+// end replays every rank's deferred writes, switches the handshake's shape and runs a pass
+// with no writer handshake, all of it under the thread that writes. Nor must its threads begin
+// one. The library cannot tell such a region from one that a thread opens on the arrays after
+// the main thread has filled them (concurrent_teams_validation, A), so it waits:
+//  - a region opened while ANOTHER thread holds level 0 (chunk_level0_held_by_another(): it
+//    took a rank outside any region since the last phase boundary) is no phase yet. Its
+//    threads begin nothing and get internal::t_first_use; the first of them that uses an
+//    array -- takes its rank, or calls begin_parallel_phase() -- makes it a phase, for every
+//    thread and for its end. Never used, it leaves the library as it found it.
+//  - a region opened while nobody held level 0, and at whose end another thread does: that
+//    thread took its rank while the region ran. The end is skipped (end_is_foreign()).
+// One such region at a time (two top-level teams are refused anyway); another one opened
+// meanwhile is a phase from its start, as before.
+// Not seen: a thread that writes outside any region with a rank cached before the last phase
+// boundary made by another thread (it holds nothing), and a region that only reads.
+namespace foreign
+{
+inline std::atomic<bool> g_open{false}; ///< a region that is no phase yet is running
+inline std::atomic<bool> g_used{false}; ///< one of its threads has used the arrays
+
+/// @brief May the outermost region the calling thread opens now wait for its first use of the
+///        arrays? True at most for one region at a time: its end calls close().
+[[nodiscard]] inline bool open() noexcept
+{
+    if (!chunk_level0_held_by_another())
+    {
+        return false;
+    }
+    bool expected = false;
+    if (!g_open.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+    {
+        return false;
+    }
+    g_used.store(false, std::memory_order_release);
+    return true;
+}
+
+/// @brief A thread of the region uses the arrays. @return true for the first one.
+[[nodiscard]] inline bool note_used() noexcept
+{
+    return !g_used.exchange(true, std::memory_order_acq_rel);
+}
+
+/// @brief The region has joined. @return whether it became a phase: its end is then a phase end.
+[[nodiscard]] inline bool close() noexcept
+{
+    const bool used = g_used.load(std::memory_order_acquire);
+    g_open.store(false, std::memory_order_release);
+    return used;
+}
+
+/// @brief The end of an outermost region that was a phase from its start: is it to be skipped,
+///        another thread having taken level 0 while it ran?
+[[nodiscard]] inline bool end_is_foreign() noexcept
+{
+    return chunk_level0_held_by_another();
+}
+} // namespace foreign
+
 /// @brief A thread leaves a region: its cached rank is that region's.
 inline void thread_ends() noexcept
 {
@@ -73,6 +135,7 @@ inline void thread_ends() noexcept
  */
 inline bool thread_begins()
 {
+    internal::t_first_use = nullptr; // the region is a phase for this thread from here
     if (suspended() || omp_get_active_level() > 1 || chunk_pmp_library_rank() >= chunk_thread_capacity())
     {
         thread_ends();
@@ -90,6 +153,10 @@ inline bool thread_begins()
  */
 [[nodiscard]] inline bool barrier_of_phase() noexcept
 {
+    if (internal::t_first_use != nullptr) // a foreign region's thread: it has begun no phase
+    {
+        return false;
+    }
     if (suspended() || (omp_in_parallel() && omp_get_level() > 1))
     {
         return false;
@@ -169,6 +236,10 @@ inline void region_ends()
             }
         }
         ending = false;
+        // The passes above ran in teams of the library's own, which left the calling thread the
+        // rank it had in them. Dropped: its next use of an array outside a region takes level 0
+        // again, which is what tells a foreign region that this thread is at work there.
+        g_fast_omp_rank = -1;
     }
     flush_allocator_free_batches();
 }

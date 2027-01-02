@@ -171,6 +171,16 @@ void ReusePools<ChunkT, T>::note_misplaced(std::int64_t blocks) noexcept
 }
 
 template <template <typename> class ChunkT, typename T>
+void ReusePools<ChunkT, T>::rehome_after_release() noexcept
+{
+    const std::int64_t misplaced = misplaced_.load(std::memory_order_relaxed);
+    if (misplaced > get_max_parked_buffers(0U) && 4 * misplaced > static_cast<std::int64_t>(reuse_pool_blocks()))
+    {
+        rehome_parked();
+    }
+}
+
+template <template <typename> class ChunkT, typename T>
 void ReusePools<ChunkT, T>::rehome_parked() noexcept
 {
     if (misplaced_.load(std::memory_order_relaxed) <= get_max_parked_buffers(0U))
@@ -273,6 +283,7 @@ void ReusePools<ChunkT, T>::rehome_parked() noexcept
                         }
                         if (to == ranks || !move_to(per_thr[to].list, lst.back()))
                         {
+                            give_room_back(lst); // the remainder of the division stays here
                             return;
                         }
                         lst.pop_back();

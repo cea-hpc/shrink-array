@@ -22,7 +22,9 @@ executable at --min-threads, and the efficiency is speedup * min / threads.
 
 Time measured: "Elapsed time computation" printed by shrink_bench (--metric
 compute, the default: the parallel loops, without the array creation and the
-fill), or the wall time of the process (--metric wall).
+fill), or the wall time of the process (--metric wall). An executable with a
+point that does not print it is read on the wall time at every point, never one
+time against the other; the end of the run names it.
 
 Output, in --out (default $CCCWORKDIR/thread_speedup/
 speedup_<target>_<host>_<date>/ when that work area exists, else
@@ -615,18 +617,33 @@ def eta_seconds(rows, remaining):
     return total
 
 
+def wall_only(rows, metric):
+    """The executables to read on the wall time though @p metric is compute_s:
+    one of their points has runs that ended well and none that printed the
+    computation time. All their points then: a speedup divides two times of the
+    same kind."""
+    if metric != "compute_s":
+        return set()
+    printed = {}
+    for r in rows:
+        if r["rc"] == 0:
+            k = (r["exe"], r["threads"])
+            printed[k] = printed.get(k, False) or r["compute_s"] is not None
+    return {exe for (exe, _), p in printed.items() if not p}
+
+
 def summarize(rows, metric, tmin):
     """[(exe, threads, n_ok, best, median, best_wall, best_compute, mem, speedup, efficiency)]"""
     out = []
+    on_wall = wall_only(rows, metric)
     by = {}
     for r in rows:
         by.setdefault((r["exe"], r["threads"]), []).append(r)
     base = {}
     for (exe, t) in sorted(by, key=lambda k: (k[0], k[1])):
         ok = [r for r in by[(exe, t)] if r["rc"] == 0]
-        vals = [r[metric] for r in ok if r[metric] is not None]
-        if not vals and metric == "compute_s":     # not printed: the wall time then
-            vals = [r["wall_s"] for r in ok]
+        key = "wall_s" if exe in on_wall else metric
+        vals = [r[key] for r in ok if r[key] is not None]
         best = min(vals) if vals else None
         med = statistics.median(vals) if vals else None
         walls = [r["wall_s"] for r in ok]
@@ -681,18 +698,28 @@ def write_csvs(outdir, a, rows, summary):
                        ["" if v is None else ("%.3f" % v) for v in row[8:]])
 
 
-def write_gnuplot(outdir, a, execs, tmin, tmax, host=None):
+OWN_REF = 0     # plots: each curve has its own reference, no thread count is common
+
+
+def speedup_label(ref):
+    """The y axis of a speedup against @p ref threads."""
+    return "speedup vs each curve's first point" if ref == OWN_REF else "speedup vs %d thread(s)" % ref
+
+
+def write_gnuplot(outdir, a, execs, tmin, tmax, host=None, ref=None):
     """plot.gp: speedup and efficiency against threads, one line per exe. The
     title names @p host, this machine by default (--merge: the hosts of the
-    runs merged)."""
+    runs merged). @p ref: the threads the speedups are against, @p tmin by
+    default; OWN_REF draws no ideal speedup."""
+    ref = tmin if ref is None else ref
     lines = ['# gnuplot plot.gp  ->  speedup.png (from summary.csv)',
              'set datafile separator ","', 'set terminal pngcairo size 1400,560 font ",11" noenhanced',
              'set output "speedup.png"', 'set multiplot layout 1,2 title "%s -- %s (%s, --multiply %g, %s time)"'
              % (a.target, host or socket.gethostname(), a.mode, a.multiply, a.metric.split("_")[0]),
              'set key top left', 'set grid', 'set logscale x 2', 'set xlabel "threads"',
              'set xrange [%g:%g]' % (tmin / 1.2, tmax * 1.2),
-             'set ylabel "speedup vs %d thread(s)"' % tmin, 'set logscale y 2']
-    plots = ['x/%d title "ideal" with lines dashtype 2 lc rgb "#898781"' % tmin]
+             'set ylabel "%s"' % speedup_label(ref), 'set logscale y 2']
+    plots = [] if ref == OWN_REF else ['x/%g title "ideal" with lines dashtype 2 lc rgb "#898781"' % ref]
     for e in execs:
         plots.append("'summary.csv' using (strcol(2) eq \"%s\" ? $3 : NaN):10 title \"%s\" with linespoints pt 7"
                      % (e, e.replace("shrink_bench_", "")))
@@ -708,9 +735,10 @@ def write_gnuplot(outdir, a, execs, tmin, tmax, host=None):
         f.write("\n".join(lines) + "\n")
 
 
-def draw_png(outdir, a, summary, tmin, host=None):
+def draw_png(outdir, a, summary, tmin, host=None, ref=None):
     """speedup.png with matplotlib, when it is there (False otherwise); its
-    title names @p host as write_gnuplot's does."""
+    title names @p host and its axis @p ref as write_gnuplot's do."""
+    ref = tmin if ref is None else ref
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -720,7 +748,8 @@ def draw_png(outdir, a, summary, tmin, host=None):
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14, 5.6))
     execs = list(dict.fromkeys(r[0] for r in summary))
     ts = sorted({r[1] for r in summary})
-    ax1.plot(ts, [t / tmin for t in ts], "--", color="#898781", label="ideal")
+    if ref != OWN_REF:
+        ax1.plot(ts, [t / float(ref) for t in ts], "--", color="#898781", label="ideal")
     ax2.axhline(1.0, ls="--", color="#898781", label="ideal")
     for e in execs:
         pts = [(r[1], r[8], r[9]) for r in summary if r[0] == e and r[8]]
@@ -746,7 +775,7 @@ def draw_png(outdir, a, summary, tmin, host=None):
     ax1.yaxis.set_major_formatter(ScalarFormatter())
     ax1.legend(loc="upper left")
     ax2.legend(loc="lower left")
-    ax1.set_ylabel("speedup vs %d thread(s)" % tmin)
+    ax1.set_ylabel(speedup_label(ref))
     ax2.set_ylabel("efficiency")
     ax2.set_ylim(0, 1.1)
     fig.suptitle("%s -- %s (%s, --multiply %g, %s time)" % (a.target, host or socket.gethostname(), a.mode,
@@ -853,11 +882,50 @@ def host_label(hosts):
     return "+".join(short) if len(short) <= 4 else "%d nodes" % len(short)
 
 
+def common_reference(rows, warn):
+    """(rows, ref): the merged @p rows of summary.csv and the thread count their
+    speedups are against. A run's are against its own first thread count: when
+    every executable starts at the same one, the rows are returned as they are.
+    Otherwise one axis would mix several references, and the speedups and
+    efficiencies are recomputed from best_s against the smallest thread count
+    that every executable measured; with none, the rows stay as they are and
+    ref is OWN_REF."""
+    exe, th, best, sp, eff = (SUMMARY_HEADER.index(k) for k in ("exe", "threads", "best_s", "speedup", "efficiency"))
+    first, measured = {}, {}
+    for r in rows:
+        t = int(r[th])
+        first[r[exe]] = min(t, first.get(r[exe], t))
+        if r[best]:
+            measured.setdefault(r[exe], {})[t] = float(r[best])
+    if len(set(first.values())) == 1:
+        return rows, next(iter(first.values()))
+    starts = "the curves do not start at the same thread count (%s)" % ", ".join(
+        "%s: %d" % (e, first[e]) for e in sorted(first))
+    shared = set.intersection(*(set(m) for m in measured.values())) if measured else set()
+    shared = {t for t in shared if all(m[t] > 0 for m in measured.values())}
+    if not shared:
+        warn(starts + " and share none: each speedup stays against its own curve's first point")
+        return rows, OWN_REF
+    ref = min(shared)
+    warn(starts + ": speedups and efficiencies recomputed against %d thread(s), the first they all measured" % ref)
+    out = []
+    for r in rows:
+        r = list(r)
+        if r[best] and float(r[best]) > 0:
+            s = measured[r[exe]][ref] / float(r[best])
+            r[sp], r[eff] = "%.3f" % s, "%.3f" % (s * ref / int(r[th]))
+        else:
+            r[sp] = r[eff] = ""
+        out.append(r)
+    return out, ref
+
+
 def merge_main(argv):
     """--merge: one output directory out of several runs', with no measurement.
     The speedup of a row is against the same executable at its run's first
-    thread count, so it stays valid as it is: the rows are copied, never
-    recomputed. An executable is taken from the first directory holding it;
+    thread count: the rows are copied as they are when that count is the same
+    for all, recomputed against a common one otherwise (common_reference()).
+    An executable is taken from the first directory holding it;
     plot.gp and speedup.png are written by the functions a run uses, so the
     merged image looks like a run's, its title naming the hosts merged."""
     m = merge_parse_args(argv)
@@ -903,6 +971,7 @@ def merge_main(argv):
     rows.sort(key=lambda row: (row[1], int(row[2])))          # summarize()'s order
     if not rows:
         sys.exit("--merge: the summary.csv files hold no row")
+    rows, ref = common_reference(rows, warn)
     results = None
     with_res = [r for r in runs if r["results"] is not None]
     if with_res:
@@ -948,15 +1017,15 @@ def merge_main(argv):
                    "host": label, "hosts": hosts, "cpu": first.get("cpu"), "arch": first.get("arch"),
                    "target": a.target, "mode": a.mode, "multiply": a.multiply, "metric": a.metric,
                    "numa": first.get("numa"), "bench_args": first.get("bench_args"), "reps": first.get("reps"),
-                   "threads": ts, "execs": execs,
+                   "threads": ts, "speedup_ref": ref or None, "execs": execs,
                    "merge": [{"dir": r["dir"], "host": r["meta"].get("host"), "cpu": r["meta"].get("cpu"),
                               "command": r["meta"].get("command"), "slurm_job": r["meta"].get("slurm_job"),
                               "pool": r["meta"].get("pool"), "date": r["meta"].get("date"),
                               "execs": [e for e in order if runs[owner[e]] is r]} for r in runs],
                    "date": datetime.datetime.now().isoformat(timespec="seconds")}, f, indent=1)
     summary = summary_rows(rows)
-    write_gnuplot(outdir, a, order, ts[0], ts[-1], host=label)
-    png = draw_png(outdir, a, summary, ts[0], host=label)
+    write_gnuplot(outdir, a, order, ts[0], ts[-1], host=label, ref=ref)
+    png = draw_png(outdir, a, summary, ts[0], host=label, ref=ref)
     print("merged %d run(s) (%s): %d executable(s), threads %s" % (len(runs), label, len(owner), ts))
     print_summary(summary)
     print("\n%s/summary.csv (the merged curve), %splot.gp%s, meta.json"
@@ -1221,6 +1290,8 @@ def main(argv=None):
     write_gnuplot(outdir, a, [n for n, _ in execs], ts[0], ts[-1])
     png = draw_png(outdir, a, summary, ts[0])
     print_summary(summary)
+    for name in sorted(wall_only(rows, a.metric)):
+        print("note: %s: a point printed no computation time, its whole curve is on the wall time" % name)
     print("\n%s/summary.csv (the curve), results.csv (every run), plot.gp%s, logs/"
           % (outdir, ", speedup.png" if png else " (gnuplot plot.gp -> speedup.png)"))
     if n_fail:

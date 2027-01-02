@@ -267,7 +267,8 @@ class MachinePanel:
             self.qos_note.setText("")
             return
         name = name or qos.explicit_qos(self.directives.toPlainText())
-        bits = [T(f"max {qos.fmt(row['max_time'], i18n.LANG)}")]
+        bits = [T(f"max {qos.fmt(row['max_time'], i18n.LANG)}") if row["max_time"] is not None
+                else T("sans limite de durée")]
         if row["priority"] > min(r["priority"] for r in self.qos_rows):
             bits.append(T("prioritaire"))
         if row["max_sub"] and row["max_sub"] <= 10:     # test: 2; normal/long: 100, not worth a word
@@ -296,10 +297,12 @@ class MachinePanel:
 
     # ----------------------------------------------------------- connection
     def check(self):
-        host = self.host.text().strip()
+        host, asked = self.host.text().strip(), self.remote.host_fn()
         self.conn.setText("vérification…")
 
         def master(ok):
+            if self.remote.host_fn() != asked:
+                return                    # the machine changed meanwhile: its own check follows
             self.conn_ok = ok
             if not ok:
                 self.conn.setText(f"<span style='color:#c0392b'>pas de connexion maître : "
@@ -308,6 +311,8 @@ class MachinePanel:
             self.remote.helper("check", [self.repo.text().strip(), self.batch_arg()], helper_ok)
 
         def helper_ok(r):
+            if self.remote.host_fn() != asked:
+                return
             if r is None:
                 self.conn.setText("<span style='color:#c0392b'>python3 en échec sur cette machine "
                                   "(voir la barre d'état)</span>" if self.is_local() else

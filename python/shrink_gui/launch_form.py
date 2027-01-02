@@ -49,8 +49,11 @@ class LaunchForm:
         self.build_info.clear()      # re-read too, with the options
         self.info(f"lecture des options de {prog}…")
         self.last_error = None
+        host = self.remote.host_fn()
 
         def done(r):
+            if self.remote.host_fn() != host:
+                return                    # another machine's options: its own reading follows
             if r is None:
                 if prog == self.program.currentText() and not self.form.schema:
                     self.form.build(None, self.last_error or "erreur inconnue (voir la barre d'état)")
@@ -289,7 +292,11 @@ class LaunchForm:
                 env = env + " " if env else ""
             except ValueError as e:
                 env = f"# {T(str(e))}\n"
-            self.preview.setPlainText(env + self.command() + (
+            try:
+                command = self.command()
+            except ValueError as e:
+                command = f"# {T(str(e))}"
+            self.preview.setPlainText(env + command + (
                 f" {self.pool_opt()}=<{T('la soumission')}>\n# {how}" if n > 1 else ""))
 
     def time_by_mode(self):
@@ -337,9 +344,10 @@ class LaunchForm:
         info = self.build_info.get(sfx)
         if info is None:
             self.info(f"lecture des builds de {sfx} sur {self.machine_name()}…")
+            host = self.remote.host_fn()
 
             def done(r):
-                if r is not None:
+                if r is not None and self.remote.host_fn() == host:
                     self.build_info[sfx] = r
                     self.info(f"{len(r['configs'])} configurations, {len(r['dirs'])} build(s) {sfx} "
                               f"dans {r['build_root']}")
@@ -411,6 +419,8 @@ class LaunchForm:
         prog = self.program.currentText()
         try:
             self.run_env()
+            if command is None:
+                self.command()
         except ValueError as e:
             self.error(str(e))
             return
@@ -517,8 +527,14 @@ class LaunchForm:
     def submit(self, runs_dir, specs, command, nodes, note):
         """The second half of launch(): the run directories, their scripts, the jobs."""
         submitted, answers = [], []
+        host = self.remote.host_fn()
 
         def next_job(r=False):
+            if self.remote.host_fn() != host:      # the rest would go to the other machine
+                there = submitted[:-1] if r is None else submitted
+                self.error(f"machine changée pendant la soumission : {len(there)} job(s) soumis sur {nodes}, "
+                           f"à suivre sur l'autre machine ({', '.join(there)})")
+                return
             if r is None:          # refused: the status bar says why
                 if len(submitted) > 1:
                     self.refresh(select=submitted[0])

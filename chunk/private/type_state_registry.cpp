@@ -179,6 +179,15 @@ class PhaseEndOwnership
 
 void begin_parallel_phase()
 {
+    if constexpr (build_config::use_openmp)
+    {
+        // The program's own call in a region that was no phase yet (region_events.h, foreign
+        // regions): it is one from here.
+        if (internal::t_first_use != nullptr) [[unlikely]]
+        {
+            internal::first_use(false);
+        }
+    }
     if constexpr (build_config::threaded)
     {
         // Std backend, from a thread in no team of it: opens the application phase

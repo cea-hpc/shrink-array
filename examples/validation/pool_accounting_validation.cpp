@@ -65,13 +65,15 @@
 //   9. A loop of constructions and destructions holds a bounded number of buffers, whoever
 //      destroys: the calling thread (small arrays), one thread of a region (`single`), a team
 //      whose shares are not those of the writes, or a resize() that shrinks. A rank pops its
-//      own list only: buffers left on another one are allocated anew at every round.
+//      own list only: buffers left on another one are allocated anew at every round. Also with
+//      no phase at all: written by the calling thread, released by a team.
 //  10. The same loop, the array destroyed by each rank of a region in turn: the lists' own
 //      room stays bounded too. A pile once moved gives it back, or every rank that has
 //      destroyed an array keeps a pointer per buffer of it.
 //  11. The buffers' order (buffer_order.h), at one thread: an array compressed to a constant by
 //      the pass its writes trigger, or by the one between two regions, then written again, and
-//      an array built after another was destroyed, get the buffers in the order they were in.
+//      an array built after another was destroyed, get the buffers in the order they were in
+//      (the passes: not with the standard allocator, where malloc decides).
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -104,7 +106,7 @@
 #include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
 #include "chunk/internal/deferred_op_pool.h"        // OpRegistry, CtxRegistry (case 7)
 
-#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order (case 11)
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order, pass_parks_buffers (case 11)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 
@@ -415,6 +417,35 @@ static void check_bounded_loop(const char* what, int arrays, int count, Release&
     expect(most <= bound, what, most, bound);
 }
 
+/// Case 9, no phase: @p count elements written by the calling thread and given to @p release,
+/// which a team runs, outside any region. No phase end puts the buffers back.
+template <typename Release>
+static void check_loop_without_phase(const char* what, int count, Release&& release)
+{
+    const long threads = CHUNK_PMP_MAX_THREADS;
+    long       written = 0;
+    long       most    = 0;
+    clear_all_reuse_lists();
+    for (long round = 0; round < 3 * (threads + 6); ++round)
+    {
+        {
+            Array<double> arr(count);
+            for (int i = 0; i < count; ++i)
+            {
+                arr[i] = 1.0 + i;
+            }
+            written = arr.written_chunk_count();
+            release(arr);
+        }
+        most = std::max(most, static_cast<long>(Manager::reuse_pool_blocks()));
+    }
+    // std-alloc: nobody owns a buffer, every rank's list ends up with a round's worth.
+    const long rounds = build_config::use_fast_alloc ? 3 : threads + 3;
+    const long bound  = (rounds * written) + (2L * Manager::get_max_parked_buffers(0U));
+    expect(most <= bound, what, most, bound);
+    clear_all_reuse_lists();
+}
+
 static void check_bounded_loops()
 {
     if constexpr (parks_on_clear)
@@ -437,6 +468,10 @@ static void check_bounded_loops()
         check_bounded_loop(
             "loop: an array destroyed by one thread of a region", 1, large, [](Live& live)
             { pmp::team(pmp::Options{}, [&](pmp::Team& team) { team.single([&] { live.clear(); }); }); });
+        check_loop_without_phase("loop: no phase, an array destroyed by a team", large,
+                                 [](Array<double>&) { /* destroyed as is */ });
+        check_loop_without_phase("loop: no phase, an array shrunk by a team", large,
+                                 [](Array<double>& arr) { arr.resize(1); });
     }
 }
 
@@ -447,8 +482,9 @@ static void check_list_room()
     {
         const int  threads = CHUNK_PMP_MAX_THREADS;
         const auto csz     = static_cast<int>(Array<double>(1).chunk_size());
-        const int  count   = 20000 * csz;
-        long       written = 0;
+        // Not a multiple of the ranks: the remainder of the division stays on the pile's list.
+        const int count   = ((5000 * threads) + (threads / 2)) * csz;
+        long      written = 0;
         clear_all_reuse_lists();
         for (int round = 0; round < std::min(threads, 12) + 1; ++round)
         {
@@ -483,12 +519,15 @@ static void check_buffer_order(const char* size, long chunks, double constant)
     const auto csz   = static_cast<long>(Array<double>(1).chunk_size());
     const long count = chunks * csz;
 
-    const auto report = [&](const char* what, const BufferOrder& order)
+    const auto report = [&](const char* what, const BufferOrder& order, bool parked)
     {
         println("[{}]      buffer order, {} array, constant {}, {}: {} pairs kept, {} reversed, of {}", variant_name(),
                 size, constant, what, order.kept, order.reversed, chunks - 1);
-        expect(buffers_in_order(order, chunks - 1), "buffers taken back in the order they were in", order.kept,
-               chunks - 1);
+        if (parked)
+        {
+            expect(buffers_in_order(order, chunks - 1), "buffers taken back in the order they were in", order.kept,
+                   chunks - 1);
+        }
     };
 
     std::vector<const void*> before;
@@ -503,12 +542,12 @@ static void check_buffer_order(const char* size, long chunks, double constant)
                arr.written_chunk_count(), 0);
         materialise_all(arr, count);
         const auto after = chunk_buffers(arr, chunks);
-        report("compressed", compare_buffer_order(before, after));
+        report("compressed", compare_buffer_order(before, after), pass_parks_buffers);
         before = after;
     }
     Array<double> next(static_cast<int>(count));
     materialise_all(next, count);
-    report("destroyed", compare_buffer_order(before, chunk_buffers(next, chunks)));
+    report("destroyed", compare_buffer_order(before, chunk_buffers(next, chunks)), true);
 }
 
 /// Case 11. Under the floor of the list a write's pass waits for, then far above it.
