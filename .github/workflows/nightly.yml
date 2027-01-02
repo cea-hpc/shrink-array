@@ -93,8 +93,9 @@ jobs:
         run: |
           cmake --build build --config Release
           cmake --build build --config Release --target check_build
+      # Not the docs label: as in ci.yml's Windows job.
       - name: Tests
-        run: ctest --test-dir build -C Release -j 3 --timeout 900 --output-on-failure
+        run: ctest --test-dir build -C Release -LE docs -j 3 --timeout 900 --output-on-failure
 
   # ThreadSanitizer on AArch64. No vm.mmap_rnd_bits sysctl here: the
   # address-space randomisation TSan refuses is the x86-64 runners' (ci.yml);

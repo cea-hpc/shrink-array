@@ -394,8 +394,10 @@ jobs:
           cmake -S . -B build -A x64 -DCHUNK_THREADS=std -DCHUNK_STATIC_SIZES=256 -DCHUNK_BUILD_DYN=OFF
       - name: Build (Release)
         run: cmake --build build --config Release
+      # Not the docs label: the image's Doxygen (Strawberry Perl's) has no working dot, and
+      # the Source checks job builds the documentation.
       - name: Tests of the examples and of the benchmark
-        run: ctest --test-dir build -C Release -j 2 --timeout 600 --output-on-failure
+        run: ctest --test-dir build -C Release -LE docs -j 2 --timeout 600 --output-on-failure
       # One prefix per configuration: the libraries have the same names in both.
       - name: Install the libraries, Release and Debug
         run: |
