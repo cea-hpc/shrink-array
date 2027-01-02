@@ -635,6 +635,7 @@ void zero_or_value::Array<T, IntType>::clear_core()
                               }
                           });
                   });
+        internal::rehome_after_team<Chunk<T>>(chunk_count_ > internal::teardown_team_min_chunks);
     }
 
     this->set_element_count(0);
@@ -1055,6 +1056,7 @@ void zero_or_value::Array<T, IntType>::release_chunk_range(int first, int last)
                     }
                 }
             });
+        internal::rehome_after_team<Chunk<T>>(!alone);
     }
 }
 

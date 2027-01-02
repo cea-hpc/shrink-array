@@ -223,7 +223,8 @@ flowchart LR
   owns its slab. A thread that destroys or shrinks an array alone, outside a region (OpenMP builds),
   puts it there at once. Elsewhere a rank touches its own list only: the buffers parked away from
   their owner are counted, and the first phase end past the budget moves them
-  (`ReusePools::rehome_parked()`).
+  (`ReusePools::rehome_parked()`). So does the release itself when a team made it outside a region,
+  once they are more than a quarter of the buffers parked: a program may open no phase.
 - **Candidates**: a write that turns an element into a compressible constant queues the chunk
   once (an atomic flag per chunk) in the rank's candidate list. A list that grows past its
   threshold makes its rank run a pass on its slow path; the phase end runs the rest.

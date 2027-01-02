@@ -47,6 +47,10 @@ extern void shutdown_runtime();
  *          its single allocator (delete_chunk_allocator()).
  * @note Pair it with Runtime::shutdown(). Both are optional: the process can
  *       simply exit.
+ * @note The program may go on using the library afterwards, and call it again:
+ *       the buffers that the destroyed arrays parked have gone back to the
+ *       allocator (while another array is alive too), and the next array
+ *       allocates as the first one did.
  * @note While an array is alive (typically a global one, destroyed after main)
  *       this only empties the free lists, and Runtime::shutdown(),
  *       delete_list_block_chunk_free_itself() and delete_chunk_allocator() do

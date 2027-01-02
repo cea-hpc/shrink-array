@@ -221,7 +221,23 @@ else()
 endif()
 set(CHUNK_OPT_FORCE_DEFER_EVERY ${CHUNK_FORCE_DEFER_EVERY})
 set(CHUNK_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-configure_file(public/chunk/build_options.h.in ${CHUNK_GENERATED_INCLUDE_DIR}/chunk/build_options.h @ONLY)
+get_property(_chunk_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+if (_chunk_multi_config AND NOT DEFINED CHUNK_DEBUG)
+  # One header per configuration, the debug checks on in Debug's: the install takes the
+  # header of the configuration installed (one per prefix).
+  foreach(_config IN LISTS CMAKE_CONFIGURATION_TYPES)
+    string(TOUPPER "${_config}" _config_upper)
+    set(CHUNK_OPT_DEBUG 0)
+    if (_config_upper STREQUAL "DEBUG")
+      set(CHUNK_OPT_DEBUG 1)
+    endif()
+    configure_file(public/chunk/build_options.h.in ${CHUNK_GENERATED_INCLUDE_DIR}/${_config}/chunk/build_options.h @ONLY)
+  endforeach()
+  string(APPEND CHUNK_GENERATED_INCLUDE_DIR "/$<CONFIG>")
+else()
+  configure_file(public/chunk/build_options.h.in ${CHUNK_GENERATED_INCLUDE_DIR}/chunk/build_options.h @ONLY)
+endif()
+set(CHUNK_GENERATED_INCLUDE_DIR ${CHUNK_GENERATED_INCLUDE_DIR} PARENT_SCOPE) # examples/validation
 
 option(CHUNK_NO_IPA_ICF "Disable -fipa-icf (deferred pool aliasing diagnosis)" OFF)
 if (CHUNK_NO_IPA_ICF AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -659,11 +675,10 @@ function(chunk_add_variant target_name variant_define size is_dyn)
     target_compile_definitions(${target_name} PUBLIC CHUNK_DYNAMIC)
   elseif (NOT "${size}" STREQUAL "")
     target_compile_definitions(${target_name} PUBLIC CHUNK_SIZE=${size})
-  elseif (DEFINED CHUNK_SIZE)
-    # No size of its own (chunk, chunk_vector): built at the -DCHUNK_SIZE the
-    # top level adds to every TU of this tree, which an installed consumer
-    # does not see -- it compiled the headers at the default 64 against a
-    # library built at another size. Carried as a usage requirement.
+  elseif (NOT "${CHUNK_SIZE}" STREQUAL "")
+    # No size of its own (chunk, chunk_vector): -DCHUNK_SIZE's, which an installed
+    # consumer must see too -- it compiled the headers at the default 64
+    # against a library built at another size. Carried as a usage requirement.
     target_compile_definitions(${target_name} PUBLIC CHUNK_SIZE=${CHUNK_SIZE})
   endif()
 

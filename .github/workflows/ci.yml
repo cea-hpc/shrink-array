@@ -368,6 +368,8 @@ jobs:
           [ "$(find "$RUNNER_TEMP/consumer-prefix" -type f | wc -l)" = 1 ]
       - name: The caller's CMAKE_CXX_FLAGS_<CONFIG> reach the compiler
         run: scripts/check_caller_flags.sh
+      - name: The configuration of a multi-config generator, and CHUNK_SIZE
+        run: scripts/check_build_config.sh
 
   # The std backend runs its own threads (std::jthread team, thread-rank registry,
   # the TBB adaptor on top): ThreadSanitizer sees those as it does not see OpenMP's.

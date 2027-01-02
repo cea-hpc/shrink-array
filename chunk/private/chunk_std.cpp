@@ -15,6 +15,7 @@
  */
 
 #include <array>   // g_chunk_stats (CHUNK_STATS only)
+#include <atomic>  // std::atomic_flag (CHUNK_STATS only)
 #include <cstddef> // std::size_t
 #include <cstdio>  // std::fprintf (teardown_outside_region)
 
@@ -37,6 +38,18 @@ namespace shrink_array
 // bumps its own cache-line-aligned slot on the hot path (no atomics); the
 // end-of-run report reduces over threads. See chunk_stats.h.
 std::array<std::array<ChunkStatsThr, CHUNK_STATS_MAX_THR>, chunk_stats_n_variant> g_chunk_stats;
+
+void note_stats_rank_beyond_table(int rank) noexcept
+{
+    static std::atomic_flag said;
+    if (!said.test_and_set(std::memory_order_relaxed))
+    {
+        std::fprintf(stderr,
+                     "shrink_array: CHUNK_STATS counts %d ranks and rank %d is in use: its counts go to rank 0's "
+                     "slot and the figures are approximate (rebuild with -DCHUNK_STATS_MAX_THR=<n>)\n",
+                     CHUNK_STATS_MAX_THR, rank);
+    }
+}
 #endif
 
 // No #ifdef _OPENMP here. The bodies below are members of
@@ -66,6 +79,15 @@ void ChunkPoolParallelInterface<true, Registry>::load_balance_reuse_list()
 template <typename Registry>
 void ChunkPoolParallelInterface<true, Registry>::clear_all_reuse_lists()
 {
+    // The fast allocator's parked buffers go back to their slabs first, and the emptied
+    // slabs to the system (trim_reuse_pools(), shrink_to_fit()'s path): the screen below
+    // only forgets them there, which is right at the exit of the process and a leak of
+    // every buffer parked in a program that goes on using the library. Here and not in
+    // release_chunk_pools(): the free function calls this verb alone while an array is alive.
+    if constexpr (build_config::use_fast_alloc)
+    {
+        (void)Singleton<Registry>::get_ref().trim_reuse_pools(0);
+    }
     auto& type_registry = Singleton<Registry>::get_ref();
     type_registry.clear_reuse_list();
 }
