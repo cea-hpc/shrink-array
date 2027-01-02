@@ -484,7 +484,7 @@ class SlabArena
      * @param rank Rank asking (TCSlab::owner_rank), -1 if none: a slab a
      *        re-chunk recycled (recycle_batch) is taken first from this rank's
      *        list, then from the others', before the free list and the cursor.
-     * @return Never null: a failed mmap aborts.
+     * @return Never null: a failed mmap aborts, once grow() has asked for no more than the slab.
      * @details Prefers an exactly-@p size slab from the free list, falls back to
      *          bumping the cursor, and grows the reservation if that does not
      *          fit.
@@ -667,6 +667,8 @@ class SlabArena
     /// @brief Map a fresh reservation and restart the bump cursor in it.
     /// @param min_bytes Lower bound for the new region; larger than
     ///        #reservation_chunk_ rounds up to a 2 MiB multiple.
+    /// @details A reservation the system refuses is asked for again, half as large each time,
+    ///          down to @p min_bytes; refused there too, it is fatal.
     /// @warning Abandons the tail of the current region. @see SlabArena
     void grow(std::size_t min_bytes);
 

@@ -619,13 +619,23 @@ inline void* SlabArena::pop_recycled(std::size_t size, int rank) noexcept
 
 inline void SlabArena::grow(std::size_t min_bytes)
 {
-    std::size_t want = reservation_chunk_;
-    if (min_bytes > want)
-    {
-        want = align_up(min_bytes, static_cast<std::size_t>(1) << 21U); // round to 2 MiB
-    }
+    const std::size_t least = align_up(min_bytes, static_cast<std::size_t>(1) << 21U); // round to 2 MiB
+    std::size_t       want  = min_bytes > reservation_chunk_ ? least : reservation_chunk_;
 
-    void* const base = os::map_pages(want);
+    void* base = os::map_pages(want);
+    // Refused (RLIMIT_AS, strict overcommit): the reservation is a convenience, the slab is not.
+    // Halved down to what the slab needs. Not remembered: the next region asks for a whole one.
+    while (base == nullptr && want > least)
+    {
+        const std::size_t refused = want;
+        want                      = std::max(least, align_up(want / 2, static_cast<std::size_t>(1) << 21U));
+        if (want >= refused) // a reservation under 4 MiB: the rounding gives it back
+        {
+            want = least;
+        }
+        CHUNK_LOG(debug, arena, "{}: mmap of {} bytes refused, {} asked for", name_, refused, want);
+        base = os::map_pages(want);
+    }
     if (base == nullptr)
     {
         const int err = errno;
