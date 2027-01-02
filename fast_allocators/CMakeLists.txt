@@ -173,6 +173,11 @@ if (ALLOCATORS_STD_THREADS)
   find_package(Threads REQUIRED)
   target_link_libraries(fast_allocators PUBLIC Threads::Threads)
 endif ()
+# MSVC: the Debug libraries have no checked iterators (the root CMakeLists.txt). PUBLIC:
+# a program that links them has none either, or the headers' containers would differ.
+if (MSVC)
+  target_compile_definitions(fast_allocators PUBLIC $<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>)
+endif ()
 
 include(GNUInstallDirs)
 

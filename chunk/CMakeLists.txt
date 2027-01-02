@@ -663,6 +663,9 @@ function(chunk_add_variant target_name variant_define size is_dyn)
     # stays on the include path. Installed below.
     target_include_directories(${target_name}
             PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/fast_allocators/public>)
+    if (MSVC) # as fast_allocators publishes it in the other builds
+      target_compile_definitions(${target_name} PUBLIC $<$<CONFIG:Debug>:_ITERATOR_DEBUG_LEVEL=0>)
+    endif ()
   else()
     target_link_libraries(${target_name} PUBLIC fast_allocators::fast_allocators)
   endif()
