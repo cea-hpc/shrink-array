@@ -54,6 +54,7 @@
 #include "chunk/internal/chunk_size_policy.h"        // ActiveSizePolicy, ChunkElems (scan_elems)
 #include "chunk/internal/array_chunk_dirty_bitset.h" // DirtyBitsetSupport
 #include "chunk/internal/array_chunk_for.h"          // ArrayKey (registry_key)
+#include "chunk/internal/instance_serial.h"          // InstanceSerial (instance_serial_)
 #include "chunk/internal/parallel_storage_init.h"    // NoInitAllocator (chunk_list_)
 
 namespace shrink_array
@@ -143,45 +144,6 @@ class SizeCell // NOSONAR(cpp:S3624): the cell is the unique_ptr's; a copy makes
     std::unique_ptr<std::atomic<long long>> cell_;
 };
 
-} // namespace internal
-
-namespace internal
-{
-/// @brief The next InstanceSerial (0 is never handed out).
-inline std::atomic<std::uint64_t> g_next_instance_serial{1};
-
-/**
- * @brief A number no other array object of the process ever had: tells an array
- *        from a later one built at the same address.
- * @details It names the OBJECT, not its contents: a copy or move construction
- *          takes a new number, an assignment (copy, move, swap, rechunk_to())
- *          leaves both numbers where they are.
- */
-class InstanceSerial // NOSONAR(cpp:S3624): a number, no resource
-{
-  public:
-    InstanceSerial() noexcept : value_(g_next_instance_serial.fetch_add(1, std::memory_order_relaxed)) {}
-    InstanceSerial(const InstanceSerial& /*other*/) noexcept : InstanceSerial() {}
-    InstanceSerial(InstanceSerial&& /*other*/) noexcept : InstanceSerial() {}
-    InstanceSerial& operator=(const InstanceSerial& /*other*/) noexcept // NOLINT(cert-oop54-cpp): nothing to copy
-    {
-        return *this;
-    }
-    InstanceSerial& operator=(InstanceSerial&& /*other*/) noexcept
-    {
-        return *this;
-    }
-    ~InstanceSerial() = default;
-
-    /// @brief The number.
-    [[nodiscard]] std::uint64_t value() const noexcept
-    {
-        return value_;
-    }
-
-  private:
-    std::uint64_t value_;
-};
 } // namespace internal
 
 /// @brief The index-type-independent part of a chunked array of ChunkT (see the file comment).

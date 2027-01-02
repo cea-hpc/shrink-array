@@ -30,7 +30,9 @@ library's machinery; they must not appear in a header's section.
 
 4. Documentation: docs/api.md and docs/api_fr.md name every name of the list (its
    last component), and each call their tables show is in the list, but for
-   NOT_OURS. The section of the former names is left out.
+   NOT_OURS. The section of the former names is left out. The headers under
+   OWN_PAGE (the GPU arrays) are experimental: the API pages name each header,
+   not each of its names -- which still count as public for the calls of the tables.
 
 Usage: scripts/check_public_api.py [repo root]   (exit 1 on a failure)
 """
@@ -58,8 +60,12 @@ FORMER_NAMES = re.compile(r"^## (?:Names changed|Noms chang)", re.M)
 CODE_SPAN = re.compile(r"`([^`]+)`")
 CALL = re.compile(r"([A-Za-z_][\w:]*)\s*(?:<[^()]*?>)?\(")
 # Calls in the tables that are the language's, the standard library's or a parameter's.
-NOT_OURS = {"operator", "sizeof", "double", "a", "op", "f"}
-NOT_OURS_PREFIXES = ("std::", "omp_")
+# b, c, on_uniform, on_elem: parameters of the device tables; data(): the caller's container.
+NOT_OURS = {"operator", "sizeof", "double", "a", "op", "f", "b", "c", "on_uniform", "on_elem", "data"}
+# md::: chunk/device/kokkos_mdspan*.h, experimental and not in public_api.txt.
+NOT_OURS_PREFIXES = ("std::", "omp_", "md::")
+# Experimental until 1.0 (public_api.txt): the API pages name the header.
+OWN_PAGE = ("chunk/device/",)
 
 
 def parse(path):
@@ -112,10 +118,11 @@ def reachable_words(root, header, cache):
     return words
 
 
-def check_doc(rel, text, names):
-    """The disagreements of the API page @p text with the public @p names."""
+def check_doc(rel, text, names, callable_names):
+    """The disagreements of the API page @p text with the public names: every one of
+    @p names is mentioned, every call of a table is one of @p callable_names."""
     bad, words, in_code = [], set(), False
-    last = {n.split("::")[-1] for n in names}
+    last = {n.split("::")[-1] for n in callable_names}
     former = FORMER_NAMES.search(text)
     for n, line in enumerate(text[:former.start() if former else len(text)].splitlines(), 1):
         if line.startswith("```"):
@@ -140,11 +147,15 @@ def main() -> int:
     bad = []
 
     on_disk = {"chunk/" + p.name for p in (root / "chunk/public/chunk").glob("*.h")}
+    # chunk/device/: the GPU arrays. Only the headers public_api.txt lists are the interface
+    # there (the per-variant names); the others are the implementation, experimental.
+    device_on_disk = {"chunk/device/" + p.name for p in (root / "chunk/public/chunk/device").glob("*.h")}
     listed = set(sections)
     for h in sorted(on_disk - listed):
         bad.append("%s: a public header (outside internal/) that public_api.txt does not list" % h)
-    for h in sorted(listed - on_disk):
+    for h in sorted(listed - on_disk - device_on_disk):
         bad.append("%s: listed in public_api.txt, but not a header of chunk/public/chunk/" % h)
+    on_disk |= device_on_disk & listed
 
     cache = {}
     for header in sorted(listed & on_disk):
@@ -156,9 +167,13 @@ def main() -> int:
             elif last not in words:
                 bad.append("%s: %s is not declared there any more" % (header, name))
 
-    names = {n for section in sections.values() for n in section}
+    every = {n for section in sections.values() for n in section}
+    own_page = sorted(h for h in sections if h.startswith(OWN_PAGE))
+    names = {n for h, section in sections.items() if h not in own_page for n in section}
     for rel in API_DOCS:
-        bad += check_doc(rel, (root / rel).read_text(encoding="utf-8"), names)
+        text = (root / rel).read_text(encoding="utf-8")
+        bad += check_doc(rel, text, names, every)
+        bad += ["%s: %s is not mentioned" % (rel, h) for h in own_page if h not in text]
 
     examples = root / "examples"
     for path in sorted(examples.rglob("*")):

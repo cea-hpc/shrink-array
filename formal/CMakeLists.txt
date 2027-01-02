@@ -24,7 +24,8 @@ if(CMAKE_C_COMPILER)
     # the system cc. gcc 15.2's lto1 died on motif_offset.c there with an
     # internal compiler error ("resolution sub id ... not in object file").
     set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
-    set(_formal_models writer_compressor compressor_flush reader_reclaim motif_offset range_edges queue_handback optimistic_read)
+    set(_formal_models writer_compressor compressor_flush reader_reclaim motif_offset range_edges queue_handback optimistic_read
+                        device_claim)
     foreach(_m IN LISTS _formal_models)
         add_executable(formal_native_${_m} ${_m}.c)
         target_compile_definitions(formal_native_${_m} PRIVATE NATIVE SHAPE_SYMMETRIC)
@@ -69,6 +70,17 @@ if(CMAKE_C_COMPILER)
                          ${CMAKE_CURRENT_SOURCE_DIR}/run_native.sh $<TARGET_FILE:${_t}>)
         set_property(TEST ${_t} PROPERTY LABELS formal)
     endforeach()
+    # device_claim over a phase of two kernels, arena 0: every write appended or failed, the
+    # second kernel's writes kept over them (Array::keep_late, the vote after an append).
+    add_executable(formal_native_device_claim_two_kernels device_claim.c)
+    target_compile_definitions(formal_native_device_claim_two_kernels PRIVATE NATIVE TWO_KERNELS ARENA=0)
+    target_compile_options(formal_native_device_claim_two_kernels PRIVATE -UNDEBUG)
+    set_target_properties(formal_native_device_claim_two_kernels PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_link_libraries(formal_native_device_claim_two_kernels PRIVATE Threads::Threads)
+    add_test(NAME formal_native_device_claim_two_kernels
+             COMMAND ${CMAKE_COMMAND} -E env SHRINK_FORMAL_RUNS=300
+                     ${CMAKE_CURRENT_SOURCE_DIR}/run_native.sh $<TARGET_FILE:formal_native_device_claim_two_kernels>)
+    set_property(TEST formal_native_device_claim_two_kernels PROPERTY LABELS formal)
 else()
     message(STATUS "formal/: no C compiler, the native model tests are not registered")
 endif()
