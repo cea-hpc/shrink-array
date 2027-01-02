@@ -16,9 +16,6 @@
 
 #pragma once
 
-#include <complex>     // std::complex
-#include <type_traits> // std::is_same_v
-
 namespace shrink_array
 {
 

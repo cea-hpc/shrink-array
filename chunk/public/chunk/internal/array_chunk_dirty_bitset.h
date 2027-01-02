@@ -45,7 +45,6 @@
 #include <utility> // std::swap
 
 #include "chunk/config.h"                         // build_config::threaded
-#include "chunk/internal/array_chunk_for.h"       // ArrayKey (clear_all_dirty_bitsets)
 #include "chunk/internal/parallel_storage_init.h" // NoInitVector, make_filled: the words built by a team
 
 namespace shrink_array

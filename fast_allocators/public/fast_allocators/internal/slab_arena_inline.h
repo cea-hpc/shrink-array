@@ -32,6 +32,7 @@
 
 #include "fast_allocators/internal/os_memory.h" // os::map_pages, os::discard_pages, os::resident_bytes
 #include "fast_allocators/slab_arena.h"         // the class these bodies belong to
+#include "fast_allocators/internal/fatal.h"     // FAST_ALLOC_FATAL
 
 namespace fast_alloc
 {

@@ -17,7 +17,6 @@
 #pragma once
 
 #include <algorithm>   // std::min, std::copy_n, std::ranges::fill (the resize copy)
-#include <cstdlib>     // std::abort (debug stubs)
 #include <iostream>    // std::cerr (debug stubs)
 #include <memory>      // std::unique_ptr, std::shared_ptr, std::addressof (operator=: operator& is deleted)
 #include <type_traits> // std::is_same_v
@@ -29,21 +28,17 @@
 
 #include "chunk/vendor/ankerl/unordered_dense.h" // zero_any::PointerMap::big
 
-#include "chunk/config.h"                     // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
-#include "chunk/internal/chunk_traits.h"      // ChunkTraits<ChunkT>::ManagerType (ProxyImpl)
-#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_thread_alloc_key
-#include "chunk/internal/const_slot.h"        // ConstSlot (const_slots)
+#include "chunk/config.h"                // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
+#include "chunk/internal/chunk_traits.h" // ChunkTraits<ChunkT>::ManagerType (ProxyImpl)
+#include "chunk/internal/const_slot.h"   // ConstSlot (const_slots)
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment
 #include "chunk/internal/crtp_support.h"                // CRTPSupport
 #include "chunk/internal/in_t.h"                        // InT<T>
-#include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/second_value_registry.h"       // SecondValueRef
 #include "chunk/internal/chunk_tuples.h"                // ZeroAnyCompOf
 #include "chunk/internal/proxy_base.h"                  // ProxyBase
 #include "chunk/internal/second_value_proxy_base.h"     // SecondValueProxyBase
-#include "chunk/internal/dependent_false.h"             // dependent_false_v (wrong-type branches)
 #include "chunk/internal/stable_table.h"                // StableTable: the outer per-array tables
-#include "chunk/internal/cold_path_lock.h"              // registry_mutex (zero_any::PointerMap)
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/compress_only_filter.h"        // CompressOnlyFilter: compress_only_filters
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, resize_filled, for_each_chunk

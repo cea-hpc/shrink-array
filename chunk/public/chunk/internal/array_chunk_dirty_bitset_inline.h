@@ -21,6 +21,7 @@
 #include <utility> // std::move
 
 #include "chunk/internal/array_chunk_dirty_bitset.h" // the class these bodies belong to
+#include "chunk/internal/array_chunk_for.h"          // ArrayKey
 
 namespace shrink_array
 {

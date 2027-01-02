@@ -18,26 +18,23 @@
 
 #include <atomic>   // std::atomic, std::memory_order_release
 #include <concepts> // std::assignable_from
-#include <cstddef>  // std::size_t
 #include <ostream>  // std::ostream
 
-#include "chunk/bit.h"                      // is_bool_like_v: bool and Bit share the bool path
-#include "chunk/internal/in_t.h"            // InT<T>
-#include "chunk/config.h"                   // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
-#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/crtp_support.h"    // CRTPSupport
-#include "chunk/internal/pmp_chunk.h"       // get_thr_rank_fast
+#include "chunk/bit.h"                   // is_bool_like_v: bool and Bit share the bool path
+#include "chunk/internal/in_t.h"         // InT<T>
+#include "chunk/config.h"                // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
+#include "chunk/internal/crtp_support.h" // CRTPSupport
 #include "chunk/internal/zero_or_value_pointer_map.h"   // zero_or_value::PointerMap
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment
-#include "chunk/internal/chunk_size_policy.h"           // set_thread_chunk_size
 #include "chunk/internal/chunk_tuples.h"                // CandidateList
 
 #include "chunk/internal/zero_or_value_candidate_list_check.h" // zero_or_value_missing_candidate_list
 #include "chunk/internal/proxy_base.h"                         // ProxyBase
 #include "chunk/internal/second_value_proxy_base.h"            // SecondValueProxyBase
 #include "chunk/internal/chunk_stats.h" // inc_chunk_write<> in the bodies (a dependent call the include tools cannot attribute)
-#include "chunk/internal/immortal.h"          // Immortal / LazyImmortal: statics safe for global arrays
-#include "chunk/internal/second_value_info.h" // SecondValueInfo (ArrayInfo)
+#include "chunk/internal/immortal.h"            // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/second_value_info.h"   // SecondValueInfo (ArrayInfo)
+#include "chunk/internal/conditional_counter.h" // CounterValueT (the bodies)
 
 // compression_manager.h (CompressionManagerType) comes unconditionally through proxy_base.h.
 

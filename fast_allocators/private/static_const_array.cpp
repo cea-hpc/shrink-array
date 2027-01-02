@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-#include <cstdlib> // size_t
+#include <cstddef> // size_t
 #include <set>     // the registry of allocator instances, filled in serial builds only
 #include <tuple>   // std::apply (the ladder report)
 

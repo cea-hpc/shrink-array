@@ -24,7 +24,6 @@
 #include <array>         // std::array (the residual's sample)
 #include <iostream>      // std::cout (print_type_name)
 #include <string_view>   // std::string_view (the residual's kind)
-#include <string>        // the type name in print_type_name
 #include <type_traits>   // std::remove_reference_t
 #include <utility>       // std::pair (the clear() summary)
 #include <vector>        // std::vector
@@ -33,7 +32,6 @@
 #include <ratio>         // std::milli
 #include <unordered_set> // std::unordered_set
 
-#include "fast_allocators/internal/format_lib.h"        // fmtlib::format (print_type_name)
 #include "chunk/phases.h"                               // compress_all
 #include "chunk/zero_any_array.h"                       // zero_any::ArrayImpl, the class these bodies belong to
 #include "chunk/internal/type_state_registry.h"         // TypeStateRegistry::ensure_manager
@@ -44,7 +42,6 @@
 #include "chunk/internal/chunk_stats_printer.h"         // print_formatted_chunk_stats
 #include "chunk/internal/type_state.h"                  // TypeState: per-size free lists, candidate filter
 #include "chunk/internal/pmp_chunk.h"                   // CHUNK_PMP_*, pmp loops
-#include "chunk/internal/singleton.h"                   // Singleton<TypeStateRegistry>::get_ref
 #include "chunk/internal/type_name.h"                   // type_name<T>
 #include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/read_reclaim.h"                // read_reclaim::PassScope (drain_own_candidates)

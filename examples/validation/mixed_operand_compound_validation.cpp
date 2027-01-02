@@ -35,8 +35,7 @@
 // EXIT STATUS: 0 when both runs follow that rule, 1 otherwise; the deferred run
 // is skipped (noted) outside OpenMP builds and in those without the hook.
 
-#include <type_traits> // std::declval
-#include <utility>     // std::as_const, std::forward
+#include <utility> // std::as_const, std::declval, std::forward
 
 #include "chunk/runtime.h"             // Runtime::init
 #include "chunk/internal/zero_chunk.h" // release_chunk_pools

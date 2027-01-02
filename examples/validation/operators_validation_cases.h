@@ -85,7 +85,6 @@
     #include "chunk/pattern_array.h" // pattern::Array
 #endif
 #include "chunk/config.h"                               // chunk_config::use_zero*
-#include "chunk/runtime.h"                              // Runtime::init
 #include "chunk/internal/type_name.h"                   // type_name<T>()
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment, IsCleanShiftOp
 #include "chunk/print.h"                                // shrink_array::println

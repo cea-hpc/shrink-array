@@ -22,6 +22,9 @@
 
 #include "fast_allocators/internal/format_lib.h"      // fmtlib::format_to_n (report_key_not_found)
 #include "chunk/internal/zero_or_value_pointer_map.h" // the class these bodies belong to
+#include "chunk/internal/invariant_check.h"           // CHUNK_INVARIANT_FAILED
+#include "chunk/log.h"                                // CHUNK_LOG, logging
+#include "chunk/internal/pmp_chunk.h"                 // CHUNK_PMP_IN_PARALLEL_REGION, CHUNK_PMP_THREAD_RANK
 
 namespace shrink_array
 {

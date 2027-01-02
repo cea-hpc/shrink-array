@@ -21,7 +21,6 @@
 #include <thread>          // std::this_thread::yield (replay_retry)
 #include <type_traits>     // std::remove_cvref_t
 #include <utility>         // std::move, std::cmp_greater_equal
-#include <vector>          // the per-chunk "queued" flags
 #include <exception>       // std::exception (zero_any::PointerMap::erase)
 #include <algorithm>       // std::min, std::ranges::fill
 #include <cstddef>         // std::size_t
@@ -32,18 +31,19 @@
 #include "chunk/config.h"                      // build_config::any_check, build_config::chunk_dynamic
 #include "chunk/internal/pmp_chunk.h"          // get_thr_rank_fast
 #include "chunk/internal/arithmetic_context.h" // ArithmeticAffectationContext
-#include "chunk/internal/array_chunk_for.h"    // ArrayKey (ptr_on_array_ reads the array)
 #include "chunk/internal/concept_is_clean_assignment.h" // BaseT
 #include "chunk/internal/deferred_op_pool.h"            // pool_new_ctx
 #include "chunk/internal/bad_ptr_check.h"               // CHUNK_CHECK_VALUES_PTR (check builds)
 #include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/chunk_stats.h"                 // inc_chunk_* (CHUNK_STATS)
-#include "chunk/internal/relaxed_element.h"             // store_element_relaxed (the deferred replay)
+#include "chunk/internal/relaxed_element.h"             // modify_element, store_parts_relaxed (the deferred replay)
 #include "chunk/internal/chunk_size_policy.h"           // DynChunkSizeGuard, set_thread_chunk_size
 #include "chunk/internal/read_reclaim.h" // read_reclaim::PassScope (perform_compression / compress in a region)
 #include "chunk/internal/parallel_storage_init.h" // make_filled, resize_filled, for_each_chunk
 #include "chunk/log.h"                            // CHUNK_LOG, CHUNK_LOG_ALWAYS
 #include "chunk/internal/same_value.h"            // same_value
+#include "chunk/internal/dependent_false.h"       // dependent_false_v
+#include "chunk/internal/cold_path_lock.h"        // RegistryReadLock, RegistryWriteLock, registry_mutex
 
 /**
  * @file zero_any_proxy_inline.h

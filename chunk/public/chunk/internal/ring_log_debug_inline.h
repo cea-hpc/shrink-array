@@ -15,7 +15,8 @@
  */
 
 #pragma once
-#include "chunk/internal/ring_log_debug.h" // the class these bodies belong to
+#include "chunk/internal/ring_log_debug.h"  // the class these bodies belong to
+#include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
 
 namespace shrink_array
 {

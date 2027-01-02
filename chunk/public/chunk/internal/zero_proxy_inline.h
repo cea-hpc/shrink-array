@@ -33,6 +33,7 @@
 #include "chunk/log.h"                      // CHUNK_LOG, CHUNK_LOG_ALWAYS
 #include "chunk/internal/same_value.h"      // same_value
 #include "chunk/internal/test_hooks.h"      // TEST KNOB: test_hooks::maybe_read_delay
+#include "chunk/internal/chunk_stats.h"     // inc_chunk_read, inc_chunk_write
 
 namespace shrink_array
 {

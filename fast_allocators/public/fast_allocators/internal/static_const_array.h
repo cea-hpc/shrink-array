@@ -51,12 +51,8 @@
 #include <mutex>   // std::mutex (ladder_mutex)
 #include <tuple>   // std::tuple, std::get, std::apply (the ladder)
 
-#include "fast_allocators/internal/raw_memory.h"  // load_from_bytes, store_to_bytes
-#include "fast_allocators/internal/svalloc.h"     // fast_alloc::alignment, svalloc, svfree (past the ladder)
-#include "fast_allocators/internal/pmp_runtime.h" // pmp::max_threads, pmp::thread_rank, pmp::in_parallel
 
-#include "fast_allocators/internal/alloc_config.h" // alloc_config::use_std_alloc
-#include "fast_allocators/tc_allocator.h"          // TCTypeAllocatorEBC
+#include "fast_allocators/tc_allocator.h" // TCTypeAllocatorEBC
 
 namespace fast_alloc
 {

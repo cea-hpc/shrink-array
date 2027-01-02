@@ -25,7 +25,6 @@
 #include <chrono>  // std::chrono::steady_clock (the per-phase cost of the rare side)
 
 #include "chunk/config.h"                   // chunk_config::asymmetric_dekker, chunk_config::ring_log_debug
-#include "chunk/internal/pmp_chunk.h"       // CHUNK_PMP_THREAD_CAPACITY
 #include "chunk/internal/ring_log_debug.h"  // ring_log, get_tid
 #include "chunk/internal/immortal.h"        // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/isolated.h"        // IsolatedAtomic: the Dekker flags and counters

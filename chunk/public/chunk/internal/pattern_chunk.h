@@ -43,8 +43,7 @@
 #include "chunk/internal/relaxed_element.h"       // load_element_acquire (the offset)
 #include "chunk/internal/second_value_registry.h" // SecondValueTraits (the slot type), SecondValueRef
 #include "chunk/internal/const_slot.h"            // ConstSlot::motif
-#include "chunk/internal/chunk_stats.h"           // inc_chunk_compress, add_chunk_bytes_freed (CHUNK_STATS)
-#include "chunk/internal/chunk_size_policy.h"     // set_thread_chunk_size (the pass, dynamic builds)
+#include "chunk/internal/chunk_size_policy.h"     // ChunkElems
 #include "chunk/internal/zero_any_chunk.h"        // zero_any::ChunkImpl
 
 namespace shrink_array::pattern

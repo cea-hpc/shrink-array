@@ -45,7 +45,6 @@
  */
 
 #include <array>   // std::array (the value cycle)
-#include <format>  // std::format
 #include <string>  // std::string
 #include <utility> // std::move
 #include <vector>  // std::vector

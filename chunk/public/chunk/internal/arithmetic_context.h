@@ -20,7 +20,7 @@
 
 #include "chunk/internal/array_chunk_for.h"          // ArrayKey (ptr_on_array)
 #include "chunk/internal/in_t.h"                     // InT<T>: the operands
-#include "chunk/internal/deferred_lifecycle_check.h" // DEFERRED_LIFECYCLE sentinels
+#include "chunk/internal/deferred_lifecycle_check.h" // deferred_lifecycle::ctx_alive_magic, ctx_dead_magic
 
 namespace shrink_array
 {

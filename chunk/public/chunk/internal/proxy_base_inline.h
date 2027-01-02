@@ -38,7 +38,7 @@
 
 #include <atomic>          // std::atomic, std::memory_order
 #include <cstdint>         // uint32_t, uintptr_t (the ring_log payloads)
-#include <cstdlib>         // std::size_t
+#include <cstddef>         // std::size_t
 #include <source_location> // std::source_location
 #include <tuple>           // std::tuple_size_v, std::ignore
 #include <type_traits>     // std::remove_cvref_t, std::common_type_t, std::conditional_t
@@ -64,6 +64,7 @@
 #include "chunk/internal/same_value.h"                  // same_value
 #include "chunk/internal/exclusive_step.h"              // ExclusiveStep::check_write (check builds)
 #include "chunk/internal/array_users.h"                 // ArrayUsers: the ranks holding something of an array
+#include "chunk/internal/chunk_stats.h" // inc_chunk_gate_deferred, inc_chunk_mark_ok, inc_chunk_mark_refused
 
 namespace shrink_array
 {
