@@ -7,7 +7,7 @@ import time
 from PySide6.QtCore import QItemSelectionModel, QSettings, Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QFont, QKeySequence, QTextCursor
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QGroupBox, QHBoxLayout,
-                               QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QPlainTextEdit,
+                               QHeaderView, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QScrollArea, QSpinBox, QSplitter, QStyle, QSystemTrayIcon, QTabWidget,
                                QTableWidget, QTableWidgetItem, QToolButton, QVBoxLayout, QWidget)
 
@@ -27,7 +27,7 @@ from shrink_gui.tab_speedup_chart import SpeedupChart
 from shrink_gui.tab_summary import SummaryTab
 from shrink_gui.tooltips import Tooltips
 from shrink_gui.widgets import (DurationBox, LogView, OptionsForm, RowVisibleFormLayout, RunProgress, TLabel,
-                               VScrollArea)
+                               VScrollArea, ask)
 
 
 class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryTab, ChartTab, BenchChart, ErrorsTab,
@@ -54,6 +54,7 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
         self.offset = 0
         self.tail_busy = False
         self.list_busy = False
+        self.unfinished = []     # what closing the window would cut short: a function giving the text, each
         self.prev_status = None  # id -> status at the previous refresh (notifications)
         self.prev_errors = {}    # id -> errors at the previous refresh (first-error notice)
         self.build_info = {}     # arch suffix -> act_build_targets (the "Choisir…" lists)
@@ -527,6 +528,13 @@ class Main(MachinePanel, LaunchForm, RunActions, GitPanel, BuildsPanel, SummaryT
             self.keep_memory()
 
     def closeEvent(self, ev):
+        # The jobs of a submission go one call after the other, from this window: closed, it
+        # leaves those already submitted to do the whole campaign.
+        if self.unfinished and not self.remote.closed:
+            text = "\n\n".join(T(what()) for what in self.unfinished)
+            if ask(self, "Soumission en cours", text + "\n\n" + T("Fermer quand même ?")) != QMessageBox.Yes:
+                ev.ignore()
+                return
         self.save()
         self.t_list.stop()
         self.t_tail.stop()

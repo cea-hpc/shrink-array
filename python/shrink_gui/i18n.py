@@ -162,6 +162,7 @@ EN = {
     "inconnu (pas de squeue)": "unknown (no squeue)",
     "illisible (meta.json ou fichiers du run)": "unreadable (meta.json or the run's files)",
     "Soumission incomplète": "Incomplete submission",
+    "Soumission en cours": "Submission under way", "Fermer quand même ?": "Close anyway?",
     "terminé sans code (limite de temps ? voir le log)": "ended without a code (time limit? see the log)",
     # summary columns
     "échecs": "failures", "moyenne s": "mean s", "médiane s": "median s",
@@ -565,6 +566,12 @@ EN_RE = [(re.compile(a), b) for a, b in (
      r"prévue pour leur part\.\n\nLes arrêter \?$",
      r"\1 job(s) submitted out of \2, the next one is refused. Those would do the whole campaign in the time meant "
      r"for their share.\n\nStop them?"),
+    (r"^(\d+) job\(s\) soumis sur (\d+), les suivants partent de cette fenêtre\. Ceux-là feraient toute la "
+     r"campagne dans la durée prévue pour leur part\.$",
+     r"\1 job(s) submitted out of \2, the next ones are sent from this window. Those would do the whole campaign "
+     r"in the time meant for their share."),
+    (r"^arrêt des jobs d'une soumission incomplète, pas encore fait : ",
+     "stop of the jobs of an incomplete submission, not done yet: "),
     (r"^soumission incomplète, à arrêter à la main : ", "incomplete submission, to be stopped by hand: "),
     (r"^soumission incomplète, (\d+) job\(s\) arrêté\(s\) : ", r"incomplete submission, \1 job(s) stopped: "),
     (r"^(\S+(?: \S+)?) : pas de réponse après (\d+) s$", r"\1: no answer after \2 s"),

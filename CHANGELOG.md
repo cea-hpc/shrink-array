@@ -171,6 +171,8 @@ the tag's checksum to the recipe.
   failed stayed for good, and told the end of a run that was still going; "Récupérer" brings the
   outputs of every node of a job of several; a QoS without a time limit was ignored; `sinfo`'s
   columns, which are not aligned, were misread.
+- `shrink_gui`: closing the window while the jobs of a submission are still being sent, or stopped,
+  asks first; it left the jobs already submitted to do the whole campaign without a word.
 - `shrink_gui`, the window: "Reprendre ses options" and a replay of failures keep the duration;
   an answer of the machine just left is dropped, and a submission of several jobs stops there; an
   unclosed quote in an option is reported; a closed window makes no more calls.

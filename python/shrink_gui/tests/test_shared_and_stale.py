@@ -240,3 +240,74 @@ def test_a_call_whose_window_is_destroyed(qapp, capfd):
     shiboken6.delete(parent)
     qapp.processEvents()
     assert not got and "already deleted" not in capfd.readouterr().err
+
+
+def _answers(monkeypatch, *answers):
+    """The questions asked from here on, answered in turn."""
+    from PySide6.QtWidgets import QMessageBox
+    asked, todo = [], list(answers)
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda _p, _title, text, *a, **k: (asked.append(text), todo.pop(0))[1]))
+    return asked
+
+
+def test_closing_during_a_submission_asks(gui, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    w, _pump = gui
+    sent = []
+    monkeypatch.setattr(w.remote, "helper", lambda action, args, done, **k: sent.append((action, args, done)))
+    asked = _answers(monkeypatch, QMessageBox.No, QMessageBox.Yes)
+    w.submit("~/shrink_runs", [("p-n1", {}), ("p-n2", {}), ("p-n3", {})], "cmd", 3, None)
+    sent[0][2]({"run_dir": "x", "jobid": 1})
+    w.close()
+    assert len(asked) == 1 and "1 job(s) soumis sur 3" in asked[0] and "Fermer quand même" in asked[0]
+    assert w.isVisible() and not w.remote.closed and w.t_list.isActive()      # refused: it goes on
+    sent[1][2]({"run_dir": "x", "jobid": 2})
+    assert sent[2][1][1] == "p-n3"
+    w.close()
+    assert "2 job(s) soumis sur 3" in asked[1] and w.remote.closed
+
+
+def test_closing_after_a_submission_does_not_ask(gui, monkeypatch):
+    w, _pump = gui
+    sent = []
+    monkeypatch.setattr(w.remote, "helper", lambda action, args, done, **k: sent.append((action, args, done)))
+    asked = _answers(monkeypatch)
+    w.submit("~/shrink_runs", [("p-n1", {}), ("p-n2", {})], "cmd", 2, None)
+    sent[0][2]({"run_dir": "x", "jobid": 1})
+    sent[1][2]({"run_dir": "x", "jobid": 2})
+    w.submit("~/shrink_runs", [("q", {})], "cmd", 1, None)      # one job: nothing partial
+    assert not w.unfinished
+    w.close()
+    assert not asked and w.remote.closed
+
+
+def test_closing_while_a_partial_submission_is_stopped_asks(gui, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    w, _pump = gui
+    sent = []
+    monkeypatch.setattr(w.remote, "helper", lambda action, args, done, **k: sent.append((action, args, done)))
+    asked = _answers(monkeypatch, QMessageBox.Yes, QMessageBox.No)      # stop them; do not close
+    w.submit("~/shrink_runs", [("p-n1", {}), ("p-n2", {}), ("p-n3", {})], "cmd", 3, None)
+    for answer in ({"run_dir": "x", "jobid": 1}, {"run_dir": "x", "jobid": 2}, None):
+        [d for a, _, d in sent if a == "launch"][-1](answer)
+    stops = [(args[1], done) for a, args, done in sent if a == "stop"]
+    assert [rid for rid, _ in stops] == ["p-n1"]
+    w.close()
+    assert "p-n1, p-n2" in asked[1] and not w.remote.closed
+    stops[0][1]({})
+    [done for a, _, done in sent if a == "stop"][1]({})
+    assert not w.unfinished and "2 job(s) arrêté(s)" in w.last_error
+
+
+def test_the_closing_question_in_english():
+    from shrink_gui import i18n
+    i18n.set_lang("en")
+    try:
+        t = i18n.T("1 job(s) soumis sur 3, les suivants partent de cette fenêtre. Ceux-là feraient toute la campagne "
+                   "dans la durée prévue pour leur part.")
+        assert t.startswith("1 job(s) submitted out of 3") and "fenêtre" not in t
+        assert i18n.T("arrêt des jobs d'une soumission incomplète, pas encore fait : a, b").endswith("yet: a, b")
+        assert i18n.T("Fermer quand même ?") == "Close anyway?"
+    finally:
+        i18n.set_lang("fr")
