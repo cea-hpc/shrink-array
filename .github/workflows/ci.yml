@@ -252,9 +252,10 @@ jobs:
       # the programs behind the `examples` label: they are built here.
       - name: Examples (ctest -L examples)
         run: |
-          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
-          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          # Not everywhere: getting_started_ompt only where the library sees the regions (OMPT,
+          # CHUNK_PHASES=auto), multi_mat_md on cpp23 and cpp26 (this file tests those branches too).
+          more=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\|multi_mat_md\): phony.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $more
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
       # What a user project does: the library alone, installed, and
       # examples/getting_started configured on its own with find_package(shrink_array).

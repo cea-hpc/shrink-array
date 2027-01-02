@@ -122,12 +122,13 @@ class ShrinkArray(CMakePackage):
     requires("platform=linux", msg="shrink-array relies on Linux system calls and /proc")
 
     # C++20 on main and develop (GCC 12, for the library alone, and Clang 18 are the oldest tested),
-    # C++23 on cpp23 (deducing this: GCC 14, Clang 18).
+    # C++23 on cpp23 (deducing this: GCC 14; std::expected of libstdc++: Clang 19).
     conflicts("%gcc@:11", msg="shrink-array needs GCC 12 or later")
     conflicts("%gcc@12", when="@:0.5.0", msg="shrink-array 0.5.0 and before need GCC 13 or later")
     conflicts("%gcc@12", when="+examples", msg="the examples need GCC 13 or later (<format>)")
     conflicts("%gcc@:13", when="@cpp23", msg="the cpp23 branch needs GCC 14 or later (C++23)")
     conflicts("%clang@:17", msg="shrink-array needs Clang 18 or later")
+    conflicts("%clang@:18", when="@cpp23", msg="the cpp23 branch needs Clang 19 or later (std::expected)")
     conflicts("%nvhpc", when="@cpp23", msg="nvc++ has no C++23")
     conflicts("+tbb", when="~examples", msg="+tbb builds TBB examples only: add +examples")
     conflicts("+tbb", when="threads=openmp", msg="the TBB examples need threads=std")

@@ -289,9 +289,10 @@ jobs:
         run: ctest --test-dir build -L stress --no-tests=error --output-on-failure --timeout 600
       - name: Examples (ctest -L examples)
         run: |
-          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
-          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          # Not everywhere: getting_started_ompt only where the library sees the regions (OMPT,
+          # CHUNK_PHASES=auto), multi_mat_md on cpp23 and cpp26 (this file tests those branches too).
+          more=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\|multi_mat_md\): phony.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $more
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # The OpenMP backend under ThreadSanitizer: every other TSan job is the std
@@ -444,9 +445,10 @@ jobs:
           OMP_TOOL_VERBOSE_INIT=stdout OMP_NUM_THREADS=1 "$exe" $harness 2>&1 | head -40 || true
       - name: Examples (ctest -L examples)
         run: |
-          # Only where the library sees the regions (OMPT, CHUNK_PHASES=auto).
-          ompt=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\):.*/\1/p')
-          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $ompt
+          # Not everywhere: getting_started_ompt only where the library sees the regions (OMPT,
+          # CHUNK_PHASES=auto), multi_mat_md on cpp23 and cpp26 (this file tests those branches too).
+          more=$(ninja -C build -t targets all | sed -n 's/^\(getting_started_ompt\|multi_mat_md\): phony.*/\1/p')
+          cmake --build build --target getting_started simple_array_chunk multi_mat vectorisation_demo $more
           ctest --test-dir build -L examples --no-tests=error --output-on-failure
 
   # UndefinedBehaviorSanitizer (CHUNK_SANITIZER=undefined), OpenMP: signed overflow in
