@@ -72,7 +72,8 @@
 //      destroyed an array keeps a pointer per buffer of it.
 //  11. The buffers' order (buffer_order.h), at one thread: an array compressed to a constant by
 //      the pass its writes trigger, or by the one between two regions, then written again, and
-//      an array built after another was destroyed, get the buffers in the order they were in.
+//      an array built after another was destroyed, get the buffers in the order they were in
+//      (the passes: not with the standard allocator, where malloc decides).
 //   0. First of all: a second Runtime::init() with the other
 //      argument leaves the block size alone (every allocator of a type must
 //      cut its slabs to one size); the same argument again is a harmless repeat.
@@ -105,7 +106,7 @@
 #include "chunk/internal/type_state_registry.h"     // TypeStateRegistry: ready_block_size, reuse_pool_bytes
 #include "chunk/internal/deferred_op_pool.h"        // OpRegistry, CtxRegistry (case 7)
 
-#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order (case 11)
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order, pass_parks_buffers (case 11)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, variant_name, maybe_set_second_value
 
@@ -518,12 +519,15 @@ static void check_buffer_order(const char* size, long chunks, double constant)
     const auto csz   = static_cast<long>(Array<double>(1).chunk_size());
     const long count = chunks * csz;
 
-    const auto report = [&](const char* what, const BufferOrder& order)
+    const auto report = [&](const char* what, const BufferOrder& order, bool parked)
     {
         println("[{}]      buffer order, {} array, constant {}, {}: {} pairs kept, {} reversed, of {}", variant_name(),
                 size, constant, what, order.kept, order.reversed, chunks - 1);
-        expect(buffers_in_order(order, chunks - 1), "buffers taken back in the order they were in", order.kept,
-               chunks - 1);
+        if (parked)
+        {
+            expect(buffers_in_order(order, chunks - 1), "buffers taken back in the order they were in", order.kept,
+                   chunks - 1);
+        }
     };
 
     std::vector<const void*> before;
@@ -538,12 +542,12 @@ static void check_buffer_order(const char* size, long chunks, double constant)
                arr.written_chunk_count(), 0);
         materialise_all(arr, count);
         const auto after = chunk_buffers(arr, chunks);
-        report("compressed", compare_buffer_order(before, after));
+        report("compressed", compare_buffer_order(before, after), pass_parks_buffers);
         before = after;
     }
     Array<double> next(static_cast<int>(count));
     materialise_all(next, count);
-    report("destroyed", compare_buffer_order(before, chunk_buffers(next, chunks)));
+    report("destroyed", compare_buffer_order(before, chunk_buffers(next, chunks)), true);
 }
 
 /// Case 11. Under the floor of the list a write's pass waits for, then far above it.

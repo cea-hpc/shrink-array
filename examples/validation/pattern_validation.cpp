@@ -138,7 +138,8 @@
  *             own address on the read-only pages of the region. After alloc_chunk(),
  *             the same a(i) = v changes its chunk alone.
  *          AA (one thread, threaded builds) chunks compressed to motifs, then written
- *             again, get their buffers in the order they were in (buffer_order.h).
+ *             again, get their buffers in the order they were in (buffer_order.h;
+ *             printed only with the standard allocator: malloc decides).
  *          AB the probation table alone, filled by 2^18 motifs all different: none is
  *             registered by collision; a motif seen by two chunks still is.
  *
@@ -168,7 +169,7 @@
 #include "chunk/internal/test_hooks.h"   // force_defer_every, forced_deferrals (Y)
 #include "chunk/print.h"                 // shrink_array::println
 
-#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order (AA)
+#include "buffer_order.h"       // chunk_buffers, compare_buffer_order, buffers_in_order, pass_parks_buffers (AA)
 #include "validation_harness.h" // run() is called by validation_driver.cpp
 #include "validation_variant.h" // Array, begin_phase
 
@@ -1616,7 +1617,11 @@ static void motif_buffer_order()
             write(noise);
             const BufferOrder order = compare_buffer_order(before, chunk_buffers(arr, chunks));
             println("--- AA: {} chunks: {} pairs of buffers kept, {} reversed", chunks, order.kept, order.reversed);
-            expect_eq("AA: buffers taken back in the order they were in", buffers_in_order(order, chunks - 1), true);
+            if constexpr (pass_parks_buffers)
+            {
+                expect_eq("AA: buffers taken back in the order they were in", buffers_in_order(order, chunks - 1),
+                          true);
+            }
         }
     }
 }
