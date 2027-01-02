@@ -132,6 +132,8 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `shrink_bench`: a reference file that cannot be written stops the run that writes it. It printed
+  an error and went on, and the runs that read the file failed in its place.
 - `release_chunk_pools()` in a program that goes on using the library. With the fast allocator
   and threads, it forgot the buffers that the destroyed arrays had parked instead of giving them
   back: the memory of every array destroyed before a call stayed resident, call after call. In a

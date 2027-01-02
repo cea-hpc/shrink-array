@@ -152,6 +152,9 @@ static void log_values_compacted(Sink&& sink, Fmt&& fmt, const T* values, UInt c
 ///        file and its compressed copy are not written, and stale copies left by an earlier
 ///        full reference are removed, so a later checksum miss cannot be compared against
 ///        data from another oracle (read_check_binary_file then aborts).
+///
+/// A file that cannot be opened or written stops the program: returning would let the run
+/// that makes the reference pass, and every run that reads it fail.
 template <typename Vec>
 void write_binary_file(const std::string& filename,
                        const Vec&         data,
@@ -178,6 +181,11 @@ void write_binary_file(const std::string& filename,
             bench_par::critical([&] { std::cout << std::format("Write : {} (checksum only)\n", filename_check_sum); });
             file_check_sum.write(reinterpret_cast<const char*>(&checksum), sizeof(uint64_t));
             file_check_sum.close();
+            if (!file_check_sum)
+            {
+                std::cerr << std::format("Error writing file : {}\n", filename_check_sum);
+                std::abort();
+            }
             (void)std::remove(filename.c_str());
             for (const char* suffix : {compressed_zstd_suffix, compressed_bzip2_suffix})
             {
@@ -191,14 +199,14 @@ void write_binary_file(const std::string& filename,
         if (!file)
         {
             std::cerr << std::format("Error open file : {}\n", filename);
-            return;
+            std::abort();
         }
 
         std::ofstream file_check_sum(filename_check_sum, std::ios::binary);
         if (!file_check_sum)
         {
             std::cerr << std::format("Error open file : {}\n", filename_check_sum);
-            return;
+            std::abort();
         }
         const size_t size = data.size();
 
@@ -239,6 +247,11 @@ void write_binary_file(const std::string& filename,
         }
 
         file.close();
+        if (!file || !file_check_sum)
+        {
+            std::cerr << std::format("Error writing file : {}\n", file ? filename_check_sum : filename);
+            std::abort();
+        }
     }
     else
     {
