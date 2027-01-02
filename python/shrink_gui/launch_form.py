@@ -49,8 +49,11 @@ class LaunchForm:
         self.build_info.clear()      # re-read too, with the options
         self.info(f"lecture des options de {prog}…")
         self.last_error = None
+        host = self.remote.host_fn()
 
         def done(r):
+            if self.remote.host_fn() != host:
+                return                    # another machine's options: its own reading follows
             if r is None:
                 if prog == self.program.currentText() and not self.form.schema:
                     self.form.build(None, self.last_error or "erreur inconnue (voir la barre d'état)")
@@ -289,7 +292,11 @@ class LaunchForm:
                 env = env + " " if env else ""
             except ValueError as e:
                 env = f"# {T(str(e))}\n"
-            self.preview.setPlainText(env + self.command() + (
+            try:
+                command = self.command()
+            except ValueError as e:
+                command = f"# {T(str(e))}"
+            self.preview.setPlainText(env + command + (
                 f" {self.pool_opt()}=<{T('la soumission')}>\n# {how}" if n > 1 else ""))
 
     def time_by_mode(self):
@@ -337,9 +344,10 @@ class LaunchForm:
         info = self.build_info.get(sfx)
         if info is None:
             self.info(f"lecture des builds de {sfx} sur {self.machine_name()}…")
+            host = self.remote.host_fn()
 
             def done(r):
-                if r is not None:
+                if r is not None and self.remote.host_fn() == host:
                     self.build_info[sfx] = r
                     self.info(f"{len(r['configs'])} configurations, {len(r['dirs'])} build(s) {sfx} "
                               f"dans {r['build_root']}")
@@ -411,6 +419,8 @@ class LaunchForm:
         prog = self.program.currentText()
         try:
             self.run_env()
+            if command is None:
+                self.command()
         except ValueError as e:
             self.error(str(e))
             return
@@ -517,8 +527,24 @@ class LaunchForm:
     def submit(self, runs_dir, specs, command, nodes, note):
         """The second half of launch(): the run directories, their scripts, the jobs."""
         submitted, answers = [], []
+        host = self.remote.host_fn()
+
+        def cut_short():
+            return (f"{len(answers)} job(s) soumis sur {nodes}, les suivants partent de cette fenêtre. Ceux-là "
+                    "feraient toute la campagne dans la durée prévue pour leur part.")
+
+        if len(specs) > 1:
+            self.unfinished.append(cut_short)
 
         def next_job(r=False):
+            over = r is None or (not specs and r is not False) or self.remote.host_fn() != host
+            if over and cut_short in self.unfinished:
+                self.unfinished.remove(cut_short)
+            if self.remote.host_fn() != host:      # the rest would go to the other machine
+                there = submitted[:-1] if r is None else submitted
+                self.error(f"machine changée pendant la soumission : {len(there)} job(s) soumis sur {nodes}, "
+                           f"à suivre sur l'autre machine ({', '.join(there)})")
+                return
             if r is None:          # refused: the status bar says why
                 if len(submitted) > 1:
                     self.refresh(select=submitted[0])
@@ -562,12 +588,21 @@ class LaunchForm:
             return
         todo, failed = list(rids), []
 
+        def cut_short():
+            return f"arrêt des jobs d'une soumission incomplète, pas encore fait : {', '.join(stopping + todo)}"
+
+        stopping = []                    # the one whose stop is under way
+        self.unfinished.append(cut_short)
+
         def stop_next(_r=None):
+            stopping.clear()
             if todo:
                 rid = todo.pop(0)
+                stopping.append(rid)
                 self.remote.helper("stop", [self.runs_dir.text().strip(), rid, self.batch_arg()],
                                    lambda r: (failed.append(rid) if r is None else None, stop_next()))
                 return
+            self.unfinished.remove(cut_short)
             if failed:
                 self.error(f"soumission incomplète, à arrêter à la main : {', '.join(failed)}")
             else:

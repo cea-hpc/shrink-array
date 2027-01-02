@@ -224,6 +224,7 @@ void zero::Array<T, IntType>::clear_core()
                           team, chunk_list_, chunk_count_, this->size_policy_.size(), [](const Chunk<T>& chunk)
                           { return chunk.written(); }, [](Chunk<T>& chunk) { chunk.init_values_const_val(); });
                   });
+        internal::rehome_after_team<Chunk<T>>(chunk_count_ > internal::teardown_team_min_chunks);
     }
     else
     {
@@ -414,6 +415,7 @@ void zero::Array<T, IntType>::release_chunk_range(int first, int last)
                     chunk_list_[j].init_values_const_val();
                 }
             });
+        internal::rehome_after_team<Chunk<T>>(!alone);
     }
     else
     {

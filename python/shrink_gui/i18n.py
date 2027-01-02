@@ -162,6 +162,7 @@ EN = {
     "inconnu (pas de squeue)": "unknown (no squeue)",
     "illisible (meta.json ou fichiers du run)": "unreadable (meta.json or the run's files)",
     "Soumission incomplète": "Incomplete submission",
+    "Soumission en cours": "Submission under way", "Fermer quand même ?": "Close anyway?",
     "terminé sans code (limite de temps ? voir le log)": "ended without a code (time limit? see the log)",
     # summary columns
     "échecs": "failures", "moyenne s": "mean s", "médiane s": "median s",
@@ -248,6 +249,7 @@ EN = {
         "Per partition, remembered if you change it. 0: the scheduler's default. A memory written "
         "in the directives wins.",
     "auto (selon la durée)": "auto (from the duration)", "QoS (-Q)": "QoS (-Q)",
+    "sans limite de durée": "no time limit",
     "prioritaire": "higher priority", " (fixée dans les directives)": " (set in the directives)",
     "Lignes #MSUB du script batch (ou options ccc_mprun en mode détaché). Propres à "
     "la partition, mémorisées.\n\n-T, -r, -o et -e sont ajoutés d'après le formulaire.":
@@ -564,6 +566,12 @@ EN_RE = [(re.compile(a), b) for a, b in (
      r"prévue pour leur part\.\n\nLes arrêter \?$",
      r"\1 job(s) submitted out of \2, the next one is refused. Those would do the whole campaign in the time meant "
      r"for their share.\n\nStop them?"),
+    (r"^(\d+) job\(s\) soumis sur (\d+), les suivants partent de cette fenêtre\. Ceux-là feraient toute la "
+     r"campagne dans la durée prévue pour leur part\.$",
+     r"\1 job(s) submitted out of \2, the next ones are sent from this window. Those would do the whole campaign "
+     r"in the time meant for their share."),
+    (r"^arrêt des jobs d'une soumission incomplète, pas encore fait : ",
+     "stop of the jobs of an incomplete submission, not done yet: "),
     (r"^soumission incomplète, à arrêter à la main : ", "incomplete submission, to be stopped by hand: "),
     (r"^soumission incomplète, (\d+) job\(s\) arrêté\(s\) : ", r"incomplete submission, \1 job(s) stopped: "),
     (r"^(\S+(?: \S+)?) : pas de réponse après (\d+) s$", r"\1: no answer after \2 s"),
@@ -802,6 +810,11 @@ EN_RE = [(re.compile(a), b) for a, b in (
     (r"^vérification des options de (\S+)…$", r"checking the options of \1…"),
     (r"^options non vérifiées \((.*)\) : soumis quand même$", r"options not checked (\1): submitted anyway"),
     (r"^commande illisible : ", "unreadable command: "),
+    (r"^option (\S+) : guillemet ou apostrophe non fermé dans « (.*) »$",
+     r'option \1: unclosed quote in "\2"'),
+    (r"^machine changée pendant la soumission : (\d+) job\(s\) soumis sur (\d+), à suivre sur l'autre machine "
+     r"\((.*)\)$", r"machine changed while submitting: \1 job(s) submitted out of \2, to follow on the other "
+     r"machine (\3)"),
     (r"^machine changée pendant la vérification des options : rien soumis$",
      "machine changed while the options were checked: nothing submitted"),
     (r"^environnement illisible : ", "unreadable environment: "),
@@ -833,6 +846,8 @@ EN_RE = [(re.compile(a), b) for a, b in (
     (r"^ ; (rebase|merge) annulé, le dépôt est revenu à son état d'avant$",
      r"; \1 cancelled, the repository is back as it was"),
     (r"^git_pull : pas de dépôt git dans (\S+)$", r"git_pull: no git repository in \1"),
+    (r"^git_pull : (rebase|merge) en cours dans (\S+) : terminez-le ou abandonnez-le d'abord, rien fait$",
+     r"git_pull: \1 in progress in \2: finish or abort it first, nothing done"),
     (r"local : (<b>\w+</b>) \(([^)]*)\) ≠ ", r"local: \1 (\2) ≠ "),
     (r"^branche : ", "branch: "),
     (r"^Changer de branche dans (\S+) : (\S+) → (\S+) \?$", r"Switch branch in \1: \2 → \3?"),

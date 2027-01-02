@@ -36,8 +36,6 @@ class RunActions:
         i = self.mode.findData(m.get("mode"))
         if i >= 0:
             self.mode.setCurrentIndex(i)
-        if m.get("time_s"):
-            self.time_s.setValue(int(m["time_s"]))
         if m.get("qos_wanted"):
             self.qos.setCurrentIndex(max(0, self.qos.findData(m["qos_wanted"])))
         if self.pool_opt():          # the number of nodes of its submission (1: a single job), as it was made
@@ -45,8 +43,10 @@ class RunActions:
                 self.nodes_layout.setCurrentIndex(
                     max(0, self.nodes_layout.findData("job" if m.get("layout") == "job" else "jobs")))
             self.set_nodes(int(m.get("nodes", 1)))   # the run's duration is already per node
-        self.rescale_armed = True
         self.form.set_values(m.get("values", {}))
+        if m.get("time_s"):          # after the values: some of them set a duration (apply_time_by_mode)
+            self.time_s.setValue(int(m["time_s"]))
+        self.rescale_armed = True
         self.extra.setText(m.get("extra", ""))
         self.env.setText(m.get("env", ""))
         if m.get("check_builds") and self.check_builds.isEnabled():

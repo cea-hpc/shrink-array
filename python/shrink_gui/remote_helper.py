@@ -252,27 +252,37 @@ def git_run(repo, args, timeout):
         return 124, out.decode("utf-8", "replace") + "\n(time limit reached: %d s)" % timeout
     return p.returncode, out.decode("utf-8", "replace")
 
+def git_in_progress(repo):
+    """What the repository is in the middle of: "rebase" (or git am), "merge", or None."""
+    gitdir = cmd_out(["git", "-C", repo, "rev-parse", "--git-dir"])
+    gitdir = os.path.join(repo, gitdir.strip()) if gitdir else os.path.join(repo, ".git")
+    if os.path.isdir(os.path.join(gitdir, "rebase-merge")) or os.path.isdir(os.path.join(gitdir, "rebase-apply")):
+        return "rebase"
+    return "merge" if os.path.exists(os.path.join(gitdir, "MERGE_HEAD")) else None
+
 def act_git_pull(a):
     """git pull (a[1] == "merge") or git pull --rebase (a[1] == "rebase") in
     the repository a[0]. A pull that stops half-way (conflict) is aborted:
-    the repository is never left mid-merge or mid-rebase on the cluster."""
+    the repository is never left mid-merge or mid-rebase on the cluster.
+    Refused when it already is: aborting would throw away the conflicts
+    resolved by hand."""
     repo = os.path.expanduser(a[0])
     before = git_info(repo)
     if not before:
         print(json.dumps({"error": "pas de dépôt git dans %s" % a[0]}))
         return
+    busy = git_in_progress(repo)
+    if busy:
+        print(json.dumps({"error": "%s en cours dans %s : terminez-le ou abandonnez-le d'abord, rien fait"
+                                   % (busy, a[0])}))
+        return
     rebase = len(a) > 1 and a[1] == "rebase"
     code, out = git_run(repo, ["pull", "--rebase" if rebase else "--no-rebase"], 300)
     aborted = None
     if code != 0:
-        gitdir = cmd_out(["git", "-C", repo, "rev-parse", "--git-dir"])
-        gitdir = os.path.join(repo, gitdir.strip()) if gitdir else os.path.join(repo, ".git")
-        if os.path.isdir(os.path.join(gitdir, "rebase-merge")) or os.path.isdir(os.path.join(gitdir, "rebase-apply")):
-            git_run(repo, ["rebase", "--abort"], 60)
-            aborted = "rebase"
-        elif os.path.exists(os.path.join(gitdir, "MERGE_HEAD")):
-            git_run(repo, ["merge", "--abort"], 60)
-            aborted = "merge"
+        aborted = git_in_progress(repo)
+        if aborted:
+            git_run(repo, [aborted, "--abort"], 60)
     print(json.dumps({"ok": code == 0, "output": out[-8000:], "aborted": aborted,
                       "before": before["commit"], "git": git_info(repo)}))
 
@@ -623,7 +633,8 @@ def act_launch(a):
                + ('echo "[gui] launcher: %s"\n' % spec["launcher"] if spec.get("launcher") else "")
                + '%sbash "$D/run.sh"\ncode=$?\necho "$code" > "$D/exit_code"\n'
                % (spec["launcher"] + " " if spec.get("launcher") else "")
-               + 'echo "[gui] end $(date \'+%F %T\')  exit code $code"\n')
+               + 'echo "[gui] end $(date \'+%F %T\')  exit code $code"\n'
+               + 'exit "$code"\n')                # what an afterok dependency looks at
         write(os.path.join(d, "job.sh"), job)
         submit = shlex.split(batch["submit"])
         # The command as run, for the window (shown as soon as the job is
@@ -861,7 +872,9 @@ def errors_of(d, meta, st, ev):
     if r is not None or meta.get("summary") != "multi_launch":
         return r
     cache = os.path.join(d, "errors_count.json")
-    final = st not in ("en cours", "en attente", "démarrage") and not st.startswith("en attente")
+    # Known to be over: not "inconnu" (squeue failed), nor "en cours ?", nor suspended.
+    final = (bool((read(os.path.join(d, "exit_code")) or "").strip())
+             or st in ("arrêté", "interrompu") or st.startswith("terminé sans code"))
     if final and meta.get("pool"):
         # A pool's count is its jobs' together: final once all of them are
         # (each wrote its exit code), not when this one alone ended.
@@ -1053,13 +1066,17 @@ def act_pack(a):
     with tarfile.open(fileobj=out, mode="w|gz") as t:
         for name in sorted(os.listdir(d)):
             t.add(os.path.join(d, name), arcname="run/" + name)
-        m = re.search(meta.get("out_re") or r"$^", read(os.path.join(d, "out.log"), "")[:400000])
-        if m:
-            od = m.group(1)
+        # A job of N nodes: each node's output directory, in outputs/n<K>/.
+        members = pool_members(d, meta) if is_job_layout(meta) else [(d, meta)]
+        for dk, mk in members:
+            od = out_dir(dk, mk)
+            if not od:
+                continue
+            to = "outputs/" if dk == d else "outputs/%s/" % os.path.basename(dk)
             for pat in meta.get("out_files", []):
-                for p in sorted(glob.glob(os.path.join(od, pat)))[:200]:
+                for p in sorted(glob.glob(os.path.join(os.path.expanduser(od), pat)))[:200]:
                     if os.path.isfile(p):
-                        t.add(p, arcname="outputs/" + os.path.basename(p))
+                        t.add(p, arcname=to + os.path.basename(p))
     out.close()
 
 def own_copy(d, name):
@@ -1501,16 +1518,12 @@ def runs_sharing(base, rid, od, under=False):
             yield other, od2, m2
 
 def newer_writer(base, rid, meta, od):
-    """The first other run announcing @p od that is still active or newer
-    than run @p rid (the shared files are then its own, rewritten after
-    ours), or None."""
-    q = None
+    """The first other run announcing @p od that is still active, may be
+    (run_activity: no squeue, another login node), or is newer than run @p rid
+    (the shared files are then its own, rewritten after ours), or None."""
+    cache = {}
     for other, od2, m2 in runs_sharing(base, rid, od):
-        if q is None:
-            q = queue_states()
-        st = status(od2, q)[0]
-        if st in ("en cours", "en attente", "démarrage") or st.startswith("en attente") \
-                or m2.get("created", "") > meta.get("created", ""):
+        if m2.get("created", "") > meta.get("created", "") or run_activity(od2, cache):
             return other
     return None
 
@@ -1562,11 +1575,11 @@ def outputs_to_delete(base, rid, d, meta, own):
                     return None, "%s contient des fichiers écrits après la fin de %s (%s) : rien supprimé" % (
                         od, rid, os.path.relpath(os.path.join(top, f), od))
         return [od], None
-    # A shared directory: what this run wrote, i.e. after it was submitted
-    # (meta.json) -- run_logs/ also holds the older runs' logs, kept -- and
+    # A shared directory: what this run wrote, i.e. after it started
+    # (start_time) -- run_logs/ also holds the older runs' logs, kept -- and
     # not after it ended (exit_code): those are a later run's, even one whose
     # run directory is gone (deleted without its outputs, or launched by hand).
-    t0, t1 = submitted_at(d), ended_at(d)
+    t0, t1 = began_at(d), ended_at(d)
     if t0 is None:
         return None, "date de soumission de %s illisible : rien supprimé" % rid
     out = []
@@ -1917,6 +1930,18 @@ def submitted_at(d):
             continue
     return None
 
+def began_at(d):
+    """When run dir @p d started to run (its start_time file's time; a node
+    directory of a job of N nodes: its own, else its run's), or when it was
+    submitted (a run older than that file). A job waits in the queue: what was
+    written in a shared directory meanwhile is another run's."""
+    for p in (os.path.join(d, "start_time"), os.path.join(os.path.dirname(d), "start_time")):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            continue
+    return submitted_at(d)
+
 def ended_at(d):
     """When run dir @p d ended (its exit_code's time; a node directory of a
     job of N nodes: its own, else its run's), or None: no code was written
@@ -1939,13 +1964,13 @@ def run_started(d):
 def failure_logs(base, rid, d, meta, od, sub):
     """The full logs of FAILED executions (bench_runner names them
     <binary>__omp<N>__<idx>__<status>.log, status ok / rc<code> / timeout) in
-    od/@p sub written during this run: after its launch, before a newer run
+    od/@p sub written during this run: after its start, before a newer run
     sharing od started. For the runs whose failed_cases.jsonl does not point
     to them (bench_runner before that), newest first."""
     ld = inside(od, sub)
     if not ld or not os.path.isdir(ld):
         return []
-    t0 = submitted_at(d)
+    t0 = began_at(d)
     if t0 is None:
         return []
     t1 = None

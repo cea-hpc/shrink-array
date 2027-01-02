@@ -238,4 +238,22 @@ void park_live_chunks(pmp::Team&   team,
     }
 }
 
+/**
+ * @brief Once the array's buffers are parked: put them back on the lists of the ranks that will
+ *        take them, if a team parked them outside any region (ReusePools::rehome_after_release()).
+ * @param own_team the release was large enough for a team of its own. One thread alone parks
+ *        each buffer in its place (OpenMP), or beside the std backend's other application threads.
+ */
+template <typename Chunk>
+void rehome_after_team(bool own_team) noexcept
+{
+    if constexpr (build_config::threaded)
+    {
+        if (own_team && !CHUNK_PMP_IN_PARALLEL_REGION)
+        {
+            Chunk::Manager::rehome_after_release();
+        }
+    }
+}
+
 } // namespace shrink_array::internal

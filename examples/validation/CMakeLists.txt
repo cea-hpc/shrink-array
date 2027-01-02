@@ -244,6 +244,10 @@
 #                           keeps what both name). Its own executable
 #                           (pattern_validation_zero_any_<size>), default static
 #                           size (pattern::Array is static only).
+#   pool_release_validation  arrays created, written and destroyed around
+#                           release_chunk_pools(), many times: every value
+#                           right, and with the fast allocator the resident
+#                           memory does not grow with the cycles.
 #   foreign_region_validation  regions that touch no array, opened by another
 #                           host thread while the main thread writes outside
 #                           any region: they end no phase (no pass under the
@@ -376,11 +380,11 @@ set(_rt_harnesses       compress_roundtrip_validation pool_accounting_validation
                         differential_validation transform_ranges_validation explicit_compression_validation
                         automatic_phases_validation compress_unqueued_validation
                         late_rank_pass_validation contract_checks_validation overaligned_validation
-                        exceptions_validation)
+                        exceptions_validation pool_release_validation)
 set(_rt_dyn_harnesses   pool_accounting_validation open_types_validation index64_validation stale_proxy_validation
                         alloc_chunk_validation swap_move_validation differential_validation
                         transform_ranges_validation compress_unqueued_validation overaligned_validation
-                        exceptions_validation)
+                        exceptions_validation pool_release_validation)
 
 # Compile definitions of a variant at a geometry.
 function(validation_variant_defs tgt vmacro geom)
@@ -1057,7 +1061,7 @@ validation_standalone(chunk_index_sample_validation
 # build_options.h asks for the library's OpenMP and backend.
 validation_standalone(env_parse_validation THREADS OPENMP PMP_STD
                       INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
-                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${CHUNK_GENERATED_INCLUDE_DIR}
                                ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 
 # --- rank_registry_validation: the rank registry of the threading backend
@@ -1083,7 +1087,7 @@ validation_standalone(slab_meta_validation THREADS SKIP77 INCLUDES ${PROJECT_SOU
 # build_options.h asks for the library's OpenMP and backend.
 validation_standalone(log_validation THREADS OPENMP PMP_STD
                       INCLUDES ${PROJECT_SOURCE_DIR}/chunk/public
-                               ${PROJECT_BINARY_DIR}/chunk/generated
+                               ${CHUNK_GENERATED_INCLUDE_DIR}
                                ${PROJECT_SOURCE_DIR}/fast_allocators/public)
 # ... and log_break_on_failure: its fatal child under gdb stops on SIGTRAP in
 # the fatal path, after the report, and aborts when continued; with

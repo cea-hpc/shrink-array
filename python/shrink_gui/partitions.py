@@ -21,7 +21,9 @@ line of dashes under it, then one row per partition. The columns read:
 Other columns are ignored: ccc_mpinfo's grouped TOTAL / DOWN / USED / FREE
 (cores, then nodes), SpN, CpS, TpC, ... As in qos.py, a row is cut at the
 column extents of the dash line -- or, when its runs do not match the header
-names one for one, of the header -- not at whitespace. A partition listed
+names one for one, of the header -- not at whitespace; but a row with as many
+values as the header has names, and no dash line, is read in order (sinfo's -o
+without widths does not align its columns). A partition listed
 twice (sinfo prints one row per node type) keeps its first row.
 
 From the repository's python/ directory, on the cluster, this checks what the
@@ -76,8 +78,16 @@ def parse(text):
         # Each value goes to the column it overlaps most (nearest if none),
         # the first value of a column only: a "GPU Type" header spans two
         # names, a blank cell leaves no value at all.
+        # Without a dash line, a row of as many values as the header has names is
+        # taken value by value: `sinfo -o '%P %c %D %a'` does not align its columns.
         cells = {}
-        for a, b in _spans(ln):
+        values = ln.split()
+        if dashes is None and len(values) == len(names):
+            for name, v in zip(names, values):
+                if _key(name):
+                    cells.setdefault(_key(name), v)
+            values = None
+        for a, b in _spans(ln) if values is not None else []:
             over = [max(0, min(b, e) - max(a, s)) for s, e in spans]
             if max(over) > 0:
                 i = over.index(max(over))
