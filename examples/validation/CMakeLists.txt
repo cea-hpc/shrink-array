@@ -908,7 +908,7 @@ if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE})
     validation_variant_defs(${_tgt} CHUNK_VARIANT_ZERO_ANY ${CHUNK_DEFAULT_SIZE})
     target_compile_definitions(${_tgt} PRIVATE ELEMENT_REF_CASE=${_case})
     validation_setup_target(${_tgt})
-    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${_tgt})
+    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ${_tgt})
     # LC_ALL=C: the compiler's own words in English, whatever the locale (a
     # French GCC writes "est supporté conditionnellement" for case 9).
     set_tests_properties(${_tgt} PROPERTIES PASS_REGULAR_EXPRESSION "named element proxy is used"
@@ -926,7 +926,7 @@ if (TARGET chunk_zero_any_${CHUNK_DEFAULT_SIZE})
     validation_variant_defs(${_tgt} CHUNK_VARIANT_ZERO_ANY ${CHUNK_DEFAULT_SIZE})
     target_compile_definitions(${_tgt} PRIVATE ELEMENT_REF_CASE=9)
     validation_setup_target(${_tgt})
-    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${_tgt})
+    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ${_tgt})
     set_tests_properties(${_tgt} PROPERTIES
                          PASS_REGULAR_EXPRESSION "is conditionally supported|to variadic function"
                          ENVIRONMENT LC_ALL=C
@@ -944,7 +944,7 @@ foreach(_vname IN ITEMS zero zero_any)
     target_link_libraries(${_tgt} PRIVATE chunk_${_vname}_${CHUNK_DEFAULT_SIZE})
     validation_variant_defs(${_tgt} ${_vmacro} ${CHUNK_DEFAULT_SIZE})
     validation_setup_target(${_tgt})
-    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target ${_tgt})
+    add_test(NAME ${_tgt} COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --config $<CONFIG> --target ${_tgt})
     set_tests_properties(${_tgt} PROPERTIES PASS_REGULAR_EXPRESSION "Array<Bit> is not supported"
                                             RESOURCE_LOCK element_ref_misuse_build LABELS validation)
   endif()
