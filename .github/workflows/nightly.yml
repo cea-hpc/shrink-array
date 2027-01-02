@@ -697,6 +697,9 @@ jobs:
   # job), OpenMP, the same switches as the x86 ASan and UBSan jobs above.
   # SYS_PTRACE: LeakSanitizer stops the threads with ptrace, which Docker's
   # default profile refuses. No core dumps (no sysctl in a container).
+  # AddressSanitizer in two jobs, the static size and the _dyn one: a single job
+  # was cut at 3 h (2027-01-01), after 2 h 50 of build, one heavy unit at a time,
+  # with half its tests to go. Together they run every test the single one had.
   cpp26-sanitizers:
     # the schedule, and a manual run from develop (which tests this file) or cpp26
     if: github.event_name == 'schedule' || github.ref_name == 'develop' || github.ref_name == 'cpp26'
@@ -713,6 +716,9 @@ jobs:
         include:
           # instrumented, a unity harness takes more than 7 GB: one at a time
           - name: AddressSanitizer
+            cmake_args: -DCHUNK_SANITIZER=address -DCHUNK_BUILD_DYN=OFF -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
+          - name: AddressSanitizer, _dyn
+            only_dyn: true
             cmake_args: -DCHUNK_SANITIZER=address -DCHUNK_BUILD_DYN=ON -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
           - name: UndefinedBehaviorSanitizer
             cmake_args: -DCHUNK_SANITIZER=undefined -DCHUNK_BUILD_DYN=ON -DCMAKE_JOB_POOLS=heavy=1 -DCHUNK_HEAVY_JOB_POOL=heavy
@@ -742,7 +748,22 @@ jobs:
           -DCHUNK_STATIC_SIZES=256
           -DCHUNK_X86_MARCH=x86-64-v3
       - name: Build and run the validation harnesses (check target)
+        if: ${{ !matrix.only_dyn }}
         run: cmake --build build --target check
+      # The tests a build without _dyn does not have, and their executables only. One
+      # whose executable is missing from the list fails (Not Run).
+      - name: Build the _dyn harnesses
+        if: ${{ matrix.only_dyn }}
+        run: |
+          targets=$(ninja -C build -t targets all |
+            sed -nE 's#^(examples/(validation/[^ ]*_dyn|advisor_demo/advisor_demo)): CXX_EXECUTABLE_LINKER.*#\1#p')
+          test -n "$targets"
+          cmake --build build --target $targets
+      - name: Run the _dyn harnesses
+        if: ${{ matrix.only_dyn }}
+        run: |
+          ctest --test-dir build -L validation -R '_(zero|value|any|validation)_dyn(_|$)|^advisor_demo$' \
+            -j4 --no-tests=error --output-on-failure
 
   # The Spack recipe (spack/spack_repo/shrink_array), on the commit under test:
   # an environment whose shrink-array@develop is this checkout (spack develop),

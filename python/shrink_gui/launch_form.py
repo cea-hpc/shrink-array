@@ -529,7 +529,17 @@ class LaunchForm:
         submitted, answers = [], []
         host = self.remote.host_fn()
 
+        def cut_short():
+            return (f"{len(answers)} job(s) soumis sur {nodes}, les suivants partent de cette fenêtre. Ceux-là "
+                    "feraient toute la campagne dans la durée prévue pour leur part.")
+
+        if len(specs) > 1:
+            self.unfinished.append(cut_short)
+
         def next_job(r=False):
+            over = r is None or (not specs and r is not False) or self.remote.host_fn() != host
+            if over and cut_short in self.unfinished:
+                self.unfinished.remove(cut_short)
             if self.remote.host_fn() != host:      # the rest would go to the other machine
                 there = submitted[:-1] if r is None else submitted
                 self.error(f"machine changée pendant la soumission : {len(there)} job(s) soumis sur {nodes}, "
@@ -578,12 +588,21 @@ class LaunchForm:
             return
         todo, failed = list(rids), []
 
+        def cut_short():
+            return f"arrêt des jobs d'une soumission incomplète, pas encore fait : {', '.join(stopping + todo)}"
+
+        stopping = []                    # the one whose stop is under way
+        self.unfinished.append(cut_short)
+
         def stop_next(_r=None):
+            stopping.clear()
             if todo:
                 rid = todo.pop(0)
+                stopping.append(rid)
                 self.remote.helper("stop", [self.runs_dir.text().strip(), rid, self.batch_arg()],
                                    lambda r: (failed.append(rid) if r is None else None, stop_next()))
                 return
+            self.unfinished.remove(cut_short)
             if failed:
                 self.error(f"soumission incomplète, à arrêter à la main : {', '.join(failed)}")
             else:

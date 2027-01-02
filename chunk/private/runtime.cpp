@@ -121,11 +121,6 @@ void Runtime::init(bool big_chunk_block)
     // array, or init<Types>()), with the block size published here.
     init_thread_structures(); // the allocator banner
 
-    if constexpr (chunk_config::stats)
-    {
-        init_all_stats();
-    }
-
     type_registry.mark_ready(block_size);
 
     // Register the STARTING geometry, now that the managers exist. It is set

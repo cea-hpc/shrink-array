@@ -131,6 +131,17 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- `release_chunk_pools()` in a program that goes on using the library. With the fast allocator
+  and threads, it forgot the buffers that the destroyed arrays had parked instead of giving them
+  back: the memory of every array destroyed before a call stayed resident, call after call. In a
+  serial build with the fast allocator, the first array written after a call stopped the program
+  (`TCSlab: element size 0`): the call had reset its allocator's element size. The buffers now go
+  back to their slabs and the emptied slabs to the system, and the serial allocator serves again
+  (`pool_release_validation`).
+- `CHUNK_STATS`: a second `Runtime::init()` (the program's own after a first array, which runs
+  one) no longer resets the counters already accumulated. A rank at or past
+  `CHUNK_STATS_MAX_THR` (1,024) counted in rank 0's slot without a word: the first one now says
+  so on stderr, once, the figures being approximate from there.
 - Run-time geometry: `rechunk_to()` of an array that holds elements lost the capacity a `reserve()`
   had given it -- the array came back with the chunks of its size only, and the next growth
   reallocated its tables. The capacity is kept, as it already was for an empty array
@@ -166,6 +177,8 @@ the tag's checksum to the recipe.
   failed stayed for good, and told the end of a run that was still going; "Récupérer" brings the
   outputs of every node of a job of several; a QoS without a time limit was ignored; `sinfo`'s
   columns, which are not aligned, were misread.
+- `shrink_gui`: closing the window while the jobs of a submission are still being sent, or stopped,
+  asks first; it left the jobs already submitted to do the whole campaign without a word.
 - `shrink_gui`, the window: "Reprendre ses options" and a replay of failures keep the duration;
   an answer of the machine just left is dropped, and a submission of several jobs stops there; an
   unclosed quote in an option is reported; a closed window makes no more calls.

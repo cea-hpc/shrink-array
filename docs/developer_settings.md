@@ -138,6 +138,14 @@ Tuning values for which the headers give a default, and test hooks. The variant 
 and how the shared options reach the headers, are in
 [environment_variables.md](environment_variables.md) §3.
 
+The build does not pass these macros to the programs: give a macro the same value to every
+translation unit of a program, and to every shared object that includes the headers. The
+link check (`chunk/internal/link_check.h`) refuses a program whose value differs from the
+library's for the macros it lists; `CHUNK_DYN_MAX_SIZE`, `CHUNK_ALLOC_AFFINITY_MIN_BYTES`,
+`CHUNK_NO_LEDGER` and `CHUNK_NO_FREE_GUARD` are not among them. Two values of `CHUNK_DYN_MAX_SIZE`,
+which sizes the shared constant buffers, define inline entities differently: a compressed chunk
+can then be read past its buffer.
+
 | macro | effect |
 |---|---|
 | `CHUNK_DYN_MAX_SIZE=<n>` | dynamic geometry: largest chunk size a rechunk can reach, a power of two (4096); sizes the shared buffers of the constant values, `const_buffer_size × sizeof(T)` per distinct second value |
