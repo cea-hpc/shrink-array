@@ -26,6 +26,7 @@
 #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/read_reclaim.h"    // read_reclaim::in_pass_scope, wait_for_readers (the motif passes)
 #include "chunk/config.h"                   // build_config::threaded, chunk_dynamic
+#include "chunk/internal/chunk_stats.h"     // add_chunk_bytes_freed, inc_chunk_compress
 
 namespace shrink_array
 {

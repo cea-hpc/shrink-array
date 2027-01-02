@@ -20,7 +20,6 @@
 #include <atomic>      // std::atomic, std::memory_order, std::atomic_thread_fence
 #include <cstdint>     // std::uintptr_t, uint32_t, int64_t
 #include <exception>   // std::exception (erase failures)
-#include <thread>      // std::this_thread — used HERE, not by our includers
 #include <type_traits> // std::remove_reference_t (the swap-drain batch type)
 #include <memory>      // std::destroy_at
 #include <cstddef>     // std::size_t
@@ -91,7 +90,7 @@ inline void flush_probe_op([[maybe_unused]] const DeferredOperationBase* raw,
 // No build guard: everything below belongs to the PRIMARY CompressionManagerThreadPolicy
 // template, instantiated only with Enabled=true (threaded builds).
 
-// ── Per-rank flush lock (sharded xflush_lock) ─────────────────────────────
+// ── Per-rank flush lock (xflush_lock_rank) ─────────────────────────────
 // Spin-acquire the flush lock of rank r. Guards the per-rank op-map arr[r] against
 // structural mutation by another flusher.
 template <typename T, typename ChunkT, bool Enabled>

@@ -19,6 +19,7 @@
 #include <cstdint> // std::int64_t
 
 #include "chunk/internal/churn_counters.h" // the class these bodies belong to
+#include "chunk/internal/pmp_chunk.h"      // CHUNK_PMP_MAX_THREADS
 
 namespace shrink_array
 {

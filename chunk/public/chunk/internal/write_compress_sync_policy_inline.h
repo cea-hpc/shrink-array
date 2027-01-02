@@ -22,6 +22,7 @@
 #include <vector>  // std::vector
 
 #include "chunk/internal/write_compress_sync_policy.h" // the class these bodies belong to
+#include "chunk/internal/pmp_chunk.h"                  // CHUNK_PMP_THREAD_CAPACITY
 
 namespace shrink_array
 {

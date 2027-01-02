@@ -81,11 +81,11 @@ La taille de chunk est portée **par chaque tableau** (`size_policy_`, voir
   l'exécution et peut **changer au cours de la vie du tableau** (`rechunk_to()`, section 9),
   jusqu'à `chunk_dyn_max_size` (4096 par défaut).
 
-L'indice global `i` se décompose en deux opérations d'un cycle :
+L'indice global `i` se décompose par un décalage et un masque quand la taille est une puissance de deux, par une multiplication sinon :
 
 ```cpp
-const int chunk_index = i >> size_policy_.shift();   // numéro du chunk
-const int elem_offset       = i &  size_policy_.modulo();     // position dans le chunk
+const int chunk_index = size_policy_.chunk_of(i);    // numéro du chunk
+const int elem_offset = size_policy_.offset_of(i);   // position dans le chunk
 ```
 
 ---
@@ -145,8 +145,8 @@ L'opérateur de lecture renvoie une **valeur**, jamais une référence :
 ```cpp
 CHUNK_FORCE_INLINE T operator[](IndexType i) const noexcept
 {
-    const int chunk_index = i >> size_policy_.shift();
-    const int elem_offset       = i & size_policy_.modulo();
+    const int chunk_index = size_policy_.chunk_of(i);
+    const int elem_offset = size_policy_.offset_of(i);
     const auto& chunk_t = chunk_list[chunk_index];
     sync_chunk(chunk_t, chunk_index, elem_offset);      // barrière de lecture (builds à threads)
     return chunk_t[elem_offset];
@@ -178,8 +178,8 @@ le tampon : **à n'utiliser que sur un chunk matérialisé**, puisqu'il contourn
 ```cpp
 ProxyType element_proxy(IndexType i) noexcept      // operator[] le renvoie, enveloppé dans un ElementRef
 {
-    const int chunk_index = i >> size_policy_.shift();
-    const int elem_offset       = i & size_policy_.modulo();
+    const int chunk_index = size_policy_.chunk_of(i);
+    const int elem_offset = size_policy_.offset_of(i);
     ProxyType val = chunk_list[chunk_index][elem_offset];
     val.set_this_and_chunk_index(registry_key(), chunk_index, array_id_); // tableau, chunk, array_id
     val.arm_array_info(derived().registry_mirror());                // zero_or_value : le miroir

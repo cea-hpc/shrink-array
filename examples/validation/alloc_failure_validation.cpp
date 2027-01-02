@@ -40,7 +40,6 @@
 
 #include <new>         // std::bad_alloc
 #include <string_view> // std::string_view
-#include <utility>     // std::as_const
 
 #include "chunk/runtime.h"             // Runtime::init
 #include "chunk/bit.h"                 // is_bool_like_v

@@ -40,6 +40,8 @@
 #include "chunk/internal/queue_flag.h"          // queue_flag::hand_back / release: the pass's hand-back
 #include "chunk/internal/same_value.h"          // same_value
 #include "fast_allocators/internal/os_memory.h" // os::reserve_pages, os::protect_pages (map_second_value_block)
+#include "chunk/internal/bad_ptr_check.h"       // CHUNK_CHECK_VALUES_PTR
+#include "chunk/internal/zero_or_value_candidate_list_check.h" // zero_or_value_missing_candidate_list
 
 /**
  * @file zero_or_value_chunk_inline.h

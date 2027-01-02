@@ -47,8 +47,7 @@
 #include "chunk/internal/zero_any_chunk.h"       // zero_any::Chunk<T>: the ChunkT<T>:: calls
 #include "chunk/zero_array.h"                    // ArrayChunkCore complete: ArrayType::clear_all_dirty_bitsets
 #include "chunk/internal/array_chunk_for.h"      // ArrayChunkForT
-#include "chunk/internal/concept_chunk.h"        // IsChunk, IsZeroOrValue, IsZeroAnyFamily
-#include "chunk/internal/chunk_func.h"           // load_balance_reuse_lists (the policies' header declares it)
+#include "chunk/internal/chunk_func.h" // the bodies of load_balance_reuse_lists, need_load_balance_reuse_lists
 
 namespace shrink_array
 {

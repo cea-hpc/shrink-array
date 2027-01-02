@@ -46,6 +46,7 @@
 #include "chunk/internal/array_users.h"           // ArrayUsers: a row per array
 #include "chunk/log.h"                            // CHUNK_LOG (set_chunk_size refusal)
 #include "chunk/internal/chunk_stats.h"           // inc_chunk_dirty_gate (sync_chunk, CHUNK_STATS)
+#include "chunk/internal/invariant_check.h"       // CHUNK_INVARIANT_FAILED
 
 namespace shrink_array
 {

@@ -19,24 +19,18 @@
 #include <concepts>    // std::assignable_from
 #include <functional>  // std::plus, std::minus
 #include <ostream>     // std::ostream
-#include <utility>     // std::pair
 #include <type_traits> // std::is_convertible_v
-#include <vector>      // std::vector
 
-#include "chunk/internal/pointer_map_base.h"  // the hash map shared with zero_or_value::PointerMap
-#include "chunk/config.h"                     // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
-#include "chunk/internal/array_chunk_for.h"   // ArrayKey (the registry keys)
-#include "chunk/internal/chunk_size_policy.h" // set_thread_chunk_size, set_thread_alloc_key
+#include "chunk/internal/pointer_map_base.h" // the hash map shared with zero_or_value::PointerMap
+#include "chunk/config.h"                    // chunk_config::use_fast_block_compression, build_config::chunk_dynamic
+#include "chunk/internal/array_chunk_for.h"  // ArrayKey (the registry keys)
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanAssignment, IsCleanCompoundOp, ElementAddable
 #include "chunk/internal/in_t.h"                        // InT<T>
-#include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
 #include "chunk/internal/conditional_counter.h"         // CounterValueT — resync_n_val_eq_zero
 #include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE
 #include "chunk/internal/proxy_base.h"                  // ProxyBase
-#include "chunk/internal/read_reclaim.h"                // read_reclaim::ReadSection
-#include "chunk/internal/chunk_stats.h" // inc_chunk_read<> (a dependent call the include tools cannot attribute)
-#include "chunk/internal/immortal.h"    // Immortal / LazyImmortal: statics safe for global arrays
-#include "chunk/internal/same_value.h"  // same_value
+#include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/same_value.h"                  // same_value
 
 /*---------------------------------------------------------------------------*/
 /*---------------------------------------------------------------------------*/

@@ -19,13 +19,11 @@
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::is_convertible_v
 #include <utility>     // std::forward
 
-#include "chunk/bit.h"    // is_bool_like_v: bool and Bit share the bool path
-#include "chunk/config.h" // chunk_config::use_fast_block_compression, build_config::do_check
-#include "chunk/internal/concept_is_clean_assignment.h" // BaseT, IsCleanCompoundOp
-#include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE
-#include "chunk/internal/in_t.h"                        // InT<T>
-#include "chunk/internal/proxy_base.h"                  // ProxyBase
-#include "chunk/internal/same_value.h"                  // same_value
+#include "chunk/bit.h"                       // is_bool_like_v: bool and Bit share the bool path
+#include "chunk/internal/def_force_inline.h" // CHUNK_FORCE_INLINE
+#include "chunk/internal/in_t.h"             // InT<T>
+#include "chunk/internal/proxy_base.h"       // ProxyBase
+#include "chunk/internal/same_value.h"       // same_value
 
 namespace shrink_array
 {
@@ -167,7 +165,7 @@ class SecondValueProxyBase : public ProxyBase<Derived, T, ChunkT>
      * @details Same test as mark_for_compression_if_needed() above, except that
      *          the memory check expects the OLD value: before the store memory
      *          still holds it, and expecting the new one would queue the chunk on
-     *          every write that changes the value, whatever should_mark said.
+     *          every write that changes the value, whatever the pre-check said.
      * @param second_val  The second constant value
      * @param new_value   The value about to be stored
      * @param first_value The first constant value

@@ -26,7 +26,7 @@
 // pointer, not the eventual reader in the deferred write_body.
 //
 // A valid values pointer is one of:
-//   - nullptr (transient, tolerated by is_written checks)
+//   - nullptr (transient, tolerated by the written() checks)
 //   - a first_value / second_value(second_index) constant block (aligned to alignof(T))
 //   - a chunk buffer from allocate_chunk_internal (always ≥ 8-byte aligned,
 //     and at an address well above the low pages)
@@ -70,7 +70,7 @@ template <typename T>
     {
         const auto addr = ::fast_alloc::address_bits(ptr);
 
-        // nullptr is tolerated — is_written checks handle it explicitly.
+        // nullptr is tolerated — the written() checks handle it explicitly.
         if (ptr == nullptr)
         {
             return;

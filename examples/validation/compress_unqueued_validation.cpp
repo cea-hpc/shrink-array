@@ -251,8 +251,8 @@ int run([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
 {
     Runtime::init(true);
     println("=== compress_unqueued_validation [variant = {}] ===", variant_name());
-    int fails = run_unqueued<double>("double") + run_unqueued<int>("int") + run_shrunk<double>("double") +
-                run_shrunk<int>("int") + run_in_region();
+    const int fails = run_unqueued<double>("double") + run_unqueued<int>("int") + run_shrunk<double>("double") +
+                      run_shrunk<int>("int") + run_in_region();
     println("compress_unqueued_validation: {}", fails ? "FAILED" : "OK");
     return fails ? 1 : 0;
 }

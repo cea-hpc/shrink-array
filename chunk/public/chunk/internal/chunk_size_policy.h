@@ -24,7 +24,7 @@
 //   * size()     — elements per chunk (a power of two or a multiple of 64,
 //                  is_valid_chunk_size),
 //   * chunk_of(i) / offset_of(i) — i / size() and i % size(),
-//   * modulo()   — size - 1; shift() is log2(size), for a power of two only.
+//   * modulo()   — size - 1, the offset mask of a power of two.
 //
 //   * StaticChunkSize  — compile-time (-DCHUNK_SIZE), constexpr. The default.
 //   * DynamicChunkSize — run-time, changed by set_size() (rechunk_to,
@@ -35,7 +35,6 @@
 
 #include <atomic>      // std::atomic (ChunkElems: the size cell)
 #include <bit>         // std::has_single_bit
-#include <cstddef>     // std::size_t (pow2.h uses size_t unqualified)
 #include <cstdint>     // std::uint64_t (DynamicChunkSize's divider), std::uint8_t (ChunkSizeError)
 #include <optional>    // std::optional (chunk_size_error)
 #include <type_traits> // std::conditional_t, std::make_unsigned_t
@@ -43,7 +42,7 @@
 #include "chunk/config.h"                     // build_config::chunk_dynamic, build_config::any_check
 #include "chunk/internal/pow2.h"              // log2int (constexpr, also usable at run time)
 #include "chunk/internal/host_device.h"       // CHUNK_HD (StaticChunkSize, ChunkElems: the core layer)
-#include "chunk/internal/chunk_size_config.h" // static_chunk_size / static_chunk_shift / static_chunk_mask
+#include "chunk/internal/chunk_size_config.h" // static_chunk_size / static_chunk_mask
 #include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED (an invalid geometry)
 #include "chunk/log.h"                        // CHUNK_LOG (warn_chunk_size_refused)
 
@@ -308,11 +307,6 @@ struct StaticChunkSize
     {
         return static_chunk_size;
     }
-    /// @brief log2(size()): the shift that turns an element index into a chunk index.
-    CHUNK_HD static constexpr unsigned int shift() noexcept
-    {
-        return static_chunk_shift;
-    }
     /// @brief size() - 1: the mask that turns an element index into an offset in its chunk.
     CHUNK_HD static constexpr unsigned int modulo() noexcept
     {
@@ -356,11 +350,6 @@ class DynamicChunkSize
     [[nodiscard]] unsigned int size() const noexcept
     {
         return size_;
-    }
-    /// @brief log2(size()): the shift that turns an element index into a chunk index.
-    [[nodiscard]] unsigned int shift() const noexcept
-    {
-        return shift_;
     }
     /// @brief size() - 1: the mask that turns an element index into an offset in its chunk.
     [[nodiscard]] unsigned int modulo() const noexcept

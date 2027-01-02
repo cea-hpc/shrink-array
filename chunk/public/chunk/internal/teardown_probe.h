@@ -49,10 +49,6 @@ enum class TeardownStep : std::size_t
     count       ///< number of steps
 };
 
-/// @brief The steps' names, as printed (same order as TeardownStep).
-inline constexpr std::array<const char*, static_cast<std::size_t>(TeardownStep::count)> teardown_step_names{
-    "entry", "flush", "candidates", "terminal", "park", "registry", "tables", "key drain", "erase", "list unmap"};
-
 /// @brief The per-thread teardown split (see the top of this file).
 struct TeardownProbe
 {

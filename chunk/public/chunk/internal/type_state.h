@@ -21,7 +21,6 @@
 #include <vector>  // std::vector
 
 #include "chunk/bit.h"                           // is_bool_like_v: bool and Bit share the bool path
-#include "chunk/config.h"                        // build_config::threaded, chunk_config::chunk_dynamic
 #include "chunk/internal/immortal.h"             // internal::LazyImmortal
 #include "chunk/internal/pmp_chunk.h"            // CHUNK_PMP_THREAD_CAPACITY (max_thr)
 #include "chunk/internal/second_value_info.h"    // SecondValueInfo (ArrayInfo)

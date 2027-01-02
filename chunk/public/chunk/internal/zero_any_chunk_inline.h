@@ -18,9 +18,7 @@
 
 #include <algorithm>       // std::fill_n (the create_value fills)
 #include <cstddef>         // std::size_t
-#include <cstdlib>         // std::abort
 #include <optional>        // std::nullopt (the clears)
-#include <thread>          // std::this_thread::yield (wait_before_materialise)
 #include <type_traits>     // std::remove_cvref_t (the re-queued candidates)
 #include <atomic>          // std::memory_order_* on the values pointer
 #include <ranges>          // std::views::reverse (the clears, last chunk first)
@@ -33,7 +31,7 @@
 #include "chunk/internal/chunk_size_policy.h" // ChunkElems, set_thread_chunk_size
 #include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_*, get_thr_rank_fast, pmp::team
 #include "chunk/config.h"                     // build_config::threaded, chunk_config::use_chunk_steal_mark
-#include "chunk/internal/cpu_pause.h"         // CHUNK_CPU_PAUSE (spin in create_value*)
+#include "chunk/internal/cpu_pause.h"         // spin_wait_while (create_value*)
 #include "chunk/internal/zero_any_chunk.h" // the declarations these bodies belong to (self-contained, like the other *_inline.h)
 #include "chunk/internal/zero_any_proxy.h"      // zero_any::Proxy<T>
 #include "chunk/internal/type_state.h"          // Manager:: (dependent calls the include tools cannot attribute)
@@ -43,6 +41,8 @@
 #include "chunk/internal/second_value_registry.h" // SecondValueRef
 #include "chunk/internal/queue_flag.h"            // queue_flag::hand_back / release: the pass's hand-back
 #include "chunk/internal/same_value.h"            // same_value
+#include "chunk/internal/ring_log_debug.h"        // EventCode, get_tid, ring_log
+#include "chunk/internal/chunk_stats.h"           // add_chunk_bytes_freed, add_chunk_released, inc_chunk_compress
 
 /**
  * @file zero_any_chunk_inline.h

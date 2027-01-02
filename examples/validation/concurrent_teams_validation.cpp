@@ -56,7 +56,6 @@
 #ifdef _OPENMP
     #include <omp.h> // omp_get_num_teams, omp_get_team_num
 #endif
-#include <vector> // std::vector
 
 #include "chunk/internal/chunk_traits.h" // forward decls + default IntType = int
 #include "chunk/runtime.h"               // Runtime::init

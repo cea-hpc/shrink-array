@@ -25,6 +25,7 @@
 #include "chunk/config.h"                         // build_config::any_check, chunk_config::use_compression_with_counter
 #include "chunk/internal/pmp_chunk.h"             // get_thr_rank_fast
 #include "chunk/internal/second_value_registry.h" // SecondValueRef
+#include "chunk/internal/type_name.h"             // type_name
 
 namespace shrink_array
 {

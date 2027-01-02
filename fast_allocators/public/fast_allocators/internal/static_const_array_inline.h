@@ -29,6 +29,7 @@
 #include "fast_allocators/internal/svalloc.h"            // svalloc, svfree, svalloc_align, svfree_align
 #include "fast_allocators/internal/alloc_config.h"       // alloc_config::use_std_alloc / threaded
 #include "fast_allocators/internal/pmp_runtime.h"        // pmp::in_parallel, pmp::thread_rank
+#include "fast_allocators/internal/raw_memory.h"         // load_from_bytes, store_to_bytes
 
 namespace fast_alloc
 {

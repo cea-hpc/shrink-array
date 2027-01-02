@@ -40,8 +40,7 @@
 #include <mutex>   // std::once_flag, std::call_once
 #include <vector>  // std::vector
 
-#include "chunk/config.h"             // build_config::chunk_dynamic, needs_explicit_phases
-#include "chunk/internal/pmp_chunk.h" // CHUNK_PMP_MAX_THREADS
+#include "chunk/config.h" // build_config::chunk_dynamic, needs_explicit_phases
 
 namespace shrink_array::churn
 {

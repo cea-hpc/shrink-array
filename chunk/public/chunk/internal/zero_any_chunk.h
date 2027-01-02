@@ -20,19 +20,15 @@
 #include <tuple>       // the candidate-list entries
 #include <type_traits> // std::is_same_v (concurrent-ops base)
 #include <vector>      // std::vector
-#include <optional>    // std::nullopt
 
 #include "fast_allocators/internal/raw_memory.h"    // address_bits
 #include "chunk/config.h"                           // build_config::threaded, chunk_config
 #include "chunk/internal/chunk_traits.h"            // ChunkTraits<Derived>::ManagerType (ChunkImpl, ChunkThreadPolicy)
-#include "chunk/internal/invariant_check.h"         // invariant_failed
 #include "chunk/internal/second_value_registry.h"   // SecondValueRegistry, SecondValueRef
 #include "chunk/internal/pmp_chunk.h"               // CHUNK_PMP_THREAD_RANK
-#include "chunk/internal/ring_log_debug.h"          // ScopedRingLog, ring_log_* (RING_LOG builds)
 #include "chunk/internal/chunk_size_policy.h"       // ChunkElems
 #include "chunk/internal/const_slot.h"              // ConstSlot, const_slot_of
 #include "chunk/internal/second_value_chunk_base.h" // SecondValueChunkBase
-#include "chunk/internal/chunk_stats.h"             // inc_chunk_write
 
 #include "chunk/internal/chunk_tuples.h" // ZeroAnyCompOf, CandidateList
 #include "chunk/internal/immortal.h"     // Immortal / LazyImmortal: statics safe for global arrays
@@ -108,11 +104,6 @@ class ChunkConcurrentOps
     {
         return static_cast<Base*>(self());
     }
-    /// @brief `this` as a pointer to the SecondValueRegistry base.
-    Holder* holder() noexcept
-    {
-        return static_cast<Holder*>(self());
-    }
 
     /// @brief Compact identity of this chunk for the ring log: its address past
     ///        the alignment bits. Callers mask it to 24 bits and pack a tag into
@@ -187,10 +178,6 @@ class ChunkStateQueries
     [[nodiscard]] const Base* base() const noexcept
     {
         return static_cast<const Base*>(self());
-    }
-    [[nodiscard]] const Holder* holder() const noexcept
-    {
-        return static_cast<const Holder*>(self());
     }
 
     /// @brief Complement of is_second_value().

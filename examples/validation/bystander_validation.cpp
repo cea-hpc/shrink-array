@@ -441,7 +441,7 @@ int run(int /*argc*/, char** /*argv*/)
     Runtime::init(true);
     println("=== bystander_validation ({}) ===", variant_name());
     int fails = 0;
-    for (Op op : {copy_assign, move_assign, swap, clear, shrink_to_fit})
+    for (const Op op : {copy_assign, move_assign, swap, clear, shrink_to_fit})
     {
         fails += run_case(op);
     }

@@ -41,13 +41,10 @@
 #include "chunk/bit.h"                        // is_bool_like_v: bool and Bit share the bool path
 #include "chunk/internal/array_chunk_for.h"   // ArrayKey, zero_or_value::Chunk (the keys)
 #include "chunk/internal/pointer_map_base.h"  // the hash map shared with zero::PointerMap
-#include "chunk/internal/pmp_chunk.h"         // CHUNK_PMP_* — thread rank without an #ifdef _OPENMP
 #include "chunk/internal/value_less.h"        // ValueLess
 #include "chunk/internal/in_t.h"              // InT<T>
-#include "chunk/config.h"                     // build_config::any_check
-#include "chunk/internal/invariant_check.h"   // CHUNK_INVARIANT_FAILED
+#include "chunk/config.h"                     // chunk_config::use_fast_block_compression
 #include "chunk/internal/second_value_info.h" // SecondValueInfo (ArrayInfo)
-#include "chunk/log.h"                        // CHUNK_LOG (report_key_not_found)
 
 namespace shrink_array
 {
@@ -246,7 +243,7 @@ class PointerMap : public PointerMapBase<ArrayKey<Chunk<T>>, SecondValueInfo<T>>
     ///        array @p key.
     [[nodiscard]] ArrayInfo get_info_second_value(Key key) const noexcept;
 
-    // erase(), swap_entries(), exists(), size() and for_each_key() come from
+    // erase(), swap_entries(), size() and for_each_key() come from
     // PointerMapBase (shared with zero::PointerMap).
 };
 

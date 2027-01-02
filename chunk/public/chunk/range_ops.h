@@ -815,7 +815,7 @@ void fill_range(Arr& arr, std::size_t first, std::size_t last, const U& fill_val
                 {
                     return;
                 }
-                T* const dst = internal::arm_then_store(arr, ch, s, [&](std::size_t) { return value; });
+                const T* const dst = internal::arm_then_store(arr, ch, s, [&](std::size_t) { return value; });
                 if (dst == nullptr)
                 {
                     return;
@@ -886,7 +886,7 @@ void copy_range(Arr& arr, std::size_t first, std::size_t last, It src_first, boo
             }
             else
             {
-                T* const dst = internal::arm_then_store(arr, ch, s, src_at);
+                const T* const dst = internal::arm_then_store(arr, ch, s, src_at);
                 if (dst == nullptr)
                 {
                     return;

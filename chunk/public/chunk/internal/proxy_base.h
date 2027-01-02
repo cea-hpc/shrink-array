@@ -24,29 +24,26 @@
 #include <type_traits> // std::is_integral_v, std::is_same_v, std::conditional_t, std::remove_reference_t
 #include <atomic>      // std::atomic
 #include <complex>     // std::complex
-#include <cstdlib>     // std::size_t
+#include <cstddef>     // std::size_t
 #include <functional>  // std::plus, std::minus, std::multiplies, std::divides
 #include <cstdint>     // std::intmax_t, std::uintmax_t (divisor_outside_element)
 #include <limits>      // std::numeric_limits (same)
 
-#include "chunk/internal/element_access.h" // elem_get / elem_set, is_packed_bit_v: Bit buffers are words of bits
-#include "chunk/config.h"                  // chunk_config::use_fast_block_compression, build_config::any_check
-#include "chunk/internal/chunk_stats.h" // inc_chunk_* in the bodies (dependent calls the include tools cannot attribute)
-#include "chunk/internal/def_force_inline.h"            // CHUNK_FORCE_INLINE: the write engine and its wrappers
-#include "chunk/internal/array_chunk_for.h"             // ArrayKey (ptr_on_array_)
-#include "chunk/internal/in_t.h"                        // InT<T>
-#include "chunk/internal/invariant_check.h"             // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/proxy_operators.h"             // ProxyOperators
-#include "chunk/internal/second_value_registry.h"       // SecondValueRegistry: second-value identifiers
-#include "chunk/internal/relaxed_element.h"             // store_value: zero_any's relaxed element stores
+#include "chunk/internal/element_access.h"        // elem_get / elem_set, is_packed_bit_v: Bit buffers are words of bits
+#include "chunk/config.h"                         // chunk_config::use_fast_block_compression, build_config::any_check
+#include "chunk/internal/def_force_inline.h"      // CHUNK_FORCE_INLINE: the write engine and its wrappers
+#include "chunk/internal/array_chunk_for.h"       // ArrayKey (ptr_on_array_)
+#include "chunk/internal/in_t.h"                  // InT<T>
+#include "chunk/internal/invariant_check.h"       // CHUNK_INVARIANT_FAILED
+#include "chunk/internal/proxy_operators.h"       // ProxyOperators
+#include "chunk/internal/second_value_registry.h" // SecondValueRegistry: second-value identifiers
+#include "chunk/internal/relaxed_element.h"       // store_value: zero_any's relaxed element stores
 #include "chunk/internal/concept_is_clean_assignment.h" // IsCleanCompoundOp, IsCleanShiftOp, BaseT
 #include "chunk/internal/crtp_support.h"                // CRTPSupport
-#include "chunk/internal/test_hooks.h"                  // TEST KNOB: CHUNK_TEST_READ_DELAY_EVERY (read_values)
 #include "chunk/internal/read_reclaim.h"                // ReadSection: read_values_outside_session
 #include "chunk/internal/stable_table.h"                // StableTable: the outer per-array tables
 #include "chunk/internal/immortal.h"                    // Immortal / LazyImmortal: statics safe for global arrays
 #include "chunk/internal/parallel_storage_init.h"       // NoInitVector, make_filled: the candidate-flag rows
-#include "chunk/internal/same_value.h"                  // same_value
 #include "chunk/internal/chunk_size_policy.h"           // ChunkElems (candidate_elems)
 #include "chunk/internal/queue_flag.h"                  // queue_flag::try_queue (try_queue_chunk)
 

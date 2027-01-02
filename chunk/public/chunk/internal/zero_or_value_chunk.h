@@ -22,23 +22,18 @@
 #include <type_traits> // std::is_same_v, std::conditional_t
 #include <vector>      // std::vector
 
-#include "chunk/internal/chunk_size_config.h"                  // static_chunk_size
-#include "chunk/internal/chunk_size_policy.h"                  // ChunkElems, DynamicChunkSize
-#include "chunk/internal/dependent_false.h"                    // dependent_false_v (wrong-type branches)
-#include "chunk/internal/in_t.h"                               // InT
-#include "chunk/internal/element_access.h"                     // Bit buffers: words of bits
-#include "chunk/internal/bit_words.h"                          // bits::fill_bits, bits::WordT
-#include "chunk/config.h"                                      // build_config::threaded, chunk_config
-#include "chunk/internal/invariant_check.h"                    // CHUNK_INVARIANT_FAILED
-#include "chunk/internal/bad_ptr_check.h"                      // CHUNK_CHECK_VALUES_PTR (check builds)
-#include "chunk/internal/pmp_chunk.h"                          // get_thr_rank_fast, CHUNK_PMP_THREAD_RANK
-#include "chunk/internal/zero_or_value_candidate_list_check.h" // zero_or_value_missing_candidate_list
-#include "chunk/internal/zero_or_value_proxy.h"                // zero_or_value::Proxy
-#include "chunk/internal/second_value_chunk_base.h"            // SecondValueChunkBase
-#include "chunk/internal/conditional_counter.h"                // ConditionalCounter, CounterValueT
-#include "chunk/internal/chunk_tuples.h"                       // CandidateList (the candidate lists)
-#include "chunk/internal/immortal.h"          // Immortal / LazyImmortal: statics safe for global arrays
-#include "chunk/internal/second_value_info.h" // SecondValueInfo (ArrayInfo)
+#include "chunk/internal/chunk_size_policy.h"       // ChunkElems, DynamicChunkSize
+#include "chunk/internal/in_t.h"                    // InT
+#include "chunk/internal/element_access.h"          // Bit buffers: words of bits
+#include "chunk/internal/bit_words.h"               // bits::fill_bits, bits::WordT
+#include "chunk/config.h"                           // build_config::threaded, chunk_config
+#include "chunk/internal/pmp_chunk.h"               // get_thr_rank_fast, CHUNK_PMP_THREAD_RANK
+#include "chunk/internal/zero_or_value_proxy.h"     // zero_or_value::Proxy
+#include "chunk/internal/second_value_chunk_base.h" // SecondValueChunkBase
+#include "chunk/internal/conditional_counter.h"     // ConditionalCounter, CounterValueT
+#include "chunk/internal/chunk_tuples.h"            // CandidateList (the candidate lists)
+#include "chunk/internal/immortal.h"                // Immortal / LazyImmortal: statics safe for global arrays
+#include "chunk/internal/second_value_info.h"       // SecondValueInfo (ArrayInfo)
 
 namespace shrink_array
 {

@@ -102,7 +102,6 @@ struct ChunkPmpSchedule
 
     #include "chunk/internal/invariant_check.h" // CHUNK_INVARIANT_FAILED
     #include "chunk/internal/env_parse.h"       // CHUNK_THREAD_CAPACITY
-    #include "chunk/log.h"                      // CHUNK_LOG
 
 namespace shrink_array
 {

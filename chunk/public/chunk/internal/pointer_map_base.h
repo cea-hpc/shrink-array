@@ -75,16 +75,6 @@ class PointerMapBase
      */
     bool swap_entries(Key key_a, Key key_b) noexcept;
 
-    /**
-     * @brief Whether @p key is currently registered.
-     * @param key the array address to test.
-     */
-    [[nodiscard]] bool exists(Key key) const noexcept
-    {
-        const internal::RegistryReadLock registry_lock(internal::registry_mutex());
-        return entries_.contains(key);
-    }
-
     /// @brief Number of registered keys.
     [[nodiscard]] int size() const noexcept
     {

@@ -23,6 +23,7 @@
 
 #include "chunk/internal/deferred_op_pool.h"    // the class these bodies belong to
 #include "fast_allocators/internal/os_memory.h" // os::is_mapped (the allocation probe)
+#include "chunk/internal/env_parse.h"           // env_number
 
 namespace shrink_array
 {

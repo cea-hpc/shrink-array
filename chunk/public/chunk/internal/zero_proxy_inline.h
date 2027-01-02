@@ -33,6 +33,7 @@
 #include "chunk/log.h"                      // CHUNK_LOG, CHUNK_LOG_ALWAYS
 #include "chunk/internal/same_value.h"      // same_value
 #include "chunk/internal/test_hooks.h"      // TEST KNOB: test_hooks::maybe_read_delay
+#include "chunk/internal/chunk_stats.h"     // inc_chunk_read, inc_chunk_write
 
 namespace shrink_array
 {
@@ -538,7 +539,7 @@ void zero::Proxy<T>::execute_inplace_operation(Lambda operation)
     // 0 <<= k, ...) is not materialised: the operation (a pure function of the
     // element) is tried on the constant. In every build: with fast block
     // compression a materialised chunk whose element goes 0 -> 0 is never queued
-    // (should_mark needs old != 0 && new == 0), so it would hold its buffer for good.
+    // (should_mark_for_compression() needs old != 0 && new == 0), so it would hold its buffer for good.
     if (is_val)
     {
         auto probe = static_cast<T>(Chunk<T>::first_value);

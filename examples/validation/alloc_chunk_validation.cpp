@@ -822,8 +822,8 @@ int case_compress_call()
         arr[index] = T{};
     }
     arr.compress();
-    std::vector<T> ref(static_cast<std::size_t>(count), T{});
-    int            bad = mismatches<T>(arr, ref);
+    const std::vector<T> ref(static_cast<std::size_t>(count), T{});
+    int                  bad = mismatches<T>(arr, ref);
     if (arr.written_chunk_count() != 0)
     {
         ++bad;

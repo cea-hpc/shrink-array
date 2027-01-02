@@ -61,8 +61,6 @@
 #include <array>   // std::array
 #include <cmath>   // std::signbit, std::isnan
 #include <complex> // std::complex
-#include <cstdint> // std::uint64_t
-#include <cstdlib> // std::strtol
 #include <cstring> // std::memcmp
 #include <format>  // std::format (run_compound_on_zero)
 #include <limits>  // std::numeric_limits

@@ -39,7 +39,6 @@
 
 #include "chunk/config.h"                       // build_config::any_check, chunk_config::do_check
 #include "chunk/internal/in_t.h"                // InT<T>
-#include "chunk/internal/invariant_check.h"     // CHUNK_INVARIANT_FAILED (chunks_for)
 #include "chunk/internal/chunk_traits.h"        // ArrayChunkTraits, zero_or_value::Proxy
 #include "chunk/internal/crtp_support.h"        // CRTPSupport
 #include "chunk/internal/array_chunk_core.h"    // ArrayChunkCore — geometry, chunks, bitset, identity

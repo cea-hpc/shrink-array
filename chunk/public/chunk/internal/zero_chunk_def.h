@@ -16,15 +16,8 @@
 
 #pragma once
 
-#include <complex>     // std::complex
-#include <type_traits> // std::is_same_v
-
 namespace shrink_array
 {
-
-/// @brief True when T is an instance of std::complex.
-template <typename T>
-concept ComplexType = requires { typename T::value_type; } && std::is_same_v<T, std::complex<typename T::value_type>>;
 
 namespace zero
 {
