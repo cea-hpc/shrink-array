@@ -32,6 +32,7 @@
 
 #include "chunk/config.h"                       // g_ompt_suspended, g_in_rechunk_rebuild
 #include "chunk/internal/churn_counters.h"      // churn::note_phase_end
+#include "chunk/internal/memory_budget_check.h" // internal::check_memory_budget
 #include "chunk/internal/pmp_chunk.h"           // chunk_pmp_library_rank, chunk_thread_capacity, internal::t_first_use
 #include "chunk/internal/type_state_registry.h" // TypeStateRegistry
 #include "chunk/phases.h"                       // begin_parallel_phase, finalize_*
@@ -210,6 +211,7 @@ inline void region_ends()
     if (!g_in_rechunk_rebuild.load(std::memory_order_acquire))
     {
         ending = true;
+        const internal::MemoryBudgetHold budget_hold;
         // One compression phase (churn_counters.h), counted by finalize_parallel_phase() below in
         // the builds whose programs make the phase calls.
         churn::g_counted_at_region_end.store(false, std::memory_order_relaxed);
@@ -242,6 +244,12 @@ inline void region_ends()
         g_fast_omp_rank = -1;
     }
     flush_allocator_free_batches();
+    // Here, not in the finalize_parallel_phase() above (it checks nothing while `ending`): the
+    // pass may come after it. Not during a re-chunk's rebuild, where no phase ended.
+    if (!g_in_rechunk_rebuild.load(std::memory_order_acquire))
+    {
+        internal::check_memory_budget();
+    }
 }
 
 } // namespace shrink_array::region_events

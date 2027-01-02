@@ -64,6 +64,9 @@ begin_parallel_phase finalize_parallel_phase finalize_parallel_phase_only_flush
 finalize_parallel_phase_after_flush finalize_barrier_phase parallel_phase compress_all replay_deferred_writes
 pmp::current_team for_static for_static_chunks
 
+[chunk/memory_budget.h]
+set_memory_budget memory_usage MemoryUsage over_budget MemoryBudgetHandler
+
 [chunk/tbb_adaptor.h]
 tbb::parallel_for tbb::phase_body tbb::PhaseBody tbb::use_tbb_for_library_teams
 

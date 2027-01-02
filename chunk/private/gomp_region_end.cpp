@@ -127,6 +127,10 @@ void region_end()
             next_look       = done + std::min<Clock::duration>(20 * (done - after), std::chrono::seconds(1));
         }
     }
+    else
+    {
+        internal::check_memory_budget(); // no pass is due, but the region may have taken memory
+    }
 }
 
 /// @brief The runtime's own @p name, behind ours in the symbol search.

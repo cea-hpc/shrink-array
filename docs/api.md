@@ -148,7 +148,8 @@ Not provided: `data()`, mutable iterators, `insert` / `erase` in the middle, an 
 **Errors.** `at()` past the end, `front()` and `back()` on an empty array throw
 `std::out_of_range`, a negative size `std::length_error`; the array is unchanged. **Running out of
 memory is fatal**: a write to a compressed chunk may need a buffer, and when the system refuses
-one the program stops with a message, whatever the thread, with no exception to catch. That
+one the program stops with a message, whatever the thread, with no exception to catch: a memory
+budget (section 6) warns the program before. That
 includes the end of a phase, where the deferred writes are replayed and may need buffers too. A
 compression that runs out of memory stops it too, except where `compress()` throws `std::bad_alloc`:
 the elements are then unchanged. `reclaim_second_values()` throws it, with nothing freed.
@@ -255,6 +256,20 @@ stay materialised.
 | `finalize_barrier_phase()` | inside a region, after an explicit `omp barrier`: makes the writes before it visible after it. OpenMP backend only |
 | `parallel_phase([n,] body)` | instead of the first two: a parallel region (`n` threads, or the runtime's) running `body` on every thread, with `begin_parallel_phase()` before it and `finalize_parallel_phase()` after the region; the worksharing goes in `body`: `pmp::current_team().for_static(first, last, f)`, or `for_static_chunks(first, last, chunk, f)` for round-robin blocks, on every backend, or an `omp for` in an OpenMP build only (the std backend runs `body` on every rank with the pragma gone) |
 | `tbb::parallel_for(...)` | a TBB program, std or serial backend (`chunk/tbb_adaptor.h`): the arguments of `oneapi::tbb::parallel_for`, with `begin_parallel_phase()` before every piece and `finalize_parallel_phase()` after the call; `tbb::phase_body(body)` (a `tbb::PhaseBody`) is the piece wrapper alone, for a `oneapi::tbb::parallel_for` nested in the body |
+
+**A memory budget** (`chunk/memory_budget.h`), to be told before the memory runs out:
+
+| call | what it does |
+|---|---|
+| `set_memory_budget(bytes, handler)` | at the end of a phase that leaves the process over `bytes` of resident memory, calls `handler` (a `MemoryBudgetHandler`, which receives a `MemoryUsage`): once, then again only after the process has come back to 90 % of the budget. Without a handler, a warning on the log; `bytes` 0: no budget |
+| `memory_usage()` | the process's resident memory now and its budget; `over_budget()` compares them. For a program that prefers to look by itself |
+
+The memory is that of the whole process, the program's own data included, as the system and the batch
+scheduler count it. The handler may read the arrays, call `compress_all()` and
+`release_chunk_pools()`, write a checkpoint, set a flag for the main loop or end the process; it must
+not write, resize, re-chunk or destroy an array. Nothing is checked during a phase: keep between the
+budget and the system's limit what one phase may add. A serial build checks in
+`finalize_parallel_phase()` and `compress_all()` only.
 
 A `begin_parallel_phase()` with no `finalize_parallel_phase()` since the previous region stops
 the program, in every build where the program makes these calls, and so does a deferred write in a

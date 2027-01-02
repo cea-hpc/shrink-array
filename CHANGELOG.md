@@ -72,6 +72,9 @@ the tag's checksum to the recipe.
   `thread_local` object's destructor must not open a region there: Windows starts no thread while
   another one exits. An element type aligned on more than 64 bytes does not compile with MSVC (C2719).
   fast_allocators: `os_memory_windows.h`, `os_process_windows.h` and `wide_arithmetic.h` (internal).
+- A memory budget (`chunk/memory_budget.h`): `set_memory_budget(bytes, handler)` calls the program at
+  the end of a phase that leaves the process over the budget, before the system refuses memory or
+  kills it; `memory_usage()` gives the figures at any time (`memory_budget_validation`).
 - `shrink_gui`: a "Memory per core" field (`-M`), by default all of the node's memory as
   `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the
   site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.
@@ -131,6 +134,9 @@ the tag's checksum to the recipe.
 
 ### Fixed
 
+- Fast allocator: when the system refuses a reservation of 256 MiB (`ulimit -v`, strict overcommit),
+  the arena asks again for less, down to what the allocation needs. The program stopped with that
+  memory still available (`arena_growth_validation`).
 - `release_chunk_pools()` in a program that goes on using the library. With the fast allocator
   and threads, it forgot the buffers that the destroyed arrays had parked instead of giving them
   back: the memory of every array destroyed before a call stayed resident, call after call. In a

@@ -619,6 +619,10 @@ foreach(_geom IN LISTS _rt_geometries)
     # alloc_failure_validation: resize(), rechunk_to() and the constructors when a per-chunk
     # table cannot be allocated (test_hooks.h). Every variant, default static size and dyn.
     list(APPEND _group alloc_failure_validation)
+    # memory_budget_validation: set_memory_budget() calls its handler at the phase end that
+    # passes the budget, once, and again after the process came back under it. Every variant,
+    # default static size and dyn, at 1 and 8 threads.
+    list(APPEND _group memory_budget_validation)
     # deferred_path_validation: every write path through the deferred queue,
     # forced by the test hook (test_hooks.h, switched on by the harness), at
     # 1 and 8 threads. Every variant and geometry: its replay path reads the
@@ -747,6 +751,13 @@ foreach(_geom IN LISTS _rt_geometries)
         # rank's candidates.
         validation_add_test(${_base}_aggressive ${_exe} ${_h} "8")
         set_property(TEST ${_base}_aggressive_8thr APPEND PROPERTY ENVIRONMENT CHUNK_AGGRESSIVE_COMPRESSION=1)
+      elseif (_h STREQUAL "memory_budget_validation")
+        # 77 = skipped: the system does not give the process's memory.
+        validation_add_test(${_base} ${_exe} ${_h} "1;8")
+        set_property(TEST ${_base}_1thr PROPERTY SKIP_RETURN_CODE 77)
+        if (CHUNK_THREADED)
+          set_property(TEST ${_base}_8thr PROPERTY SKIP_RETURN_CODE 77)
+        endif()
       elseif (_h STREQUAL "deferred_path_validation")
         validation_add_test(${_base} ${_exe} ${_h} "1;8")
       elseif (_h MATCHES "^(foreign_threads|nan_check|stale_proxy)_validation$")
@@ -1055,6 +1066,15 @@ validation_standalone(rank_registry_validation THREADS OPENMP INCLUDES ${PROJECT
 # after the other, or in waves, map no more chunks than are alive at once.
 # 77: under AddressSanitizer, where it checks nothing.
 validation_standalone(slab_meta_validation THREADS SKIP77 INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+
+# --- arena_growth_validation: a slab arena (fast_allocators/slab_arena.h) alone,
+# header only, in a process whose address space is capped: a refused reservation is
+# asked for again smaller, and only a slab that does not fit either is fatal.
+# 77: under AddressSanitizer and ThreadSanitizer, which do not survive the cap.
+# Not on Windows: no RLIMIT_AS there.
+if (NOT WIN32)
+  validation_standalone(arena_growth_validation THREADS SKIP77 INCLUDES ${PROJECT_SOURCE_DIR}/fast_allocators/public)
+endif()
 
 # --- log_validation: the library's log (fast_allocators/internal/log_core.h)
 # alone -- CHUNK_LOG / CHUNK_LOG_FILE, the filter, a sink, the rate-limited

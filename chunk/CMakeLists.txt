@@ -532,6 +532,7 @@ set(CHUNK_INTERNAL_HEADERS
         public/chunk/internal/exclusive_step.h
         public/chunk/internal/teardown_park.h
         public/chunk/internal/teardown_probe.h
+        public/chunk/internal/memory_budget_check.h
         public/chunk/internal/test_hooks.h
         public/chunk/internal/value_less.h
         public/chunk/internal/value_slab.h
@@ -553,6 +554,7 @@ set(CHUNK_PUBLIC_HEADERS
         public/chunk/chunk_exchange.h
         public/chunk/runtime.h
         public/chunk/phases.h
+        public/chunk/memory_budget.h
         public/chunk/tbb_adaptor.h
         public/chunk/chunk_size_advisor.h
         public/chunk/rechunk_decider.h
@@ -570,6 +572,7 @@ set(CHUNK_SOURCES
         private/type_state.cpp
         private/type_state_registry.cpp
         private/runtime.cpp
+        private/memory_budget.cpp
         private/chunk_std.cpp
         private/manage_ompt.cpp
         private/region_events.h
@@ -596,7 +599,7 @@ endif()
 #            FALSE -> add CHUNK_SIZE=<size> (compile-time fixed geometry)
 #
 # CHUNK_LIB_UNITY (ON): each variant archive compiled as one unity translation
-# unit. Its nine sources each included the whole header-only engine:
+# unit. Its ten sources each included the whole header-only engine:
 # chunk_zero_any_256 took 19.4 s of compilation in Debug and 21.3 s at -O2 -g
 # apart, 3.0 s and 5.0 s as one unit -- for twelve archives per configuration.
 # A source with options of its own (CHUNK_ICPX_O0_WORKAROUND's -O0,

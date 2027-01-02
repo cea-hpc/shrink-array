@@ -155,7 +155,7 @@ Absents : `data()`, les itérateurs mutables, `insert` / `erase` au milieu, un t
 `std::out_of_range`, une taille négative `std::length_error` ; le tableau est inchangé. **Manquer
 de mémoire est fatal** : une écriture dans un chunk compressé peut demander un buffer, et quand le
 système le refuse le programme s'arrête avec un message, quel que soit le thread, sans exception à
-attraper. Cela vaut aussi à la fin d'une phase, où les écritures différées sont rejouées et peuvent
+attraper : un budget mémoire (section 6) prévient le programme avant. Cela vaut aussi à la fin d'une phase, où les écritures différées sont rejouées et peuvent
 aussi avoir besoin de buffers. Une compression qui manque de mémoire l'arrête aussi, sauf là où `compress()` lève
 `std::bad_alloc` : les éléments sont alors inchangés. `reclaim_second_values()` la lève, sans avoir
 rien libéré. `resize()`, `reserve()`, `push_back()` et les constructeurs lèvent `std::bad_alloc` quand
@@ -266,6 +266,21 @@ après les écritures, sinon des chunks devenus constants restent matérialisés
 | `finalize_barrier_phase()` | dans une région, après un `omp barrier` explicite : rend les écritures d'avant visibles après. Backend OpenMP seulement |
 | `parallel_phase([n,] body)` | à la place des deux premiers : une région parallèle (`n` threads, ou ceux du runtime) qui exécute `body` sur chaque thread, avec `begin_parallel_phase()` avant et `finalize_parallel_phase()` après la région ; le partage du travail va dans `body` : `pmp::current_team().for_static(first, last, f)`, ou `for_static_chunks(first, last, chunk, f)` pour des blocs distribués à tour de rôle, avec tous les backends, ou un `omp for` dans un build OpenMP seulement (le backend std exécute `body` sur chaque rang, pragma disparu) |
 | `tbb::parallel_for(...)` | un programme TBB, backend std ou série (`chunk/tbb_adaptor.h`) : les arguments de `oneapi::tbb::parallel_for`, avec `begin_parallel_phase()` avant chaque morceau et `finalize_parallel_phase()` après l'appel ; `tbb::phase_body(body)` (un `tbb::PhaseBody`) est l'enveloppe des morceaux seule, pour un `oneapi::tbb::parallel_for` imbriqué dans le corps |
+
+**Un budget mémoire** (`chunk/memory_budget.h`), pour être prévenu avant que la mémoire manque :
+
+| appel | ce qu'il fait |
+|---|---|
+| `set_memory_budget(bytes, handler)` | à la fin d'une phase qui laisse le processus au-dessus de `bytes` octets de mémoire résidente, appelle `handler` (un `MemoryBudgetHandler`, qui reçoit un `MemoryUsage`) : une fois, puis de nouveau seulement après que le processus est redescendu à 90 % du budget. Sans `handler`, un avertissement dans le journal ; `bytes` à 0 : pas de budget |
+| `memory_usage()` | la mémoire résidente du processus à cet instant et son budget ; `over_budget()` les compare. Pour un programme qui préfère regarder lui-même |
+
+La mémoire est celle de tout le processus, données propres du programme comprises, comme la comptent
+le système et le gestionnaire de travaux. Le `handler` peut lire les tableaux, appeler
+`compress_all()` et `release_chunk_pools()`, écrire une sauvegarde, lever un drapeau pour la boucle
+principale ou terminer le processus ; il ne doit ni écrire dans un tableau, ni le redimensionner, ni
+le rechunker, ni le détruire. Rien n'est vérifié pendant une phase : garder entre le budget et la limite
+du système ce qu'une phase peut ajouter. Un build série ne vérifie que dans
+`finalize_parallel_phase()` et `compress_all()`.
 
 Un `begin_parallel_phase()` sans `finalize_parallel_phase()` depuis la région précédente arrête
 le programme, dans tous les builds où le programme fait ces appels, de même qu'une écriture

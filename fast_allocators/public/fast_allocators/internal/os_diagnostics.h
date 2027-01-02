@@ -286,6 +286,12 @@ inline void write_stderr(std::string_view text) noexcept
     }
 }
 
+/// @brief Resident size in KiB from /proc/self/statm; -1 if it cannot be read. Windows: the
+///        exact one, which costs no more there.
+/// @details A few microseconds whatever the size, but the kernel's counters behind it can
+///          trail reality by gigabytes with many threads (chunk's exact_rss.h).
+[[nodiscard]] inline std::int64_t resident_kib_estimate() noexcept;
+
 /// @brief Exact resident size in KiB (smaps_rollup "Rss:"); statm as a
 ///        fallback when smaps_rollup is missing; -1 if neither is readable.
 ///        The cost grows with the resident size (chunk's exact_rss.h).
@@ -299,7 +305,32 @@ inline void write_stderr(std::string_view text) noexcept
     }
     return static_cast<std::int64_t>(counters.WorkingSetSize / 1024);
 }
+
+[[nodiscard]] inline std::int64_t resident_kib_estimate() noexcept
+{
+    return exact_resident_kib();
+}
 #else
+[[nodiscard]] inline std::int64_t resident_kib_estimate() noexcept
+{
+    if (std::FILE* file = std::fopen("/proc/self/statm", "r"))
+    {
+        // long: what fscanf's "%ld" stores.
+        long      size   = 0;
+        long      res    = 0;
+        const int fields = std::fscanf(file, "%ld %ld", &size, &res);
+        (void)std::fclose(file);
+        const std::int64_t kib_by_pg = static_cast<std::int64_t>(page_size() / 1024);
+        // A count read from the file: bounded before the product, so that a
+        // nonsensical one gives -1, not an overflow.
+        if (fields == 2 && kib_by_pg > 0 && res >= 0 && res <= std::numeric_limits<std::int64_t>::max() / kib_by_pg)
+        {
+            return res * kib_by_pg;
+        }
+    }
+    return -1;
+}
+
 [[nodiscard]] inline std::int64_t exact_resident_kib() noexcept
 {
     if (std::FILE* file = std::fopen("/proc/self/smaps_rollup", "r"))
@@ -331,22 +362,7 @@ inline void write_stderr(std::string_view text) noexcept
             return kib;
         }
     }
-    if (std::FILE* file = std::fopen("/proc/self/statm", "r"))
-    {
-        // long: what fscanf's "%ld" stores.
-        long      size   = 0;
-        long      res    = 0;
-        const int fields = std::fscanf(file, "%ld %ld", &size, &res);
-        (void)std::fclose(file);
-        const std::int64_t kib_by_pg = static_cast<std::int64_t>(page_size() / 1024);
-        // A count read from the file: bounded before the product, so that a
-        // nonsensical one gives -1, not an overflow.
-        if (fields == 2 && kib_by_pg > 0 && res >= 0 && res <= std::numeric_limits<std::int64_t>::max() / kib_by_pg)
-        {
-            return res * kib_by_pg;
-        }
-    }
-    return -1;
+    return resident_kib_estimate();
 }
 #endif
 

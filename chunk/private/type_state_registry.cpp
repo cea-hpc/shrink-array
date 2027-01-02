@@ -38,6 +38,7 @@
 #include "chunk/internal/phase_guard.h"                // check-build guard of the phase protocol
 #include "chunk/internal/read_reclaim.h"               // read_reclaim::PassScope (force_compress_all)
 #include "chunk/internal/write_compress_sync_policy.h" // dekker::choose_next_phase_protocol
+#include "chunk/internal/memory_budget_check.h"        // internal::check_memory_budget (the phase ends)
 #include "chunk/phases.h"                              // the declarations of the phase functions below
 #include "chunk/runtime.h"                             // Runtime::init (ensure_ready)
 
@@ -241,7 +242,9 @@ void finalize_parallel_phase_after_flush()
     {
         return;
     }
-    const PhaseEndOwnership ownership("finalize_parallel_phase_after_flush()");
+    // Last, whatever the build leaves out below, and once the phase end is given back.
+    const internal::MemoryBudgetCheck budget_check;
+    const PhaseEndOwnership           ownership("finalize_parallel_phase_after_flush()");
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
     churn::note_program_phase_end();
     if constexpr (build_config::threaded)
@@ -285,7 +288,9 @@ void finalize_parallel_phase()
     {
         return;
     }
-    const PhaseEndOwnership ownership("finalize_parallel_phase()");
+    // Last, whatever the build leaves out below, and once the phase end is given back.
+    const internal::MemoryBudgetCheck budget_check;
+    const PhaseEndOwnership           ownership("finalize_parallel_phase()");
     phase_guard::teams::manual_end(); // the phase is over: the next one may be any team's
     churn::note_program_phase_end();
     // The application's threads stopped writing (the contract): close its phase
@@ -370,7 +375,11 @@ void replay_deferred_writes()
 
 void compress_all()
 {
-    finalize_parallel_phase();
+    const internal::MemoryBudgetCheck budget_check; // after the pass below
+    {
+        const internal::MemoryBudgetHold budget_hold;
+        finalize_parallel_phase();
+    }
     // The pass a phase end leaves out in aggressive mode: asked for here.
     if constexpr (chunk_config::is_shrink_enabled)
     {
