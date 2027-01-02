@@ -511,6 +511,7 @@ aussi une version Spack (`spack install shrink-array@cpp23`).
 | je veux… | lire |
 |---|---|
 | installer, lier, écrire un premier programme, suivre les règles des threads | [docs/getting_started_fr.md](docs/getting_started_fr.md) |
+| la compiler et l'utiliser sous Windows (MSVC) | [docs/windows_fr.md](docs/windows_fr.md) |
 | trouver un appel | [docs/api_fr.md](docs/api_fr.md) |
 | comprendre comment elle est construite : parties, décisions, modèle de concurrence | [docs/conception_fr.md](docs/conception_fr.md) |
 | choisir une variante | [docs/variantes_fr.md](docs/variantes_fr.md) |

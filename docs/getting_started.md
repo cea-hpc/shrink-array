@@ -50,6 +50,8 @@ cmake --build build
 cmake --install build
 ```
 
+On Windows, with Visual Studio: [windows.md](windows.md).
+
 The options that matter to a user:
 
 | option | default | effect |

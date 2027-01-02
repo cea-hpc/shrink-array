@@ -54,6 +54,8 @@ cmake --build build
 cmake --install build
 ```
 
+Sous Windows, avec Visual Studio : [windows_fr.md](windows_fr.md).
+
 Les options utiles à l'utilisateur :
 
 | option | défaut | effet |

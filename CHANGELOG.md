@@ -72,6 +72,7 @@ the tag's checksum to the recipe.
   `thread_local` object's destructor must not open a region there: Windows starts no thread while
   another one exits. An element type aligned on more than 64 bytes does not compile with MSVC (C2719).
   fast_allocators: `os_memory_windows.h`, `os_process_windows.h` and `wide_arithmetic.h` (internal).
+  How to build and use it, and what differs from Linux: `docs/windows.md`.
 - `shrink_gui`: a "Memory per core" field (`-M`), by default all of the node's memory as
   `ccc_mpinfo` gives it, where the scheduler's own default can be half of it (`gh200-bxi`). In the
   site file: `memory` in `[batch]` and `[detached]`, `mem_per_core` in `[partitions.<name>]`.

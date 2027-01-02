@@ -492,6 +492,7 @@ Spack version (`spack install shrink-array@cpp23`).
 | I want to… | read |
 |---|---|
 | install, link, write a first program, follow the threading rules | [docs/getting_started.md](docs/getting_started.md) |
+| build and use it on Windows (MSVC) | [docs/windows.md](docs/windows.md) |
 | find a call | [docs/api.md](docs/api.md) |
 | understand how it is built: parts, decisions, concurrency model | [docs/design.md](docs/design.md) |
 | choose a variant | [docs/variants.md](docs/variants.md) |
