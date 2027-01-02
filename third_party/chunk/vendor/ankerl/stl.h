@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 // shrink-array vendored copy (unmodified).
 //   upstream: https://github.com/martinus/unordered_dense
-//   version : v5.4.0 (commit 6d8ee70d02c1aed774c0070129ced6e71dfaccbd)
+//   version : v5.5.0 (commit c7c88e03668c376117887863051a49937fac1c74)
 //   license : MIT (below; third_party/licenses/unordered_dense-MIT.txt)
 // See third_party/README.md in the shrink-array repository.
 
 ///////////////////////// ankerl::unordered_dense::{map, set} /////////////////////////
 
 // A fast & densely stored hashmap and hashset based on robin-hood backward shift deletion.
-// Version 5.4.0
+// Version 5.5.0
 // https://github.com/martinus/unordered_dense
 //
 // Licensed under the MIT License <http://opensource.org/licenses/MIT>.

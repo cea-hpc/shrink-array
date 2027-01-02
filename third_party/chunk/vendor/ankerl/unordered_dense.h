@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // shrink-array vendored copy -- not the pristine upstream file.
 //   upstream: https://github.com/martinus/unordered_dense
-//   version : v5.4.0 (commit 6d8ee70d02c1aed774c0070129ced6e71dfaccbd)
-//   changes : 2 local patches, each marked "Local patch (shrink-array)"
+//   version : v5.5.0 (commit c7c88e03668c376117887863051a49937fac1c74)
+//   changes : 3 local patches, each marked "Local patch (shrink-array)"
 //   license : MIT (below; third_party/licenses/unordered_dense-MIT.txt)
 // The mentions further down of CLAUDE.md, notes/ and issue numbers are
 // upstream's repository and issues, not shrink-array's. Provenance, patches
@@ -11,7 +11,7 @@
 ///////////////////////// ankerl::unordered_dense::{map, set} /////////////////////////
 
 // A fast & densely stored hashmap and hashset.
-// Version 5.4.0
+// Version 5.5.0
 // https://github.com/martinus/unordered_dense
 //
 // Licensed under the MIT License <http://opensource.org/licenses/MIT>.
@@ -41,7 +41,7 @@
 
 // see https://semver.org/spec/v2.0.0.html
 #define ANKERL_UNORDERED_DENSE_VERSION_MAJOR 5 // NOLINT(cppcoreguidelines-macro-usage) incompatible API changes
-#define ANKERL_UNORDERED_DENSE_VERSION_MINOR 4 // NOLINT(cppcoreguidelines-macro-usage) backwards compatible functionality
+#define ANKERL_UNORDERED_DENSE_VERSION_MINOR 5 // NOLINT(cppcoreguidelines-macro-usage) backwards compatible functionality
 #define ANKERL_UNORDERED_DENSE_VERSION_PATCH 0 // NOLINT(cppcoreguidelines-macro-usage) backwards compatible bug fixes
 
 // API versioning with inline namespace, see https://www.foonathan.net/2018/11/inline-namespaces/
@@ -159,6 +159,15 @@
 
 #    if !ANKERL_UNORDERED_DENSE_STD_MODULE
 #        include "stl.h"
+#    endif
+
+// map::lookup(key) returns std::optional<T&> (P3091, C++29), so it is there when the library has
+// std::optional<T&> (P2988, C++26). import std exports no macros: a translation unit that defines
+// ANKERL_UNORDERED_DENSE_STD_MODULE includes <version> before this header to get lookup.
+#    if defined(__cpp_lib_optional) && __cpp_lib_optional >= 202506L
+#        define ANKERL_UNORDERED_DENSE_HAS_LOOKUP 1 // NOLINT(cppcoreguidelines-macro-usage)
+#    else
+#        define ANKERL_UNORDERED_DENSE_HAS_LOOKUP 0 // NOLINT(cppcoreguidelines-macro-usage)
 #    endif
 #    if ANKERL_UNORDERED_DENSE_HAS_SSE2
 #        include <emmintrin.h> // for _mm_loadu_si128, _mm_cmpeq_epi8, ...
@@ -613,6 +622,16 @@ inline constexpr std::uint64_t hash_version = 1;
 // Integers and enums go through hash_int(); strings and string views through hash_bytes() over their
 // bytes, which depend on the character width; a tuple or a pair mixes its elements.
 inline constexpr std::uint64_t integer_hash_format_id = fold_format_id(fold_format_id(hash_version, 'i'), 0);
+// Plain char is signed on x86-64 and unsigned on AArch64 Linux, so the same byte is another integer
+// there and hashes differently. Only the unsigned one gets its own id, so that indexes written on
+// x86-64 stay valid. An enum over char is one as well.
+template <typename T, bool = std::is_enum_v<T>>
+struct is_unsigned_plain_char : std::bool_constant<std::is_same_v<T, char> && std::is_unsigned_v<char>> {};
+template <typename T>
+struct is_unsigned_plain_char<T, true> : is_unsigned_plain_char<std::underlying_type_t<T>> {};
+template <typename T>
+inline constexpr std::uint64_t integer_hash_format_id_of =
+    is_unsigned_plain_char<T>::value ? fold_format_id(integer_hash_format_id, 'u') : integer_hash_format_id;
 template <typename CharT>
 inline constexpr std::uint64_t bytes_hash_format_id = fold_format_id(fold_format_id(hash_version, 's'), sizeof(CharT));
 
@@ -647,6 +666,25 @@ struct hash_is_avalanching : std::bool_constant<detail::is_avalanching_member<Ha
 template <typename Hash>
 constexpr bool hash_is_avalanching_v = hash_is_avalanching<Hash>::value;
 
+namespace detail {
+
+template <typename T>
+struct has_hash_here : std::is_pointer<T> {};
+template <typename CharT>
+struct has_hash_here<std::basic_string<CharT>> : std::true_type {};
+template <typename CharT>
+struct has_hash_here<std::basic_string_view<CharT>> : std::true_type {};
+template <typename T>
+struct has_hash_here<std::unique_ptr<T>> : std::true_type {};
+template <typename T>
+struct has_hash_here<std::shared_ptr<T>> : std::true_type {};
+template <typename... Args>
+struct has_hash_here<std::tuple<Args...>> : std::true_type {};
+template <typename A, typename B>
+struct has_hash_here<std::pair<A, B>> : std::true_type {};
+
+} // namespace detail
+
 template <typename T, typename Enable = void>
 struct hash {
     auto operator()(T const& obj) const noexcept(noexcept(std::declval<std::hash<T>>().operator()(std::declval<T const&>())))
@@ -658,9 +696,9 @@ struct hash {
 // Asked of hash_is_avalanching rather than of std::hash<T>::is_avalanching directly, so that there
 // is one reader of the marker and not two: a std::hash spelling its marker the way Boost asks, or
 // named avalanching by a specialization because it cannot be edited, reaches the table through here
-// as well.
+// as well. Except for the types that have a partial specialization below: both would match.
 template <typename T>
-struct hash<T, std::enable_if_t<hash_is_avalanching_v<std::hash<T>>>> {
+struct hash<T, std::enable_if_t<hash_is_avalanching_v<std::hash<T>> && !detail::has_hash_here<T>::value>> {
     using is_avalanching = void;
     auto operator()(T const& obj) const noexcept(noexcept(std::declval<std::hash<T>>().operator()(std::declval<T const&>())))
         -> std::uint64_t {
@@ -714,9 +752,9 @@ struct hash<std::shared_ptr<T>> {
 };
 
 template <typename Enum>
-struct hash<Enum, typename std::enable_if_t<std::is_enum_v<Enum>>> {
+struct hash<Enum, std::enable_if_t<std::is_enum_v<Enum> && !hash_is_avalanching_v<std::hash<Enum>>>> {
     using is_avalanching = void;
-    static constexpr std::uint64_t format_id = detail::integer_hash_format_id;
+    static constexpr std::uint64_t format_id = detail::integer_hash_format_id_of<Enum>;
     auto operator()(Enum e) const noexcept -> std::uint64_t {
         using underlying = std::underlying_type_t<Enum>;
         return detail::hash_int(static_cast<std::uint64_t>(static_cast<underlying>(e)));
@@ -728,7 +766,7 @@ struct hash<Enum, typename std::enable_if_t<std::is_enum_v<Enum>>> {
 template <typename Arg>
 [[nodiscard]] constexpr auto tuple_element_format_id() -> std::uint64_t {
     if constexpr (std::is_integral_v<Arg> || std::is_enum_v<Arg>) {
-        return 1;
+        return detail::is_unsigned_plain_char<Arg>::value ? 2 : 1;
     } else {
         return detail::hash_format_id<hash<Arg>>();
     }
@@ -748,10 +786,19 @@ struct tuple_format_id<true, Args...> {
 
 template <typename... Args>
 struct tuple_hash_helper : tuple_format_id<((tuple_element_format_id<Args>() != 0) && ...), Args...> {
+    template <typename Arg>
+    [[nodiscard]] static constexpr auto is_nothrow() -> bool {
+        if constexpr (std::is_integral_v<Arg> || std::is_enum_v<Arg>) {
+            return true;
+        } else {
+            return noexcept(hash<Arg>{}(std::declval<Arg const&>()));
+        }
+    }
+
     // Converts the value into 64bit. If it is an integral type, just cast it. Mixing is doing the rest.
     // If it isn't an integral we need to hash it.
     template <typename Arg>
-    [[nodiscard]] constexpr static auto to64(Arg const& arg) -> std::uint64_t {
+    [[nodiscard]] constexpr static auto to64(Arg const& arg) noexcept(is_nothrow<Arg>()) -> std::uint64_t {
         if constexpr (std::is_integral_v<Arg> || std::is_enum_v<Arg>) {
             return static_cast<std::uint64_t>(arg);
         } else {
@@ -769,7 +816,9 @@ struct tuple_hash_helper : tuple_format_id<((tuple_element_format_id<Args>() != 
     // not, we hash the object and use this for the array. Size of the array is known at compile time, and memcpy is optimized
     // away, so filling the buffer is highly efficient. Finally, call hash_bytes with this buffer.
     template <typename T, std::size_t... Idx>
-    [[nodiscard]] static auto calc_hash(T const& t, std::index_sequence<Idx...> /*unused*/) noexcept -> std::uint64_t {
+    [[nodiscard]] static auto calc_hash(T const& t,
+                                        std::index_sequence<Idx...> /*unused*/) noexcept((is_nothrow<Args>() && ...))
+        -> std::uint64_t {
         auto h = std::uint64_t{};
         ((h = mix64(h, to64(std::get<Idx>(t)))), ...);
         return h;
@@ -779,7 +828,8 @@ struct tuple_hash_helper : tuple_format_id<((tuple_element_format_id<Args>() != 
 template <typename... Args>
 struct hash<std::tuple<Args...>> : tuple_hash_helper<Args...> {
     using is_avalanching = void;
-    auto operator()(std::tuple<Args...> const& t) const noexcept -> std::uint64_t {
+    auto operator()(std::tuple<Args...> const& t) const
+        noexcept((tuple_hash_helper<Args...>::template is_nothrow<Args>() && ...)) -> std::uint64_t {
         return tuple_hash_helper<Args...>::calc_hash(t, std::index_sequence_for<Args...>{});
     }
 };
@@ -787,20 +837,22 @@ struct hash<std::tuple<Args...>> : tuple_hash_helper<Args...> {
 template <typename A, typename B>
 struct hash<std::pair<A, B>> : tuple_hash_helper<A, B> {
     using is_avalanching = void;
-    auto operator()(std::pair<A, B> const& t) const noexcept -> std::uint64_t {
+    auto operator()(std::pair<A, B> const& t) const
+        noexcept(tuple_hash_helper<A, B>::template is_nothrow<A>() && tuple_hash_helper<A, B>::template is_nothrow<B>())
+            -> std::uint64_t {
         return tuple_hash_helper<A, B>::calc_hash(t, std::index_sequence_for<A, B>{});
     }
 };
 
 // NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
-#    define ANKERL_UNORDERED_DENSE_HASH_STATICCAST(T)                                  \
-        template <>                                                                    \
-        struct hash<T> {                                                               \
-            using is_avalanching = void;                                               \
-            static constexpr std::uint64_t format_id = detail::integer_hash_format_id; \
-            auto operator()(T const& obj) const noexcept -> std::uint64_t {            \
-                return detail::hash_int(static_cast<std::uint64_t>(obj));              \
-            }                                                                          \
+#    define ANKERL_UNORDERED_DENSE_HASH_STATICCAST(T)                                        \
+        template <>                                                                          \
+        struct hash<T> {                                                                     \
+            using is_avalanching = void;                                                     \
+            static constexpr std::uint64_t format_id = detail::integer_hash_format_id_of<T>; \
+            auto operator()(T const& obj) const noexcept -> std::uint64_t {                  \
+                return detail::hash_int(static_cast<std::uint64_t>(obj));                    \
+            }                                                                                \
         }
 
 #    if defined(__GNUC__) && !defined(__clang__)
@@ -979,18 +1031,22 @@ constexpr bool is_neither_convertible_v = !std::is_convertible_v<From, To1> && !
 template <typename T>
 constexpr bool has_reserve = is_detected_v<detect_reserve, T>;
 
-// Whether a pack is exactly one Value, by value or by reference.
+template <typename T>
+using remove_cvref_t = std::remove_cv_t<std::remove_reference_t<T>>;
+
+// Whether a pack is exactly one Value, by value or by reference. Not std::decay_t: an array or a
+// function is not the pointer it decays to, and a reference to that pointer would dangle.
 template <typename Value, typename... /*Args*/>
 struct is_one : std::false_type {};
 template <typename Value, typename A>
-struct is_one<Value, A> : std::is_same<std::decay_t<A>, Value> {};
+struct is_one<Value, A> : std::is_same<remove_cvref_t<A>, Value> {};
 
 // Whether a pack is exactly a Key and a Mapped, each by value or by reference.
 template <typename Key, typename Mapped, typename... /*Args*/>
 struct is_key_and_mapped : std::false_type {};
 template <typename Key, typename Mapped, typename A, typename B>
 struct is_key_and_mapped<Key, Mapped, A, B>
-    : std::bool_constant<std::is_same_v<std::decay_t<A>, Key> && std::is_same_v<std::decay_t<B>, Mapped>> {};
+    : std::bool_constant<std::is_same_v<remove_cvref_t<A>, Key> && std::is_same_v<std::decay_t<B>, Mapped>> {};
 
 // base type for map has mapped_type
 template <class T>
@@ -1214,7 +1270,7 @@ private:
         }
 
         constexpr auto operator->() const noexcept -> pointer {
-            return &m_data[m_idx >> num_bits][m_idx & mask];
+            return std::addressof(m_data[m_idx >> num_bits][m_idx & mask]);
         }
 
         template <bool O>
@@ -1247,6 +1303,11 @@ private:
             return !(*this < o);
         }
     };
+
+    // Elements are made and destroyed as std::vector does it, through the allocator, because it may have a
+    // say: std::pmr::polymorphic_allocator hands its resource on to an element that takes one.
+    // std::allocator has none, and its elements are made and destroyed directly.
+    static constexpr bool is_std_allocator = std::is_same_v<Allocator, std::allocator<T>>;
 
     // Slow path, once per segment, so out of line: the allocator's allocation path stays out of every
     // insert site (#395).
@@ -1303,12 +1364,21 @@ private:
     // reused or malloc_trim() is called, which std::unordered_map shares. notes/index-design.md,
     // "Tearing a segmented_map down in reverse".
     void destroy_tail(std::size_t new_size) {
-        if constexpr (!std::is_trivially_destructible_v<T>) {
+        if constexpr (!is_std_allocator || !std::is_trivially_destructible_v<T>) {
             for (auto i = m_size; i != new_size; --i) {
-                operator[](i - 1).~T();
+                destroy(operator[](i - 1));
             }
         }
         m_size = new_size;
+    }
+
+    void destroy(T& element) {
+        if constexpr (is_std_allocator) {
+            element.~T();
+        } else {
+            auto alloc = Allocator(m_blocks.get_allocator());
+            std::allocator_traits<Allocator>::destroy(alloc, std::addressof(element));
+        }
     }
 
 public:
@@ -1446,7 +1516,7 @@ public:
     }
 
     void pop_back() {
-        back().~T();
+        destroy(back());
         --m_size;
     }
 
@@ -1510,10 +1580,16 @@ public:
         if (m_size == capacity()) {
             increase_capacity();
         }
-        auto* ptr = static_cast<void*>(&operator[](m_size));
-        auto& ref = *new (ptr) T(std::forward<Args>(args)...);
+        auto* ptr = std::addressof(operator[](m_size));
+        if constexpr (is_std_allocator) {
+            // NOLINTNEXTLINE(cppcoreguidelines-owning-memory) -- placement new; the segment owns it
+            ptr = ::new (static_cast<void*>(ptr)) T(std::forward<Args>(args)...);
+        } else {
+            auto alloc = Allocator(m_blocks.get_allocator());
+            std::allocator_traits<Allocator>::construct(alloc, ptr, std::forward<Args>(args)...);
+        }
         ++m_size;
-        return ref;
+        return *ptr;
     }
 
     void clear() {
@@ -1739,11 +1815,11 @@ private:
         m_ptr = std::exchange(other.m_ptr, empty_pointer());
         m_size = std::exchange(other.m_size, 0);
     }
-    // n groups, value initialized (an empty index), or a copy of `from` if it is given. No array for
-    // n == 0: the sentinel, as an empty storage holds, since clear() gives back only an array of a
-    // non-zero size -- allocate(0) may return memory that would then never be freed (Coverity,
-    // resource leak in allocate_buckets_from_shift; calc_num_groups() is never 0, but nothing here
-    // says so).
+    // n groups, value initialized (an empty index), or a copy of `from` if it is given.
+    // Local patch (shrink-array): no array for n == 0 but the sentinel, as an empty storage
+    // holds, since clear() gives back only an array of a non-zero size -- allocate(0) may return
+    // memory that would then never be freed (Coverity, resource leak in
+    // allocate_buckets_from_shift; calc_num_groups() is never 0, but nothing here says so).
     [[nodiscard]] auto make(std::size_t n, block const* from) -> pointer {
         if (n == 0) {
             return empty_pointer();
@@ -1764,13 +1840,16 @@ private:
     }
 
 public:
-    explicit group_storage(allocator_type const& alloc)
-        : allocator_holder<allocator_type>(alloc) {}
+    // From the table's allocator, which is for another type. Its conversion may be explicit.
+    template <typename A, std::enable_if_t<!std::is_same_v<A, group_storage>, bool> = true>
+    explicit group_storage(A const& alloc)
+        : allocator_holder<allocator_type>(allocator_type(alloc)) {}
     // std::vector's allocator-extended move: takes the array if the allocators are equal, copies it
     // otherwise and leaves other as it was.
+    template <typename A>
     // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved) -- moved from member by member
-    group_storage(group_storage&& other, allocator_type const& alloc)
-        : allocator_holder<allocator_type>(alloc) {
+    group_storage(group_storage&& other, A const& alloc)
+        : allocator_holder<allocator_type>(allocator_type(alloc)) {
         if (this->alloc() == other.alloc()) {
             steal(other);
         } else {
@@ -1785,12 +1864,15 @@ public:
     static constexpr bool nothrow_move_assignable =
         traits::propagate_on_container_move_assignment::value || traits::is_always_equal::value;
 
-    // Takes other's array. Only for two storages with equal allocators, which is the only way the
-    // table moves one into another: a fresh array built from this one's allocator, or a move
-    // assignment it has already checked.
+    // Takes other's array, and its allocator if that propagates on move assignment. Otherwise the
+    // two allocators have to be equal: a fresh array built from this one's allocator, or a move
+    // assignment that has already checked.
     void take(group_storage& other) noexcept {
         if (this != &other) {
             clear();
+            if constexpr (traits::propagate_on_container_move_assignment::value) {
+                alloc() = allocator_type(other.alloc()); // it only has to be move assignable
+            }
             steal(other);
         }
     }
@@ -2159,6 +2241,19 @@ private:
     static constexpr bool move_assign_is_nothrow =
         std::is_nothrow_move_assignable_v<value_container_type> && bucket_container_type::nothrow_move_assignable &&
         std::is_nothrow_move_assignable_v<Hash> && std::is_nothrow_move_assignable_v<KeyEqual>;
+
+    // A hash that says it does not throw, which this library's do, gets none of the code that keeps the
+    // table usable when it does throw.
+    // Functions and not constants, because MSVC evaluates a constant when it sees the class, also for a
+    // key that has no operator== and a map that is only named.
+    static constexpr auto hash_is_nothrow() -> bool {
+        return !ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS() || noexcept(std::declval<Hash const&>()(std::declval<Key const&>()));
+    }
+    static constexpr auto probe_is_nothrow() -> bool {
+        return !ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS() ||
+               (hash_is_nothrow() &&
+                noexcept(std::declval<KeyEqual const&>()(std::declval<Key const&>(), std::declval<Key const&>())));
+    }
 
 public:
     using key_type = Key;
@@ -2862,10 +2957,10 @@ private:
         return shifts;
     }
 
-    // assumes m_values has data, m_buckets=m_buckets_end=nullptr, m_shifts is INITIAL_SHIFTS
+    // assumes m_buckets is empty. m_values may still be empty as well: only other is asked, so that a
+    // move can copy the index before it touches the values.
     void copy_buckets(table const& other) {
-        // assumes m_values has already the correct data copied over.
-        if (empty()) {
+        if (other.empty()) {
             // Nothing to index, so stay in the state a default constructed table is in and let the
             // first insert allocate. Copying an empty table therefore allocates nothing either.
             m_shifts = initial_shifts;
@@ -2916,35 +3011,82 @@ private:
     // it does. Its twin for copies is above.
     // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved) -- moved from member by member
     void move_everything_from(table&& other) {
+        if constexpr (!std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value) {
+            if (!(get_allocator() == other.get_allocator())) {
+                move_elements_from(other);
+                return;
+            }
+        }
+        // m_values takes other's memory, and m_buckets the index with it.
         m_values = std::move(other.m_values);
         other.m_values.clear();
+        m_buckets.take(other.m_buckets);
+        other.m_buckets.clear();
+        m_max_bucket_capacity = std::exchange(other.m_max_bucket_capacity, 0);
+        m_group_mask = std::exchange(other.m_group_mask, 0);
+        m_shifts = std::exchange(other.m_shifts, initial_shifts);
+        m_max_load_factor = std::exchange(other.m_max_load_factor, default_max_load_factor);
+        // Moved and not exchanged for a default constructed one, as in the move constructor: other
+        // keeps a function pointer, which it would call as null after an exchange, and neither type
+        // needs a default constructor.
+        m_hash = std::move(other.m_hash);
+        m_equal = std::move(other.m_equal);
+        // The exchanges above leave "other" without elements and without buckets, as a default
+        // constructed table is, so it is already usable and does not need buckets handed back to it.
+        // It used to get a freshly allocated set here, which is an allocation -- and a way to throw --
+        // inside an operation that is otherwise noexcept and needs neither.
+    }
 
-        // we can only reuse m_buckets when both maps have the same allocator!
-        if (get_allocator() == other.get_allocator()) {
-            m_buckets.take(other.m_buckets);
-            other.m_buckets.clear();
-            m_max_bucket_capacity = std::exchange(other.m_max_bucket_capacity, 0);
-            m_group_mask = std::exchange(other.m_group_mask, 0);
-            m_shifts = std::exchange(other.m_shifts, initial_shifts);
-            m_max_load_factor = std::exchange(other.m_max_load_factor, default_max_load_factor);
-            m_hash = std::exchange(other.m_hash, {});
-            m_equal = std::exchange(other.m_equal, {});
-            // The exchanges above leave "other" exactly as a default constructed table looks, so it
-            // is already usable and does not need buckets handed back to it. It used to get a
-            // freshly allocated set here, which is an allocation -- and a way to throw -- inside an
-            // operation that is otherwise noexcept and needs neither.
-        } else {
-            // set max_load_factor *before* copying the other's buckets, so we have the same behavior
-            m_max_load_factor = other.m_max_load_factor;
+    // Move assignment between allocators that differ and stay where they are: nothing can be taken
+    // over, so the index is copied and the values move one at a time. The values go last, because
+    // everything before them can throw as well and leaves other as it was. With the values first, an
+    // index that could not be allocated left other with a full index over no values, where a later
+    // insert looks for a free slot forever.
+    void move_elements_from(table& other) {
+        m_max_load_factor = other.m_max_load_factor;
+        m_hash = other.m_hash;
+        m_equal = other.m_equal;
+        copy_buckets(other); // sets m_buckets, m_max_bucket_capacity, m_group_mask and m_shifts
+        m_values.clear();
+        other.move_values_to(m_values);
+        other.m_values.clear();
+        other.clear_buckets(); // which leaves other empty and usable, with the memory it had
+    }
 
-            // copy_buckets sets m_buckets, m_num_buckets, m_max_bucket_capacity, m_shifts
-            copy_buckets(other);
-            // clear's the other's buckets so other is now already usable.
-            other.clear_buckets();
-            m_hash = other.m_hash;
-            m_equal = other.m_equal;
+    // Moves all values into `to`, which is empty and has another allocator. Running out of memory for
+    // them leaves *this as it was. If a value's own move throws, *this ends up empty: some of its keys
+    // have been moved from by then, and the index would still name them.
+    void move_values_to(value_container_type& to) {
+        if constexpr (has_reserve<value_container_type>) {
+            to.reserve(m_values.size());
         }
-        // map "other" is now already usable, it's empty.
+        auto move_all = [&] {
+            for (auto& value : m_values) {
+                to.emplace_back(std::move(value));
+            }
+        };
+        if constexpr (ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS()) {
+            try {
+                move_all();
+            } catch (...) {
+                reset_to_empty();
+                throw;
+            }
+        } else {
+            move_all();
+        }
+    }
+
+    // other's values for a table with this allocator: its memory if the allocators are equal.
+    [[nodiscard]] static auto take_values(table& other, allocator_type const& alloc) -> value_container_type {
+        if constexpr (!std::allocator_traits<allocator_type>::is_always_equal::value) {
+            if (!(alloc == other.get_allocator())) {
+                auto values = value_container_type(alloc);
+                other.move_values_to(values);
+                return values;
+            }
+        }
+        return value_container_type(std::move(other.m_values), alloc);
     }
 
     // Back to what a default constructed table holds. An assignment gives the buckets back before
@@ -2957,6 +3099,22 @@ private:
         m_values.clear();
         deallocate_buckets();
         m_shifts = initial_shifts;
+    }
+
+    // Runs f, which fills the table; if f throws, the table is empty and usable. For what replaces the
+    // whole content and would otherwise stop with values that the index does not name.
+    template <typename F>
+    void fill_or_reset(F f) {
+        if constexpr (ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS()) {
+            try {
+                f();
+            } catch (...) {
+                reset_to_empty();
+                throw;
+            }
+        } else {
+            f();
+        }
     }
 
     /**
@@ -2978,6 +3136,12 @@ private:
     // allocate, which left a gap for a failed allocation to stop in.
     void allocate_buckets_from_shift(std::uint8_t shifts) {
         static_assert(!is_view_v, "map_view and set_view are read only");
+        allocate_buckets_from_shift(shifts, m_buckets.get_allocator());
+    }
+
+    // alloc is another one than the table's only in replace(), and only if it propagates: take() then
+    // brings it along.
+    void allocate_buckets_from_shift(std::uint8_t shifts, typename bucket_container_type::allocator_type const& alloc) {
         auto const num_groups = calc_num_groups(shifts);
         {
             // Built beside the old array rather than over it, so that a failure here leaves the
@@ -2985,7 +3149,7 @@ private:
             // this the only allocation alive -- and made a failure leave them holding values with
             // no buckets to find them by, which is not a state anything can recover from without
             // allocating again.
-            auto fresh = bucket_container_type(m_buckets.get_allocator());
+            auto fresh = bucket_container_type(alloc);
             fresh.resize(num_groups);
             m_buckets.take(fresh);
         }
@@ -3113,8 +3277,7 @@ private:
     // then resets every group, which is right from whatever state this stopped in. A hash that
     // throws leaves the index half emptied: reset it, drop the values, and pass the exception on.
     [[nodiscard]] auto clear_slots_of_values() -> bool {
-        if constexpr (ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS() &&
-                      !noexcept(std::declval<Hash const&>()(std::declval<key_type const&>()))) {
+        if constexpr (!hash_is_nothrow()) {
             try {
                 return clear_slots_of_values_unguarded();
             } catch (...) {
@@ -3264,6 +3427,31 @@ private:
         }
     }
 
+    // A new index with these shifts over m_values. If this throws, the table keeps the index it had: a
+    // hash that may throw gets the old one kept until the new one is complete.
+    void rebuild_index(std::uint8_t shifts) {
+        if constexpr (hash_is_nothrow()) {
+            allocate_buckets_from_shift(shifts);
+            fill_buckets_from_values();
+        } else {
+            auto old = bucket_container_type(m_buckets.get_allocator());
+            old.take(m_buckets);
+            auto const old_capacity = m_max_bucket_capacity;
+            auto const old_mask = m_group_mask;
+            auto const old_shifts = m_shifts;
+            try {
+                allocate_buckets_from_shift(shifts);
+                fill_buckets_from_values();
+            } catch (...) {
+                m_buckets.take(old);
+                m_max_bucket_capacity = old_capacity;
+                m_group_mask = old_mask;
+                m_shifts = old_shifts;
+                throw;
+            }
+        }
+    }
+
     ANKERL_UNORDERED_DENSE_NOINLINE void increase_size() {
         if (m_max_bucket_capacity == max_bucket_count()) {
             // remove the value again, we can't add it!
@@ -3278,32 +3466,79 @@ private:
         // unordered containers promise for inserting a single element.
         if constexpr (ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS()) {
             try {
-                allocate_buckets_from_shift(static_cast<std::uint8_t>(m_shifts - 1));
+                rebuild_index(static_cast<std::uint8_t>(m_shifts - 1));
             } catch (...) {
                 m_values.pop_back();
                 throw;
             }
         } else {
-            allocate_buckets_from_shift(static_cast<std::uint8_t>(m_shifts - 1));
+            rebuild_index(static_cast<std::uint8_t>(m_shifts - 1));
         }
-        fill_buckets_from_values();
+    }
+
+    // As increase_size(), for merge(), which has not appended the new element yet.
+    ANKERL_UNORDERED_DENSE_NOINLINE void grow_index() {
+        if (m_max_bucket_capacity == max_bucket_count()) {
+            on_error_bucket_overflow();
+        }
+        rebuild_index(static_cast<std::uint8_t>(m_shifts - 1));
+    }
+
+    // target = std::move(from), without an exception where that is possible: a class with a user written
+    // operator= that is not noexcept often has a move or copy constructor that is, and an assignment that
+    // stops half way leaves a key that the index does not have.
+    template <typename V>
+    static void replace_value(V& target, std::remove_reference_t<V>&& from) noexcept(noexcept(target = std::move(from)) ||
+                                                                                     std::is_nothrow_move_constructible_v<V>) {
+        if constexpr (!std::is_nothrow_move_assignable_v<V> && std::is_nothrow_move_constructible_v<V> &&
+                      std::is_move_assignable_v<V>) {
+            target.~V();
+            ::new (static_cast<void*>(std::addressof(target))) V(std::move(from));
+        } else {
+            target = std::move(from);
+        }
+    }
+    static constexpr bool replace_value_is_nothrow =
+        std::is_nothrow_move_assignable_v<value_type> || std::is_nothrow_move_constructible_v<value_type>;
+
+    // The hash that finish_erase() needs to move the last value into the hole. A hash that may throw is
+    // asked before the erase changes anything. One that does not is asked by finish_erase(), when both
+    // values have arrived in the cache, and what is passed on is empty: a zero cost an instruction.
+    struct hash_later {};
+    [[nodiscard]] auto hash_of_back([[maybe_unused]] value_idx_type value_idx_to_remove) const {
+        if constexpr (hash_is_nothrow()) {
+            return hash_later{};
+        } else {
+            return value_idx_to_remove == m_values.size() - 1 ? std::uint64_t{} : mixed_hash(get_key(m_values.back()));
+        }
     }
 
     // Closes the hole that the erased value left in m_values, by moving the last value into it and repointing that
     // value's bucket. Runs after the erased value has been handed over, and has to run even when handing it over threw:
     // by that point the bucket is already gone, so leaving the value in place would mean size() counts an element that
-    // nothing can find.
-    void finish_erase(value_idx_type value_idx_to_remove) {
+    // nothing can find. mh_back is hash_of_back()'s, from before the bucket went.
+    template <typename HashOfBack>
+    void finish_erase(value_idx_type value_idx_to_remove, [[maybe_unused]] HashOfBack mh_back) {
         static_assert(!is_view_v, "map_view and set_view are read only");
         if (value_idx_to_remove != m_values.size() - 1) {
             // no luck, we'll have to replace the value with the last one and update the index accordingly
             auto& val = m_values[value_idx_to_remove];
-            val = std::move(m_values.back());
+            if constexpr (replace_value_is_nothrow) {
+                replace_value(val, std::move(m_values.back()));
+            } else {
+                // There is no way back from a value that is half replaced in the middle of the others.
+                fill_or_reset([&] {
+                    replace_value(val, std::move(m_values.back()));
+                });
+            }
 
             // update the value index of the moved entry
             auto const values_idx_back = static_cast<value_idx_type>(m_values.size() - 1);
-            auto const mh = mixed_hash(get_key(val));
-            repoint_value(mh, values_idx_back, value_idx_to_remove);
+            if constexpr (hash_is_nothrow()) {
+                repoint_value(mixed_hash(get_key(val)), values_idx_back, value_idx_to_remove);
+            } else {
+                repoint_value(mh_back, values_idx_back, value_idx_to_remove);
+            }
         }
         m_values.pop_back();
     }
@@ -3314,9 +3549,10 @@ private:
     void do_erase(group_slot at, value_idx_type value_idx_to_remove, std::uint64_t mh, Op handle_erased_value) {
         static_assert(!is_view_v, "map_view and set_view are read only");
         // both values are needed once the slot is freed; start fetching them now to overlap the latencies
-        ANKERL_UNORDERED_DENSE_PREFETCH(&m_values[value_idx_to_remove]);
-        ANKERL_UNORDERED_DENSE_PREFETCH(&m_values.back());
+        ANKERL_UNORDERED_DENSE_PREFETCH(std::addressof(m_values[value_idx_to_remove]));
+        ANKERL_UNORDERED_DENSE_PREFETCH(std::addressof(m_values.back()));
 
+        auto const mh_back = hash_of_back(value_idx_to_remove);
         erase_group_slot(at.group_idx, at.lane, mh);
         auto&& erased_value = std::move(m_values[value_idx_to_remove]);
 
@@ -3326,14 +3562,14 @@ private:
             try {
                 handle_erased_value(std::move(erased_value));
             } catch (...) {
-                finish_erase(value_idx_to_remove);
+                finish_erase(value_idx_to_remove, mh_back);
                 throw;
             }
         } else {
             handle_erased_value(std::move(erased_value));
         }
 
-        finish_erase(value_idx_to_remove);
+        finish_erase(value_idx_to_remove, mh_back);
     }
 
     template <typename K, typename Op>
@@ -3424,6 +3660,12 @@ private:
         }
         return {begin() + static_cast<difference_type>(value_idx), true};
     }
+
+    // Whether do_insert_range() can take elements of type Ref, which is what the iterator returns.
+    template <typename Ref>
+    static constexpr bool can_read_ahead_v =
+        std::is_same_v<detail::remove_cvref_t<Ref>, value_type> ||
+        (std::is_convertible_v<std::remove_reference_t<Ref> const&, value_type> && std::is_convertible_v<Ref, value_type>);
 
     // The pipelined half of insert(first, last); see the comment there for what it buys.
     //
@@ -3606,20 +3848,24 @@ private:
         for (auto k = n; k > keep; --k) {
             m_values.pop_back();
         }
-        clear_buckets();
-        fill_buckets_from_values();
+        fill_or_reset([&] { // the hash may throw, and the index it had names values that are gone
+            clear_buckets();
+            fill_buckets_from_values();
+        });
     }
 
     // As above for the path that has gaps to close first. Kept apart from it because the walk's
     // normal exit has none by construction, and folding the two would inline a compaction loop that
     // can never run into the merge's hot path.
     void compact_and_reindex(std::size_t keep, std::size_t from) {
-        auto const n = m_values.size();
-        for (auto i = from; i < n; ++i, ++keep) {
-            if (keep != i) {
-                m_values[keep] = std::move(m_values[i]);
+        fill_or_reset([&] {
+            auto const n = m_values.size();
+            for (auto i = from; i < n; ++i, ++keep) {
+                if (keep != i) {
+                    replace_value(m_values[keep], std::move(m_values[i]));
+                }
             }
-        }
+        });
         drop_tail_and_reindex(keep);
     }
 
@@ -3671,10 +3917,10 @@ private:
         auto write = first; // where the next survivor goes; also what the repair calls `keep`
         auto look = first;  // the element being hashed ahead
         // `read` is the first element the source still owns, which is the one thing the repair below
-        // needs to know and the one thing an exception cannot tell it: a throw out of the probe leaves
-        // this element untouched and the source keeps it, a throw out of the placement leaves a husk
-        // it must drop. Advancing it *before* the placement rather than after the iteration is what
-        // says which, and it costs the loop nothing because it is the loop's own cursor.
+        // needs to know and the one thing an exception cannot tell it: a throw out of the probe or
+        // for lack of memory leaves this element untouched and the source keeps it, a throw out of the
+        // element's own move leaves a husk it must drop. Where `read` is advanced is what says which,
+        // and it costs the loop nothing because it is the loop's own cursor.
 
         // Hashed ahead of where it is placing, the same ring the range insert uses and for the same
         // reason -- the source's elements are all in hand, so the hash of a later one can be computed
@@ -3739,21 +3985,43 @@ private:
                 // taken apart once for both halves, exactly as do_insert_hashed does it
                 auto const word = fingerprint_word(mh);
                 auto const counter = word & 7U;
-                auto const home_idx = group_idx_from_hash(mh);
+                auto home_idx = group_idx_from_hash(mh);
                 auto const r = probe_at_home(get_key(value), word, counter, groups[home_idx], home_idx);
                 if (r.found) {
                     // Stays behind. merge() is a writing operation, so a hit here pays for its own
                     // drift the same way one inside try_emplace does.
                     move_home(r.group_idx, r.lane, mh);
-                    if (write != read) {
-                        *write = std::move(value);
+                    // as with the placement below: a move that throws leaves a value to drop
+                    auto const has_moved = write != read;
+                    if constexpr (!replace_value_is_nothrow) {
+                        ++read;
+                    }
+                    if (has_moved) {
+                        replace_value(*write, std::move(value));
                     }
                     ++write;
-                    ++read;
+                    if constexpr (replace_value_is_nothrow) {
+                        ++read;
+                    }
                     continue;
                 }
-                ++read; // this one is leaving, however the placement below ends
-                place_element_at(word, counter, home_idx, std::move(value));
+                // Room in the index first, so that running out of memory for it leaves this element
+                // with the source. place_element_at() grows after it has taken the value.
+                if (ANKERL_UNORDERED_DENSE_UNLIKELY(size() >= m_max_bucket_capacity))
+                    ANKERL_UNORDERED_DENSE_UNLIKELY_ATTR {
+                        grow_index();
+                        home_idx = group_idx_from_hash(mh);
+                    }
+                // Every value container allocates before it takes the value, or gives it back. So a
+                // throw that is not from the value's own move leaves the element where it is.
+                if constexpr (!std::is_nothrow_move_constructible_v<value_type>) {
+                    ++read;
+                }
+                append_value(std::move(value));
+                if constexpr (std::is_nothrow_move_constructible_v<value_type>) {
+                    ++read;
+                }
+                place_group(word, counter, home_idx, static_cast<value_idx_type>(m_values.size() - 1));
             }
         };
 
@@ -3929,7 +4197,7 @@ private:
                     auto const lane = first_lane(remaining);
                     auto const value_idx = group.m_index[lane];
                     if (m_equal(*first, get_key(m_values[value_idx]))) {
-                        element = &m_values[value_idx];
+                        element = std::addressof(m_values[value_idx]);
                         break;
                     }
                     remaining &= remaining - 1;
@@ -3939,7 +4207,7 @@ private:
                     // which is what keeps the common path straight.
                     auto const r = probe_after_home(*first, word[i], word[i] & 7U, group, home[i]);
                     if (r.found) {
-                        element = &m_values[r.value_idx];
+                        element = std::addressof(m_values[r.value_idx]);
                     }
                 }
                 if (element != nullptr) {
@@ -4007,6 +4275,17 @@ private:
     auto do_at(K const& key, precomputed_hash ph) const -> Q const& {
         return const_cast<table*>(this)->do_at(key, ph); // NOLINT(cppcoreguidelines-pro-type-const-cast)
     }
+
+#    if ANKERL_UNORDERED_DENSE_HAS_LOOKUP
+    // ph is empty or one precomputed_hash. The const lookups call this too, as do_at does.
+    template <typename K, typename... Ph, typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
+    auto do_lookup(K const& key, Ph... ph) -> std::optional<mapped_ref<Q>> {
+        if (auto it = do_find(key, ph...); it != end()) {
+            return it->second;
+        }
+        return std::nullopt;
+    }
+#    endif
 
 public:
     explicit table(std::size_t bucket_count,
@@ -4079,10 +4358,11 @@ public:
         copy_buckets(other);
     }
 
-    // Unconditionally noexcept, and honestly so: it hands over other's own allocator, so the
-    // assignment below always takes the branch that takes the buffers over rather than the one
-    // that moves elements into freshly allocated memory.
-    table(table&& other) noexcept
+    // It hands over other's own allocator, so nothing is allocated here. What is left to throw is a
+    // value container whose move allocates (libstdc++'s std::deque), and a hash or comparison that can
+    // only be copied.
+    table(table&& other) noexcept(std::is_nothrow_move_constructible_v<value_container_type> &&
+                                  std::is_nothrow_move_constructible_v<Hash> && std::is_nothrow_move_constructible_v<KeyEqual>)
         : table(std::move(other), other.m_values.get_allocator()) {}
 
     // Uses alloc, unconditionally. It used to construct empty and then move-assign, which cannot
@@ -4098,22 +4378,46 @@ public:
         std::is_nothrow_constructible_v<value_container_type, value_container_type&&, allocator_type const&> &&
         std::is_nothrow_constructible_v<bucket_container_type, bucket_container_type&&, allocator_type const&> &&
         std::is_nothrow_move_constructible_v<Hash> && std::is_nothrow_move_constructible_v<KeyEqual>)
-        : m_values(std::move(other.m_values), alloc)
-        , m_buckets(std::move(other.m_buckets), alloc)
-        , m_max_bucket_capacity(std::exchange(other.m_max_bucket_capacity, 0))
-        , m_group_mask(std::exchange(other.m_group_mask, 0))
-        , m_max_load_factor(std::exchange(other.m_max_load_factor, default_max_load_factor))
-        , m_hash(std::move(other.m_hash))
-        , m_equal(std::move(other.m_equal))
-        , m_shifts(std::exchange(other.m_shifts, initial_shifts)) {
-        // When the allocators differ the two containers above moved element by element, so other
-        // still holds them. Either way it has to come out of this as an empty, usable table, which
-        // the exchanges above have already made the rest of it -- and an empty table needs no
-        // buckets, so this hands nothing back to it.
-        other.m_values.clear();
-        other.m_buckets.clear();
+        : table(std::move(other), copy_index_if_unequal(bucket_container_type(alloc), other, alloc), other.m_shifts, alloc) {}
+
+private:
+    // What the constructor above has to allocate for the index, done before a value moves: with the
+    // values first, an index that could not be allocated left other with a full index over no values.
+    [[nodiscard]] static auto copy_index_if_unequal(bucket_container_type&& index, // NOLINT
+                                                    table const& other,
+                                                    allocator_type const& alloc) -> bucket_container_type&& {
+        if constexpr (!std::allocator_traits<allocator_type>::is_always_equal::value) {
+            if (!(alloc == other.get_allocator())) {
+                index.assign(other.m_buckets);
+            }
+        }
+        return std::move(index);
     }
 
+    // Leaves other empty and usable, once its values, its index and what describes the index are taken,
+    // and returns its load factor. Before the hash and the comparison are moved, because that can throw.
+    [[nodiscard]] static auto empty_moved_from(table& other) noexcept -> float {
+        // When the allocators differ the values moved element by element, so other still holds them and
+        // its index. An empty table needs no buckets, so this hands nothing back to it.
+        other.m_values.clear();
+        other.m_buckets.clear();
+        other.m_shifts = initial_shifts;
+        return std::exchange(other.m_max_load_factor, default_max_load_factor);
+    }
+
+    // The rest of that constructor. index is empty if other's own is to be taken.
+    // NOLINTNEXTLINE(cppcoreguidelines-rvalue-reference-param-not-moved) -- moved from member by member
+    table(table&& other, bucket_container_type&& index, std::uint8_t shifts, allocator_type const& alloc)
+        : m_values(take_values(other, alloc))
+        , m_buckets(index.empty() ? std::move(other.m_buckets) : std::move(index), alloc)
+        , m_max_bucket_capacity(std::exchange(other.m_max_bucket_capacity, 0))
+        , m_group_mask(std::exchange(other.m_group_mask, 0))
+        , m_max_load_factor(empty_moved_from(other))
+        , m_hash(std::move(other.m_hash))
+        , m_equal(std::move(other.m_equal))
+        , m_shifts(shifts) {}
+
+public:
     table(std::initializer_list<value_type> ilist,
           std::size_t bucket_count = 0,
           Hash const& hash = Hash(),
@@ -4208,16 +4512,9 @@ public:
             // happened the table holds values with no buckets to find them by; a throw in there
             // used to leave it that way, so size() counted elements that find() could not reach and
             // the next lookup probed a bucket array that was not there. See reset_to_empty().
-            if constexpr (ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS()) {
-                try {
-                    copy_everything_from(other);
-                } catch (...) {
-                    reset_to_empty();
-                    throw;
-                }
-            } else {
+            fill_or_reset([&] {
                 copy_everything_from(other);
-            }
+            });
         }
         return *this;
     }
@@ -4365,10 +4662,12 @@ public:
     //
     // Only for an iterator that can be walked twice. An input iterator is single-pass, so reading
     // ahead would mean buffering the elements, and those copies would cost more than the prefetch
-    // saves; such a range takes the plain loop.
+    // saves; such a range takes the plain loop. So does one whose elements only convert to value_type
+    // explicitly or by being moved: reading ahead for the hash needs an implicit conversion that
+    // leaves the element as it is.
     template <class InputIt>
     void insert(InputIt first, InputIt last) {
-        if constexpr (detail::is_forward_iterator_v<InputIt>) {
+        if constexpr (detail::is_forward_iterator_v<InputIt> && can_read_ahead_v<decltype(*first)>) {
             do_insert_range(first, last);
         } else {
             for (; first != last; ++first) {
@@ -4396,6 +4695,7 @@ public:
 
     // nonstandard API:
     // Discards the internally held container and replaces it with the one passed. Erases non-unique elements.
+    // If something throws, the table is empty or as it was.
     auto replace(value_container_type&& container) {
         if (ANKERL_UNORDERED_DENSE_UNLIKELY(container.size() > max_size()))
             ANKERL_UNORDERED_DENSE_UNLIKELY_ATTR {
@@ -4403,12 +4703,24 @@ public:
             }
         auto shifts = calc_shifts_for_size(container.size());
         if (0 == bucket_count() || shifts < m_shifts || container.get_allocator() != m_values.get_allocator()) {
-            allocate_buckets_from_shift(shifts);
+            if constexpr (std::allocator_traits<allocator_type>::propagate_on_container_move_assignment::value) {
+                // m_values takes the container's allocator with its memory, and the index has to
+                // follow it: the old one may not outlive this call.
+                allocate_buckets_from_shift(shifts, typename bucket_container_type::allocator_type(container.get_allocator()));
+            } else {
+                allocate_buckets_from_shift(shifts);
+            }
         }
         clear_buckets();
+        fill_or_reset([&] {
+            m_values = std::move(container); // allocates if the allocators differ and stay where they are
+            index_unique_values();
+        });
+    }
 
-        m_values = std::move(container);
-
+private:
+    // The second half of replace(): points the empty index at m_values and drops the duplicates.
+    void index_unique_values() {
         // can't use fill_buckets_from_values() because container elements might not be unique
         //
         // Counted in std::size_t rather than in value_idx_type. max_size() is exactly the number
@@ -4486,6 +4798,7 @@ public:
         }
     }
 
+public:
     template <class M, typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
     auto insert_or_assign(Key const& key, M&& mapped) -> std::pair<iterator, bool> {
         return do_insert_or_assign(key, std::forward<M>(mapped));
@@ -4570,8 +4883,20 @@ public:
         // we have to instantiate the value_type to be able to access the key.
         // 1. emplace_back the object so it is constructed. 2. If the key is already there, pop it later in the loop.
         auto& key = get_key(m_values.emplace_back(std::forward<Args>(args)...));
-        auto const mh = mixed_hash(key);
-        auto r = probe(key, mh);
+        auto mh = std::uint64_t{};
+        auto r = probe_result{};
+        if constexpr (probe_is_nothrow()) {
+            mh = mixed_hash(key);
+            r = probe(key, mh);
+        } else {
+            try {
+                mh = mixed_hash(key);
+                r = probe(key, mh);
+            } catch (...) {
+                m_values.pop_back(); // no slot names it yet
+                throw;
+            }
+        }
         if (r.found) {
             m_values.pop_back(); // value was already there, so get rid of it
             move_home(r.group_idx, r.lane, mh);
@@ -4661,12 +4986,31 @@ public:
         auto& target_key = const_cast<key_type&>(get_key(*it));
         auto const old_key_hash = mixed_hash(target_key);
 
-        // Replace the key before doing any index changes. If it throws, no harm done, we are still in a valid state as
-        // we have not modified the index yet.
-        target_key = std::forward<K>(new_key);
-
         auto const value_idx = static_cast<value_idx_type>(it - begin());
         auto const at = slot_of_value(old_key_hash, value_idx);
+
+        // The key before the index: if it throws, the table is as it was. An assignment that can throw may
+        // stop half way, with a key that is neither the old nor the new one, so the new one is made first.
+        // Only a key whose move can throw in every form still can: its element is erased then.
+        if constexpr (std::is_nothrow_assignable_v<key_type&, K&&>) {
+            target_key = std::forward<K>(new_key);
+        } else {
+            auto replacement = key_type(std::forward<K>(new_key));
+            if constexpr (!ANKERL_UNORDERED_DENSE_HAS_EXCEPTIONS() ||
+                          noexcept(replace_value(target_key, std::move(replacement)))) {
+                replace_value(target_key, std::move(replacement));
+            } else {
+                auto const mh_back = hash_of_back(value_idx);
+                try {
+                    replace_value(target_key, std::move(replacement));
+                } catch (...) {
+                    erase_group_slot(at.group_idx, at.lane, old_key_hash);
+                    finish_erase(value_idx, mh_back);
+                    throw;
+                }
+            }
+        }
+
         erase_group_slot(at.group_idx, at.lane, old_key_hash);
         place_group(new_key_hash, value_idx);
         return {it, true};
@@ -4681,7 +5025,8 @@ public:
     };
 
     [[nodiscard]] auto locate(iterator it) const -> located {
-        auto const value_idx = static_cast<value_idx_type>(it - cbegin());
+        auto const value_idx =
+            static_cast<value_idx_type>(const_iterator(it) - cbegin()); // not every iterator has a mixed operator-
         auto const mh = mixed_hash(get_key(*it));
         return {value_idx, mh, slot_of_value(mh, value_idx)};
     }
@@ -4780,14 +5125,17 @@ public:
         // beside it is found by ADL just the same. It is so that a value container supplied from
         // some other namespace cannot quietly fall back to the three-move std::swap: every
         // container is required to have the member, none is required to have the free function.
+        // The hash and the comparison first: only they may throw, and the index must not have changed
+        // sides without the numbers that describe it. The hash last of the two, because the index is
+        // built with it.
+        using std::swap;
+        swap(m_equal, other.m_equal);
+        swap(m_hash, other.m_hash);
         m_values.swap(other.m_values);
         m_buckets.swap(other.m_buckets);
-        using std::swap;
         swap(m_max_bucket_capacity, other.m_max_bucket_capacity);
         swap(m_group_mask, other.m_group_mask);
         swap(m_max_load_factor, other.m_max_load_factor);
-        swap(m_hash, other.m_hash);
-        swap(m_equal, other.m_equal);
         swap(m_shifts, other.m_shifts);
     }
 
@@ -4840,6 +5188,39 @@ public:
     auto at(K const& key) const -> Q const& {
         return do_at(key);
     }
+
+#    if ANKERL_UNORDERED_DENSE_HAS_LOOKUP
+    // P3091's lookup: the mapped value as std::optional<T&>, empty when the key is absent, so
+    // `m.lookup(k).value_or(fallback)` neither inserts like operator[] nor throws like at().
+
+    template <typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
+    [[nodiscard]] auto lookup(key_type const& key) -> std::optional<mapped_ref<Q>> {
+        return do_lookup(key);
+    }
+
+    template <typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
+    [[nodiscard]] auto lookup(key_type const& key) const -> std::optional<Q const&> {
+        return const_cast<table*>(this)->do_lookup(key); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    }
+
+    template <typename K,
+              typename Q = T,
+              typename H = Hash,
+              typename KE = KeyEqual,
+              std::enable_if_t<is_map_v<Q> && is_transparent_v<H, KE>, bool> = true>
+    [[nodiscard]] auto lookup(K const& key) -> std::optional<mapped_ref<Q>> {
+        return do_lookup(key);
+    }
+
+    template <typename K,
+              typename Q = T,
+              typename H = Hash,
+              typename KE = KeyEqual,
+              std::enable_if_t<is_map_v<Q> && is_transparent_v<H, KE>, bool> = true>
+    [[nodiscard]] auto lookup(K const& key) const -> std::optional<Q const&> {
+        return const_cast<table*>(this)->do_lookup(key); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    }
+#    endif
 
     template <typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
     ANKERL_UNORDERED_DENSE_FORCEINLINE auto operator[](Key const& key) -> Q& {
@@ -5095,6 +5476,36 @@ public:
         return do_at(key, ph);
     }
 
+#    if ANKERL_UNORDERED_DENSE_HAS_LOOKUP
+    template <typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
+    [[nodiscard]] auto lookup(key_type const& key, precomputed_hash ph) -> std::optional<mapped_ref<Q>> {
+        return do_lookup(key, ph);
+    }
+
+    template <typename Q = T, std::enable_if_t<is_map_v<Q>, bool> = true>
+    [[nodiscard]] auto lookup(key_type const& key, precomputed_hash ph) const -> std::optional<Q const&> {
+        return const_cast<table*>(this)->do_lookup(key, ph); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    }
+
+    template <typename K,
+              typename Q = T,
+              typename H = Hash,
+              typename KE = KeyEqual,
+              std::enable_if_t<is_map_v<Q> && is_transparent_v<H, KE>, bool> = true>
+    [[nodiscard]] auto lookup(K const& key, precomputed_hash ph) -> std::optional<mapped_ref<Q>> {
+        return do_lookup(key, ph);
+    }
+
+    template <typename K,
+              typename Q = T,
+              typename H = Hash,
+              typename KE = KeyEqual,
+              std::enable_if_t<is_map_v<Q> && is_transparent_v<H, KE>, bool> = true>
+    [[nodiscard]] auto lookup(K const& key, precomputed_hash ph) const -> std::optional<Q const&> {
+        return const_cast<table*>(this)->do_lookup(key, ph); // NOLINT(cppcoreguidelines-pro-type-const-cast)
+    }
+#    endif
+
     // bucket interface ///////////////////////////////////////////////////////
 
     auto bucket_count() const noexcept -> std::size_t { // NOLINT(modernize-use-nodiscard)
@@ -5202,9 +5613,12 @@ public:
     void rehash(std::size_t count) {
         static_assert(!is_view_v, "map_view and set_view are read only");
         count = (std::min)(count, max_size());
+        // Before the index is touched, because it may allocate and throw, with realloc_vector for one.
+        m_values.shrink_to_fit();
         auto const shifts = calc_shifts_for_size((std::max)(count, size()));
-        if (shifts != m_shifts) {
-            allocate_buckets_from_shift(shifts);
+        // The same size takes a new array as well if the hash may throw, to have the old one to go back to.
+        if (shifts != m_shifts || (!hash_is_nothrow() && !m_buckets.empty())) {
+            rebuild_index(shifts);
         } else if (m_buckets.empty()) {
             // Nothing allocated and nothing to index: stay in the state a default constructed
             // table is in, so that rehash() on an empty map still allocates nothing.
@@ -5216,9 +5630,8 @@ public:
             // one, so the only thing that repairs the drift did nothing. It is also what the
             // standard asks for -- rehash(n) sets the bucket count and *then* rehashes.
             clear_buckets();
+            fill_buckets_from_values();
         }
-        m_values.shrink_to_fit();
-        fill_buckets_from_values();
     }
 
     void reserve(std::size_t capa) {
@@ -5229,8 +5642,7 @@ public:
         }
         auto shifts = calc_shifts_for_size((std::max)(capa, size()));
         if (0 == bucket_count() || shifts < m_shifts) {
-            allocate_buckets_from_shift(shifts);
-            fill_buckets_from_values();
+            rebuild_index(shifts);
         }
     }
 

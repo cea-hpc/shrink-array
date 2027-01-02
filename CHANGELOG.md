@@ -128,6 +128,7 @@ the tag's checksum to the recipe.
   iterations, when both runs print it. It was on the wall time, whose fill and process start, common
   to every variant, pulled it towards 1. `bench_summary.csv` has that time in a last column,
   `AvgCompute_s`; `AvgTime_s` is still the wall time. Speedups of earlier campaigns do not compare.
+- Vendored ankerl::unordered_dense updated from 5.4.0 to 5.5.0.
 
 ### Fixed
 
